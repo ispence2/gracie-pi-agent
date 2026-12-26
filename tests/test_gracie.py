@@ -46,7 +46,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.0.0")
+        self.assertEqual(server.VERSION, "6.1.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -650,7 +650,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.0.0")
+        self.assertEqual(res["ui_version"], "6.1.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -1184,6 +1184,35 @@ class TestGracieV280(unittest.TestCase):
             ctx = world_sim.build_world_context(_db)
             self.assertIn("Synth Patch IDE", ctx)
             self.assertIn("Holo Rain Window", ctx)
+
+    def test_v610_coop_hangout_mode(self):
+        import tempfile, sqlite3, world_sim
+        with tempfile.TemporaryDirectory() as td:
+            dbp = os.path.join(td, "hang.db")
+            import contextlib
+            @contextlib.contextmanager
+            def dbf():
+                c = sqlite3.connect(dbp)
+                c.row_factory = sqlite3.Row
+                try:
+                    yield c
+                    c.commit()
+                finally:
+                    c.close()
+            world_sim.init_world_db(dbf)
+            r1, c1 = world_sim.interact(dbf, "visit_toggle", {}, actor="isaac")
+            self.assertEqual(c1, 200)
+            self.assertEqual(r1["state"]["isaac_present"], 1)
+            r2, c2 = world_sim.interact(dbf, "hangout", {"activity": "tv"}, actor="isaac")
+            self.assertEqual(c2, 200)
+            self.assertEqual(r2["state"]["tv_on"], 1)
+            ctx = world_sim.build_world_context(dbf)
+            self.assertIn("HANGOUT ACTIVE", ctx)
+            _, c_bad = world_sim.interact(dbf, "hangout", {"activity": "mars"}, actor="isaac")
+            self.assertEqual(c_bad, 400)
+            r3, c3 = world_sim.interact(dbf, "visit_toggle", {}, actor="isaac")
+            self.assertEqual(c3, 200)
+            self.assertEqual(r3["state"]["isaac_present"], 0)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

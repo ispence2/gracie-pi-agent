@@ -51,8 +51,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import media_dl   # v2.3.8: official-source media downloader (yt-dlp + MusicBrainz + mutagen)
 
-VERSION = "6.0.0"
-LATEST_UPDATE = "v6.0.0 — Living World OS! Working TV, Books, Songs/Lo-Fi Audio, Computer, Clock & 1-min Autonomous Life!"
+VERSION = "6.1.0"
+LATEST_UPDATE = "v6.1.0 — Co-Op Hangout Mode! Isaac's Avatar Can Visit & Hang Out Live in Gracie's Loft!"
 def _env(key, default=""):
     v = os.environ.get("GRACIE_" + key)
     if v not in (None, ""):

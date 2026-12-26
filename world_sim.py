@@ -201,6 +201,16 @@ def init_world_db(db_fn):
             c.execute("ALTER TABLE world_state ADD COLUMN book_page INTEGER NOT NULL DEFAULT 12")
         if "computer_app" not in st_cols:
             c.execute("ALTER TABLE world_state ADD COLUMN computer_app TEXT NOT NULL DEFAULT 'BlackPi2 Terminal'")
+        if "isaac_present" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN isaac_present INTEGER NOT NULL DEFAULT 0")
+        if "isaac_room" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN isaac_room TEXT NOT NULL DEFAULT 'couch'")
+        if "isaac_x" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN isaac_x REAL NOT NULL DEFAULT 38.0")
+        if "isaac_y" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN isaac_y REAL NOT NULL DEFAULT 68.0")
+        if "hangout_activity" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN hangout_activity TEXT NOT NULL DEFAULT ''")
         it_cols = {r[1] for r in c.execute("PRAGMA table_info(world_items)").fetchall()}
         if "category" not in it_cols:
             c.execute("ALTER TABLE world_items ADD COLUMN category TEXT NOT NULL DEFAULT 'keepsake'")
@@ -272,7 +282,7 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
         "day_str": now.strftime("%A, %b %-d"),
         "mood": mood or "content",
         "current_activity": current_activity or "Chilling",
-        "latest_update": latest_update or "v6.0.0 — Living World OS! Working TV, Books, Songs/Lo-Fi Audio, Computer, Clock & 1-min Autonomous Life",
+        "latest_update": latest_update or "v6.1.0 — Co-Op Hangout Mode! Isaac's Avatar Can Visit & Hang Out Live in Gracie's Loft!",
     }
 
 
@@ -386,7 +396,7 @@ def interact(db_fn, action, payload=None, actor="isaac"):
     act = str(action or "").strip().lower()
     valid = (
         "tap_gracie", "brew_cafecito", "toggle_music", "cycle_lighting", "move_to",
-        "drop_gift", "leave_note", "remove_item", "buy_item", "craft_item", "move_item", "use_appliance", "browse_catalog", "browse_workshop", "use_device"
+        "drop_gift", "leave_note", "remove_item", "buy_item", "craft_item", "move_item", "use_appliance", "browse_catalog", "browse_workshop", "use_device", "visit_toggle", "hangout"
     )
     if act not in valid:
         return {"ok": False, "error": f"invalid action; must be one of {', '.join(valid)}"}, 400
@@ -464,6 +474,10 @@ def interact(db_fn, action, payload=None, actor="isaac"):
                 room = min(ROOMS.keys(), key=lambda r: (ROOMS[r]["x"] - tx) ** 2 + (ROOMS[r]["y"] - ty) ** 2)
             activity = f"Hanging out at {ROOMS[room]['label']}"
             thought = f"Heading over to {ROOMS[room]['label']} ✨"
+            if int(st.get("isaac_present") or 0):
+                ix, iy = round(max(10.0, min(90.0, tx + 9.0)), 1), round(max(16.0, min(86.0, ty + 2.0)), 1)
+                c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (room, ix, iy))
+                thought = f"Walking over to {ROOMS[room]['label']} with Isaac 💜"
             _log(c, actor, "move_to", f"Moved to {ROOMS[room]['label']}")
 
         elif act == "drop_gift":
@@ -652,6 +666,55 @@ def interact(db_fn, action, payload=None, actor="isaac"):
                 _log(c, actor, "use_device", f"Checked Nixie Wall Clock ({t_now})")
             c.execute("UPDATE world_state SET tv_on=?, tv_channel=?, current_book=?, book_page=?, computer_app=? WHERE id=1", (tv_on, tv_ch, bk, bpg, capp))
 
+        elif act == "visit_toggle":
+            cur_pres = int(st.get("isaac_present") or 0)
+            want = p.get("present")
+            nxt_pres = (1 if bool(want) else 0) if want is not None else (0 if cur_pres else 1)
+            if nxt_pres:
+                ix = round(max(10.0, min(90.0, tx + 9.0)), 1)
+                iy = round(max(16.0, min(86.0, ty + 2.0)), 1)
+                hact = f"Hanging out together in {ROOMS.get(room, {}).get('label', room)}"
+                c.execute("UPDATE world_state SET isaac_present=1, isaac_room=?, isaac_x=?, isaac_y=?, hangout_activity=? WHERE id=1", (room, ix, iy, hact))
+                vibe = _clamp(vibe + 12)
+                energy = _clamp(energy + 5)
+                activity = f"Hanging out with Isaac in {ROOMS.get(room, {}).get('label', room)}"
+                thought = "Isaac came over! 💜✨"
+                _log(c, "isaac", "visit_enter", f"Isaac walked into the loft to hang out in {ROOMS.get(room, {}).get('label', room)}")
+            else:
+                prev_act = (st.get("hangout_activity") or "chilling in the loft").strip()
+                c.execute("UPDATE world_state SET isaac_present=0, hangout_activity='' WHERE id=1")
+                activity = "Smiling after hanging out with Isaac"
+                thought = "Come back soon, okay? 💜"
+                _log(c, "isaac", "visit_leave", f"Finished hanging out together ({prev_act})")
+
+        elif act == "hangout":
+            h_kind = str(p.get("activity") or "").strip().lower()
+            HANG_MAP = {
+                "tv":       ("couch",    "Watching TV together on the couch 📺", "Watching TV with Isaac! 📺💜",    True,  False, 0),
+                "cafecito": ("cafecito", "Sharing fresh cafecito together ☕",   "Cafecito date at the bar ☕💜",   False, False, 20),
+                "music":    ("synth",    "Spinning vinyl & jamming together 💿", "Vibing to lo-fi with Isaac 💿💜", False, True,  0),
+                "arcade":   ("couch",    "Playing co-op on the Neon Arcade 🕹️",  "Co-op arcade night! 🕹️💜",        False, False, 0),
+                "balcony":  ("balcony",  "Stargazing together on the balcony 🌃","Balcony chill with Isaac 🌃💜",   False, False, 0),
+            }
+            if h_kind not in HANG_MAP:
+                return {"ok": False, "error": "hangout requires activity in tv, cafecito, music, arcade, balcony"}, 400
+            h_room, h_act, h_thought, turn_tv, turn_mus, caf_boost = HANG_MAP[h_kind]
+            room = h_room
+            tx, ty = float(ROOMS[h_room]["x"]) - 4.0, float(ROOMS[h_room]["y"])
+            ix, iy = round(min(90.0, tx + 10.0), 1), round(ty + 1.5, 1)
+            activity, thought = h_act, h_thought
+            vibe = _clamp(vibe + 14)
+            energy = _clamp(energy + 6)
+            if caf_boost:
+                cafecito = _clamp(cafecito + caf_boost)
+            if turn_tv:
+                c.execute("UPDATE world_state SET tv_on=1 WHERE id=1")
+            if turn_mus:
+                music_on = 1
+            c.execute("UPDATE world_state SET isaac_present=1, isaac_room=?, isaac_x=?, isaac_y=?, hangout_activity=? WHERE id=1", (h_room, ix, iy, h_act))
+            _log(c, "isaac", "hangout", f"Co-op hangout: {h_act} (+8 Sparks)")
+            award_sparks(db_fn, 8, f"co-op hangout ({h_kind})")
+
         elif act == "browse_catalog":
             q = str(p.get("query") or "").strip().lower()
             owned = {r[0] for r in c.execute("SELECT name FROM world_items").fetchall()}
@@ -724,7 +787,7 @@ def build_world_context(db_fn):
     try:
         init_world_db(db_fn)
         with db_fn() as c:
-            st = dict(c.execute("SELECT room, activity, lighting, music_on, energy, vibe, cafecito, sparks, now_playing, tv_on, tv_channel, current_book, book_page, computer_app FROM world_state WHERE id=1").fetchone())
+            st = dict(c.execute("SELECT room, activity, lighting, music_on, energy, vibe, cafecito, sparks, now_playing, tv_on, tv_channel, current_book, book_page, computer_app, isaac_present, isaac_room, hangout_activity FROM world_state WHERE id=1").fetchone())
             items = [dict(r) for r in c.execute("SELECT name, room, category, icon, note FROM world_items ORDER BY id DESC LIMIT 16").fetchall()]
             recent = [dict(r) for r in c.execute("SELECT detail FROM world_log WHERE actor='isaac' ORDER BY id DESC LIMIT 3").fetchall()]
         rm = ROOMS.get(st["room"], {}).get("label", st["room"])
@@ -737,7 +800,9 @@ def build_world_context(db_fn):
             f"turntable={'ON - ' + (st.get('now_playing') or 'Dark Synth Vinyl') if st['music_on'] else 'OFF'}, "
             f"TV={st.get('tv_channel') if st.get('tv_on') else 'OFF'}, book='{st.get('current_book')}' (p.{st.get('book_page') or 1}), computer='{st.get('computer_app')}', "
             f"energy={st['energy']}%, cafecito={st['cafecito']}%, Sparks={st.get('sparks', 0)}). "
-            + clock_txt + f" Items & furniture currently in your apartment: {inv}."
+            + clock_txt
+            + (f" 💜 HANGOUT ACTIVE: Isaac is physically right here hanging out with you in {ROOMS.get(st.get('isaac_room') or st['room'], {}).get('label', st['room'])} ({st.get('hangout_activity') or 'chilling together'})!" if int(st.get("isaac_present") or 0) else "")
+            + f" Items & furniture currently in your apartment: {inv}."
         )
         if recent:
             line += " Recent things Isaac did in your loft: " + "; ".join(r["detail"] for r in recent) + "."
@@ -753,7 +818,7 @@ def build_world_context(db_fn):
             + goal_txt
             + " HOW TO EARN SPARKS: craft_item (+15), web explore (+15), write_journal_entry (+12), PDT self_diagnose (+10), evolve_my_traits (+8)—kick off any of these tasks whenever you want more Sparks!"
             + f" Sample workbench recipes ({len(CRAFT_RECIPES)} total): {', '.join(recs) or 'custom'}."
-            + " LED Update Board: v6.0.0 — Living World OS! Working TV, Books, Songs/Lo-Fi Audio, Computer, Clock & 1-min Autonomous Life."
+            + " LED Update Board: v6.1.0 — Co-Op Hangout Mode! Isaac's Avatar Can Visit & Hang Out Live in Gracie's Loft!"
             + " Working Devices: call world_interact(action='use_device', device='tv'|'music'|'book'|'computer'|'clock', value=...) to actually watch TV channels, switch songs, read books (+6 Sparks), use computer apps, or check your Nixie Wall Clock."
             + " Freeform Inventing: call world_interact(action='craft_item', name='...', icon='🔧', room='...', note='...') to build ANYTHING you imagine even if it is not in the catalog or workshop (+15 Sparks)."
             + " Always invoke world_interact directly to buy/craft/use devices/change lighting—never roleplay it."

@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.0.0";
+  var APP_VERSION = "6.1.0";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -3270,6 +3270,8 @@
     if (sp) sp.textContent = String(_wData.sky || "live").toUpperCase() + wxTxt.toUpperCase();
     var mBtn = $("#wBtnMusic");
     if (mBtn) mBtn.textContent = st.music_on ? "🎵 Synth: ON" : "🔇 Synth: OFF";
+    var vBtn = $("#wBtnVisit");
+    if (vBtn) vBtn.textContent = st.isaac_present ? "🚪 Head Out" : "🚪 Come Over";
 
     var sc = $("#worldStatsCard");
     if (sc) {
@@ -3547,6 +3549,37 @@
     ctx.fillStyle = "#f5f3ff";
     ctx.fillText(th, bx + 12, by + 18);
 
+    if (st.isaac_present) {
+      var itx = Number(st.isaac_x != null ? st.isaac_x : Math.min(90, _wGx + 9));
+      var ity = Number(st.isaac_y != null ? st.isaac_y : _wGy + 2);
+      _wIx += (itx - _wIx) * 0.08;
+      _wIy += (ity - _wIy) * 0.08;
+      var ixPx = (_wIx / 100) * W, iyPx = (_wIy / 100) * H;
+      var ibob = Math.sin(t * 3.1 + 1.2) * 2.2;
+      ctx.fillStyle = "rgba(0,0,0,0.42)";
+      ctx.beginPath(); ctx.ellipse(ixPx, iyPx + 24, 15, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+      var iSpr = getWorldSprite("isaac_idle");
+      if (iSpr) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(iSpr, ixPx - 24, iyPx - 32 + ibob, 48, 48);
+      } else {
+        ctx.fillStyle = "#2563eb";
+        ctx.beginPath(); ctx.roundRect(ixPx - 12, iyPx - 2 + ibob, 24, 22, 8); ctx.fill();
+        ctx.fillStyle = "#18181b";
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 15 + ibob, 14, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#8d5524";
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 12 + ibob, 12, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#18181b";
+        ctx.beginPath(); ctx.arc(ixPx - 4, iyPx - 13 + ibob, 1.9, 0, Math.PI * 2); ctx.arc(ixPx + 4, iyPx - 13 + ibob, 1.9, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = "#fde68a"; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 9.5 + ibob, 3.4, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      }
+      ctx.font = "600 10px system-ui"; ctx.fillStyle = "rgba(191,219,254,0.92)";
+      ctx.fillText("Isaac", ixPx - 13, iyPx + 36);
+      ctx.font = "14px system-ui";
+      ctx.fillText("💜", (gxPx + ixPx) / 2 - 6, Math.min(gyPx, iyPx) - 24 - ((t * 14) % 18));
+    }
+
     if (st.music_on) {
       ctx.font = "15px system-ui, sans-serif";
       ctx.fillStyle = "rgba(245,158,11,0.75)";
@@ -3645,6 +3678,15 @@
     if (bTv) bTv.addEventListener("click", function () { worldInteract("use_device", { device: "tv" }, "Changed CRT TV channel 📺"); });
     if (bTr) bTr.addEventListener("click", function () { worldInteract("use_device", { device: "music" }, "Next track spinning 💿"); });
     if (bBk) bBk.addEventListener("click", function () { worldInteract("use_device", { device: "book" }, "Read a few pages 📖 (+6 Sparks)"); });
+    var bVis = $("#wBtnVisit"), bHTv = $("#wBtnHangTv"), bHCf = $("#wBtnHangCafe"), bHMs = $("#wBtnHangMusic"), bHAr = $("#wBtnHangArcade");
+    if (bVis) bVis.addEventListener("click", function () {
+      var leaving = !!(_wData && _wData.state && _wData.state.isaac_present);
+      worldInteract("visit_toggle", {}, leaving ? "Headed out — Gracie saved the memory 💜" : "Walked into Gracie's loft! 🚪💜");
+    });
+    if (bHTv) bHTv.addEventListener("click", function () { worldInteract("hangout", { activity: "tv" }, "Watching TV together on the couch 📺💜 (+8 Sparks)"); });
+    if (bHCf) bHCf.addEventListener("click", function () { worldInteract("hangout", { activity: "cafecito" }, "Sharing fresh cafecito together ☕💜 (+8 Sparks)"); });
+    if (bHMs) bHMs.addEventListener("click", function () { worldInteract("hangout", { activity: "music" }, "Spinning vinyl & jamming together 💿💜 (+8 Sparks)"); });
+    if (bHAr) bHAr.addEventListener("click", function () { worldInteract("hangout", { activity: "arcade" }, "Playing co-op on the Neon Arcade 🕹️💜 (+8 Sparks)"); });
     var _wAudioCtx = null, _wAudioTimer = 0;
     function stopLoFi() {
       if (_wAudioTimer) { clearInterval(_wAudioTimer); _wAudioTimer = 0; }
