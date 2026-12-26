@@ -3229,7 +3229,7 @@
     }
     return null;
   }
-  var _wData = null, _wRaf = 0, _wPoll = 0, _wGx = 54, _wGy = 74, _wBound = false, _wActive = false;
+  var _wData = null, _wRaf = 0, _wPoll = 0, _wGx = 54, _wGy = 74, _wIx = 62, _wIy = 74, _wBound = false, _wActive = false;
   var _wLighting = {
     violet:   { glow: "rgba(139,92,246,0.22)", rim: "#a78bfa", floor: "#121020" },
     amber:    { glow: "rgba(245,158,11,0.22)", rim: "#fbbf24", floor: "#18130c" },
@@ -3254,7 +3254,7 @@
     if (document.hidden || !_wActive) return;
     api("/api/world").then(function (d) {
       if (!d || !d.ok) return;
-      if (!_wData && d.state) { _wGx = Number(d.state.x) || 54; _wGy = Number(d.state.y) || 74; }
+      if (!_wData && d.state) { _wGx = Number(d.state.x) || 54; _wGy = Number(d.state.y) || 74; _wIx = Number(d.state.isaac_x) || 62; _wIy = Number(d.state.isaac_y) || 74; }
       _wData = d;
       renderWorldCards();
     }).catch(function () {});
@@ -3552,8 +3552,10 @@
     if (st.isaac_present) {
       var itx = Number(st.isaac_x != null ? st.isaac_x : Math.min(90, _wGx + 9));
       var ity = Number(st.isaac_y != null ? st.isaac_y : _wGy + 2);
-      _wIx += (itx - _wIx) * 0.08;
-      _wIy += (ity - _wIy) * 0.08;
+      if (!isFinite(_wIx)) _wIx = itx;
+      if (!isFinite(_wIy)) _wIy = ity;
+      _wIx += (itx - _wIx) * 0.10;
+      _wIy += (ity - _wIy) * 0.10;
       var ixPx = (_wIx / 100) * W, iyPx = (_wIy / 100) * H;
       var ibob = Math.sin(t * 3.1 + 1.2) * 2.2;
       ctx.fillStyle = "rgba(0,0,0,0.42)";

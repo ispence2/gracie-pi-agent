@@ -475,7 +475,9 @@ def interact(db_fn, action, payload=None, actor="isaac"):
             activity = f"Hanging out at {ROOMS[room]['label']}"
             thought = f"Heading over to {ROOMS[room]['label']} ✨"
             if int(st.get("isaac_present") or 0):
-                ix, iy = round(max(10.0, min(90.0, tx + 9.0)), 1), round(max(16.0, min(86.0, ty + 2.0)), 1)
+                ix, iy = round(max(10.0, min(90.0, tx)), 1), round(max(16.0, min(86.0, ty)), 1)
+                tx = round(max(10.0, min(90.0, ix - 8.5 if ix > 22 else ix + 8.5)), 1)
+                ty = round(max(16.0, min(86.0, iy)), 1)
                 c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (room, ix, iy))
                 thought = f"Walking over to {ROOMS[room]['label']} with Isaac 💜"
             _log(c, actor, "move_to", f"Moved to {ROOMS[room]['label']}")
