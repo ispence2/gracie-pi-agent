@@ -3415,7 +3415,17 @@ def turbo_round(messages, settings, use_tools=True, num_predict=None, tools=None
         payload["tools"] = turbo_tools(tools or AGENT_TOOLS)
         payload["tool_choice"] = "required" if force_tool else "auto"
     t0 = time.time()
-    resp = _turbo_request(settings, payload, True)
+    used_model = settings["turbo_model"]
+    try:
+        resp = _turbo_request(settings, payload, True)
+    except TurboError as _te:
+        _msg = str(_te).lower()
+        if used_model != "gemini-flash-lite-latest" and any(k in _msg for k in ("429", "quota", "rate", "503", "500", "overload", "limit", "unavailable", "exhausted")):
+            used_model = "gemini-flash-lite-latest"
+            payload["model"] = used_model
+            resp = _turbo_request(settings, payload, True)
+        else:
+            raise
     calls, first, n_chunks = {}, None, 0
     try:
         with resp:
@@ -3462,7 +3472,7 @@ def turbo_round(messages, settings, use_tools=True, num_predict=None, tools=None
             if c.get("extra"):
                 call["extra_content"] = c["extra"]
             out.append(call)
-    yield ("stats", {"engine": "turbo", "model": settings["turbo_model"], "total_s": round(time.time() - t0, 1),
+    yield ("stats", {"engine": "turbo", "model": used_model, "total_s": round(time.time() - t0, 1),
                      "first_token_s": round(first - t0, 1) if first else None, "chunks": n_chunks})
     if out:
         yield ("calls", out)

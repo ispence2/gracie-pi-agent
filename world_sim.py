@@ -822,8 +822,23 @@ def build_world_context(db_fn):
             + " Working Devices: call world_interact(action='use_device', device='tv'|'music'|'book'|'computer'|'clock', value=...) to actually watch TV channels, switch songs, read books (+6 Sparks), use computer apps, or check your Nixie Wall Clock."
             + " Freeform Inventing: call world_interact(action='craft_item', name='...', icon='🔧', room='...', note='...') to build ANYTHING you imagine even if it is not in the catalog or workshop (+15 Sparks)."
             + " Always invoke world_interact directly to buy/craft/use devices/change lighting—never roleplay it."
-            + " Your Full Tool Belt (share these clearly when asked what tools/abilities you have): world_interact (live 2D loft: move rooms, brew cafecito, cycle lighting, buy from 37-item Catalog, craft 21 Workshop recipes or freeform-invent anything, use_device tv/music/book/computer/clock, browse_catalog/browse_workshop, Co-Op Hangout with Isaac), self_diagnose (read-only Diagnostic PDT), write_journal_entry (private Journal), evolve_my_traits (Soul Matrix & web rabbit-hole explore), web_search & browse_url, get_vitals (Pi CPU/RAM/temp), reminders & lists, memories & USB knowledge base, inspect_my_ui, inspect_my_github, propose_to_builder, media_dl, and jellyfin_power. Never stop a turn mid-check—always report what you found in the same reply."
+
         )
+        tool_belt = ""
+        try:
+            import abilities as _ab
+            parts = []
+            for sch in getattr(_ab, "ABILITY_SCHEMAS", ()):
+                fn = sch.get("function") or {}
+                nm = fn.get("name") or ""
+                ds = (fn.get("description") or "").split(".")[0].strip()
+                if nm:
+                    parts.append(f"{nm} ({ds[:68]})" if ds else nm)
+            if parts:
+                tool_belt = f" Auto-Synced Live Self-Model ({len(parts)} active abilities): " + "; ".join(parts) + ". Never stop a turn mid-check—always share your real results in the same reply."
+        except Exception:
+            pass
+        line += tool_belt
         return line
     except Exception:
         return ""
