@@ -713,7 +713,7 @@ def interact(db_fn, action, payload=None, actor="isaac"):
                 music_on = 1
             c.execute("UPDATE world_state SET isaac_present=1, isaac_room=?, isaac_x=?, isaac_y=?, hangout_activity=? WHERE id=1", (h_room, ix, iy, h_act))
             _log(c, "isaac", "hangout", f"Co-op hangout: {h_act} (+8 Sparks)")
-            award_sparks(db_fn, 8, f"co-op hangout ({h_kind})")
+            c.execute("UPDATE world_state SET sparks = COALESCE(sparks, 0) + 8 WHERE id=1")
 
         elif act == "browse_catalog":
             q = str(p.get("query") or "").strip().lower()
