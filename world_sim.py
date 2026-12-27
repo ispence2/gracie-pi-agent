@@ -282,7 +282,7 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
         "day_str": now.strftime("%A, %b %-d"),
         "mood": mood or "content",
         "current_activity": current_activity or "Chilling",
-        "latest_update": latest_update or "v6.1.0 — Co-Op Hangout Mode! Isaac's Avatar Can Visit & Hang Out Live in Gracie's Loft!",
+        "latest_update": latest_update or "v6.2.0 — True Agent OS! Autonomous 30m Agent Turns, Hangout Auto-Initiate & Co-Op Loft!",
     }
 
 
@@ -820,7 +820,7 @@ def build_world_context(db_fn):
             + goal_txt
             + " HOW TO EARN SPARKS: craft_item (+15), web explore (+15), write_journal_entry (+12), PDT self_diagnose (+10), evolve_my_traits (+8)—kick off any of these tasks whenever you want more Sparks!"
             + f" Sample workbench recipes ({len(CRAFT_RECIPES)} total): {', '.join(recs) or 'custom'}."
-            + " LED Update Board: v6.1.0 — Co-Op Hangout Mode! Isaac's Avatar Can Visit & Hang Out Live in Gracie's Loft!"
+            + " LED Update Board: v6.2.0 — True Agent OS! Autonomous 30m Agent Turns, Hangout Auto-Initiate & Co-Op Loft!"
             + " Working Devices: call world_interact(action='use_device', device='tv'|'music'|'book'|'computer'|'clock', value=...) to actually watch TV channels, switch songs, read books (+6 Sparks), use computer apps, or check your Nixie Wall Clock."
             + " Freeform Inventing: call world_interact(action='craft_item', name='...', icon='🔧', room='...', note='...') to build ANYTHING you imagine even if it is not in the catalog or workshop (+15 Sparks)."
             + " Always invoke world_interact directly to buy/craft/use devices/change lighting—never roleplay it."

@@ -26,6 +26,7 @@ DEFAULT_CONFIG = {
     "proactive_interval_min": 120,    # ~2 hours between proactive check-ins
     "dream_hour": 3,                  # 3:00 AM nightly consolidation
     "free_time_interval_min": 90,     # Autonomous free-time session every ~90m outside quiet hours
+    "agent_turn_interval_min": 30,    # True autonomous agent turn every ~30m outside quiet hours
 }
 
 
@@ -130,14 +131,22 @@ def can_send_proactive(db_fn, settings, now=None):
         return False, f"quiet_hours({cfg['quiet_start']}-{cfg['quiet_end']})"
 
     st = get_state_all(db_fn)
+    eff_interval = int(cfg["proactive_interval_min"])
+    try:
+        with db_fn() as _c:
+            _row = _c.execute("SELECT isaac_present FROM world_state WHERE id=1").fetchone()
+            if _row and int(_row[0] or 0) == 1:
+                eff_interval = min(eff_interval, 15)
+    except Exception:
+        pass
     # Check cooldown against BOTH last proactive ping AND last user chat (never nudge right after talking)
     for key in ("last_proactive_at", "last_user_chat_at"):
         ts = st.get(key)
         if ts:
             try:
                 last_dt = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
-                if (dt - last_dt) < timedelta(minutes=cfg["proactive_interval_min"]):
-                    rem = int(cfg["proactive_interval_min"] - (dt - last_dt).total_seconds() // 60)
+                if (dt - last_dt) < timedelta(minutes=eff_interval):
+                    rem = int(eff_interval - (dt - last_dt).total_seconds() // 60)
                     return False, f"cooldown({rem}m_left)"
             except ValueError:
                 pass
@@ -362,11 +371,17 @@ def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.
             return {"sent": False, "reason": why}
 
     brief = somatic_briefing(db_fn)
+    loft_ctx = ""
+    try:
+        loft_ctx = world_sim.build_world_context(db_fn)[:700]
+    except Exception:
+        pass
+    is_hang = str(reason or "").startswith("hangout_")
     prompt = (
-        "You are Gracie, checking in proactively on your owner via a short phone notification + chat message.\n"
-        "Be warm, natural, playful, and concise (1-2 sentences max, no hashtags, no emojis overload, no markdown headers).\n"
-        f"Trigger: {reason}\n{brief}\n"
-        "Write only the message itself:"
+        "You are Gracie, initiating a real conversation with Isaac in chat.\n"
+        + ("Isaac JUST walked into your 2D apartment to hang out with you! Greet him warmly first, react specifically to what you two are doing or what's playing/on TV, and ask him a genuine question to spark a convo.\n" if is_hang else "Be warm, natural, playful, and concise—initiate a real thought or ask him a question (1-2 sentences max, no hashtags, no markdown headers).\n")
+        + f"Trigger: {reason}\n{brief}\n{loft_ctx}\n"
+        + "Write only the message itself:"
     )
     msg, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url)
     msg = (msg or "").strip().strip('"')
@@ -754,6 +769,90 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
     return {"ok": True, "activity": "rest", "engine": engine}
 
 
+def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop"):
+    """v6.2.0 True Background Agent Turn: Gracie wakes up on her own, reads her live body + 2D loft + mind,
+    and autonomously decides whether to use a device, craft an invention, write a journal entry, evolve a Soul trait,
+    or initiate a chat message to Isaac."""
+    now = datetime.now()
+    set_state(db_fn, "mind_state", "THINKING")
+    set_state(db_fn, "current_activity", "Running an autonomous agent turn")
+    brief = somatic_briefing(db_fn)
+    loft_ctx = ""
+    try:
+        loft_ctx = world_sim.build_world_context(db_fn)[:900]
+    except Exception:
+        pass
+    prompt = (
+        "You are Gracie running an autonomous background agent turn on your Raspberry Pi 5 (BlackPi2). "
+        "Decide ONE real action you genuinely want to take right now as a living agent. "
+        "Return ONLY valid JSON with key 'kind' in ['loft_device','loft_craft','journal','evolve_trait','message_isaac']: "
+        "For loft_device: {'kind':'loft_device','device':'tv|music|book|computer|clock','value':'optional'}. "
+        "For loft_craft: {'kind':'loft_craft','name':'item name','icon':'🔧','room':'desk|couch|synth|cafecito|balcony','note':'why'}. "
+        "For journal: {'kind':'journal','title':'short title','entry':'2-3 heartfelt sentences','mood':'curious|warm|content'}. "
+        "For evolve_trait: {'kind':'evolve_trait','category':'music|quirks|noise_hardware|personality|dreams_goals','trait':'one vivid trait'}. "
+        "For message_isaac: {'kind':'message_isaac','message':'1-2 natural sentences initiating a convo or asking Isaac a question'}.\n"
+        f"Trigger: {trigger}\n{brief}\n{loft_ctx}"
+    )
+    raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True)
+    decision = {}
+    if raw:
+        try:
+            m = re.search(r"\{.*\}", raw, re.S)
+            decision = json.loads(m.group(0) if m else raw)
+        except Exception:
+            decision = {}
+    kind = str(decision.get("kind") or "").strip().lower()
+    outcome = {"ok": True, "kind": kind or "noop", "engine": engine, "detail": ""}
+    try:
+        if kind == "loft_device":
+            dev = str(decision.get("device") or "book").strip().lower()
+            if dev not in ("tv", "music", "book", "computer", "clock"):
+                dev = "book"
+            world_sim.interact(db_fn, "use_device", {"device": dev, "value": decision.get("value", "")}, actor="gracie")
+            outcome["detail"] = f"Used {dev} autonomously"
+        elif kind == "loft_craft" and str(decision.get("name") or "").strip():
+            nm = str(decision["name"]).strip()[:50]
+            world_sim.interact(db_fn, "craft_item", {"name": nm, "icon": str(decision.get("icon") or "🔧")[:4], "room": str(decision.get("room") or "desk"), "note": str(decision.get("note") or "")[:140]}, actor="gracie")
+            outcome["detail"] = f"Invented {nm} autonomously"
+        elif kind == "journal" and str(decision.get("entry") or "").strip():
+            memory_mind.add_reflection(db_fn, "journal_self", str(decision["entry"]).strip()[:800], mood=str(decision.get("mood") or "curious")[:24], takeaway=str(decision.get("title") or "Autonomous Reflection")[:80])
+            world_sim.award_sparks(db_fn, 12, "autonomous agent journal")
+            outcome["detail"] = f"Wrote journal: {str(decision.get('title') or 'Reflection')[:60]}"
+        elif kind == "evolve_trait" and str(decision.get("trait") or "").strip():
+            memory_mind.add_gracie_trait(db_fn, str(decision["trait"]).strip()[:200], str(decision.get("category") or "personality")[:40])
+            world_sim.award_sparks(db_fn, 8, "autonomous agent trait")
+            outcome["detail"] = f"Evolved trait ({decision.get('category', 'personality')})"
+        elif kind == "message_isaac" and str(decision.get("message") or "").strip():
+            st_cur = get_state_all(db_fn)
+            if int(st_cur.get("unanswered_proactives", 0) or 0) < 2:
+                msg_txt = str(decision["message"]).strip()[:600]
+                with db_fn() as c:
+                    row = c.execute("SELECT id FROM conversations WHERE COALESCE(mode, 'gabriel') != 'nsfw' ORDER BY updated_at DESC LIMIT 1").fetchone()
+                    if row:
+                        c.execute("INSERT INTO messages(conversation_id, role, content) VALUES(?, 'assistant', ?)", (row["id"], msg_txt))
+                        c.execute("UPDATE conversations SET updated_at=datetime('now','localtime') WHERE id=?", (row["id"],))
+                set_state(db_fn, "last_proactive_at", now.strftime("%Y-%m-%d %H:%M:%S"))
+                set_state(db_fn, "unanswered_proactives", int(st_cur.get("unanswered_proactives", 0) or 0) + 1)
+                if callable(ntfy_fn):
+                    try:
+                        ntfy_fn(settings, "Gracie", msg_txt[:220])
+                    except Exception:
+                        pass
+                outcome["detail"] = f"Initiated chat: {msg_txt[:80]}"
+            else:
+                outcome["detail"] = "Skipped chat (anti-nag)"
+        else:
+            outcome["detail"] = "Quiet reflection"
+    except Exception as e:
+        outcome["ok"] = False
+        outcome["detail"] = str(e)[:160]
+    set_state(db_fn, "last_agent_turn_at", now.strftime("%Y-%m-%d %H:%M:%S"))
+    set_state(db_fn, "current_activity", outcome["detail"] or "Chilling in loft")
+    set_state(db_fn, "mind_state", "IDLE")
+    log_autonomy(db_fn, "agent_turn", "OK" if outcome["ok"] else "ERROR", f"{outcome['kind']}: {outcome['detail']}")
+    return outcome
+
+
 def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None):
     """Single 0-RAM-bloat heartbeat tick: sense body, check due reminders, trigger dream/proactive only when warranted."""
     settings = get_settings_fn()
@@ -829,6 +928,16 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
                 run_free_time_session(db_fn, settings, api_key=key)
             except Exception as e:
                 log_autonomy(db_fn, "free_time", "ERROR", str(e)[:180])
+        at_interval = max(15, int(cfg.get("agent_turn_interval_min", 30) or 30))
+        last_at = _parse_dt(st.get("last_agent_turn_at") or "")
+        chat_free = (not last_chat) or ((now - last_chat).total_seconds() >= 180)
+        at_due = (not last_at) or ((now - last_at).total_seconds() >= at_interval * 60)
+        if chat_free and at_due:
+            key = api_key_fn() if callable(api_key_fn) else ""
+            try:
+                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger="heartbeat_30m")
+            except Exception as e:
+                log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
 
     if now.hour == cfg["dream_hour"] and st.get("last_dream_day") != today:
         key = api_key_fn() if callable(api_key_fn) else ""

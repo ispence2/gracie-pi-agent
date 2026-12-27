@@ -51,8 +51,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import media_dl   # v2.3.8: official-source media downloader (yt-dlp + MusicBrainz + mutagen)
 
-VERSION = "6.1.0"
-LATEST_UPDATE = "v6.1.0 — Co-Op Hangout Mode! Isaac's Avatar Can Visit & Hang Out Live in Gracie's Loft!"
+VERSION = "6.2.0"
+LATEST_UPDATE = "v6.2.0 — True Agent OS! Autonomous 30m Agent Turns, Hangout Auto-Initiate & Co-Op Loft!"
 def _env(key, default=""):
     v = os.environ.get("GRACIE_" + key)
     if v not in (None, ""):
@@ -6587,17 +6587,29 @@ class Handler(BaseHTTPRequestHandler):
                     b = self._body()
                     if not isinstance(b, dict):
                         return self._json({"ok": False, "error": "JSON object required"}, 400)
-                    res, code = world_sim.interact(db, b.get("action"), b, actor="isaac")
+                    act_name = str(b.get("action") or "").strip().lower()
+                    res, code = world_sim.interact(db, act_name, b, actor="isaac")
+                    if code == 200 and act_name in ("visit_toggle", "hangout") and int((res.get("state") or {}).get("isaac_present") or 0) == 1:
+                        now_ts = time.time()
+                        if now_ts - float(getattr(world_sim, "_last_hangout_ping", 0) or 0) >= 60:
+                            world_sim._last_hangout_ping = now_ts
+                            _r = f"hangout_{b.get('activity') or 'enter'}"
+                            threading.Thread(
+                                target=lambda: autonomy.run_proactive_checkin(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, reason=_r, force=True),
+                                daemon=True,
+                            ).start()
                     return self._json(res, code)
                 if p == "/api/autonomy/pulse":
                     b = self._body()
                     act = ("" if b.get("action") is None else str(b.get("action"))).strip().lower() or "heartbeat"
-                    if act not in ("heartbeat", "dream", "proactive", "checkin", "explore", "free_time"):
+                    if act not in ("heartbeat", "dream", "proactive", "checkin", "explore", "free_time", "agent_turn"):
                         return self._json({"error": "action must be heartbeat, dream, or proactive"}, 400)
                     if act == "explore":
                         return self._json(autonomy.run_curiosity_explore(db, get_settings(), api_key=turbo_key()))
                     if act == "free_time":
                         return self._json(autonomy.run_free_time_session(db, get_settings(), api_key=turbo_key()))
+                    if act == "agent_turn":
+                        return self._json(autonomy.run_agent_turn(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, trigger="manual_pulse"))
                     if act == "dream":
                         return self._json(autonomy.run_dream_cycle(db, get_settings(), api_key=turbo_key()))
                     if act == "checkin":

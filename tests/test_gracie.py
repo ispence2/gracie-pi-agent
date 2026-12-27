@@ -46,7 +46,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.1.0")
+        self.assertEqual(server.VERSION, "6.2.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -616,7 +616,7 @@ class TestGracieV280(unittest.TestCase):
             self.assertEqual(st["version"], server.VERSION)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         srv = open(os.path.join(root, "server.py")).read()
-        self.assertIn('if act not in ("heartbeat", "dream", "proactive", "checkin", "explore", "free_time"):', srv)
+        self.assertIn('if act not in ("heartbeat", "dream", "proactive", "checkin", "explore", "free_time", "agent_turn"):', srv)
 
 
     def test_v424_ios_scroll_lock_fix(self):
@@ -650,7 +650,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.1.0")
+        self.assertEqual(res["ui_version"], "6.2.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -1213,6 +1213,30 @@ class TestGracieV280(unittest.TestCase):
             r3, c3 = world_sim.interact(dbf, "visit_toggle", {}, actor="isaac")
             self.assertEqual(c3, 200)
             self.assertEqual(r3["state"]["isaac_present"], 0)
+
+    def test_v620_true_agent_turn_and_hangout_proactive(self):
+        import tempfile, sqlite3, contextlib, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbp = os.path.join(td, "agent.db")
+            @contextlib.contextmanager
+            def dbf():
+                c = sqlite3.connect(dbp)
+                c.row_factory = sqlite3.Row
+                try:
+                    yield c
+                    c.commit()
+                finally:
+                    c.close()
+            with dbf() as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, content TEXT)")
+            autonomy.init_autonomy_db(dbf)
+            world_sim.init_world_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=('{"kind":"loft_device","device":"tv"}', "mock")):
+                out = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["kind"], "loft_device")
+            self.assertTrue(autonomy.get_state_all(dbf).get("last_agent_turn_at"))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

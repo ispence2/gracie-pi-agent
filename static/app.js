@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.1.0";
+  var APP_VERSION = "6.2.0";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -3683,7 +3683,7 @@
     var bVis = $("#wBtnVisit"), bHTv = $("#wBtnHangTv"), bHCf = $("#wBtnHangCafe"), bHMs = $("#wBtnHangMusic"), bHAr = $("#wBtnHangArcade");
     if (bVis) bVis.addEventListener("click", function () {
       var leaving = !!(_wData && _wData.state && _wData.state.isaac_present);
-      worldInteract("visit_toggle", {}, leaving ? "Headed out — Gracie saved the memory 💜" : "Walked into Gracie's loft! 🚪💜");
+      worldInteract("visit_toggle", {}, leaving ? "Headed out — Gracie saved the memory 💜" : "Walked into Gracie's loft! 💬 She's texting you in Chat…");
     });
     if (bHTv) bHTv.addEventListener("click", function () { worldInteract("hangout", { activity: "tv" }, "Watching TV together on the couch 📺💜 (+8 Sparks)"); });
     if (bHCf) bHCf.addEventListener("click", function () { worldInteract("hangout", { activity: "cafecito" }, "Sharing fresh cafecito together ☕💜 (+8 Sparks)"); });
