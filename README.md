@@ -7,7 +7,7 @@
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-81%2F81%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-86%2F86%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -72,6 +72,7 @@
 - **Routines:** system health check, nightly backup, knowledge re-index, lore sync, AI prompt, morning shift brief, app watchdog, and scheduled tasks.
 - **Maid Bot:** live sorting status, hoppers (downloads, Inbox, Taildrop), and recently sorted files.
 - **Media downloads:** official-upload-first YouTube audio and video search and download with MusicBrainz tagging for Jellyfin.
+- **Error reporting:** server, chat, heartbeat, and update failures go to one redacted error table (`/api/errors`). With a GitHub token, the heartbeat opens one issue per bug fingerprint (max 3 a day). Without a token, nothing leaves the Pi.
 
 ### Voice, Integrations, and PWA
 - **Voice:** offline Piper TTS with English and Spanish voices, a **Listen** button on replies, **Auto-Speak**, and byte-range WAV streaming.
@@ -96,10 +97,11 @@
 | `voice_tts.py` | Offline Piper TTS synthesis, voice selection, text cleanup, and WAV cache/range handling |
 | `pi_metrics.py` | Pi 5 telemetry: CPU, temperature, RAM, swap, disk, uptime, and network info |
 | `db_layer.py` | SQLite persistence layer: WAL, pragmas, auto-closing connections, and `0600` permissions |
+| `error_log.py` | Central error table, token and chat-text redaction, noise filter, GitHub issue reporter, `/api/errors` snapshot, and update-script CLI |
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 81 tests |
+| `tests/test_gracie.py` | Strict regression suite: 86 tests |
 
 ---
 
@@ -163,6 +165,28 @@ Check it with `systemctl list-timers gracie-update.timer` and `journalctl -u gra
 
 If a release changes `deploy/gracie.service` itself, copy the unit again by hand: the auto-update never overwrites files in `/etc/systemd/system`.
 
+### 7. Error Reporting to GitHub (Optional)
+Gracie keeps a central `error_log` table in her SQLite database. These errors are recorded there:
+
+- An HTTP route that raises an error (`source` `http`, the 500 path).
+- The chat stream failing (`source` `chat`, with the user's message text stripped).
+- A wake step, heartbeat loop failure, or free-time job (`source` `agent_turn`, `heartbeat`, `free_time`).
+- An auto-update failure, including a failed test run or a bad restart (`source` `auto-update`).
+
+Before an error is saved, the log removes tokens, API keys, passwords, bearer headers, URL credentials, and chat text (both the current message and JSON fields like `content`, `prompt`, or `user:` lines). Network states and LLM-offline errors (connection refused, timeouts, HTTP 429/5xx, rate limits, Ollama down) are ignored as noise. Repeats of the same error (same fingerprint) increase a counter instead of making new rows.
+
+**Turn on GitHub issues:** create a fine-grained GitHub token for `ispence2/gracie-pi-agent` with only **Issues: Read and write**, then add it to `/home/pi/homelab/gracie/.env`:
+
+```bash
+GRACIE_GITHUB_ERROR_TOKEN=github_pat_...
+```
+
+Restart with `sudo systemctl restart gracie`. The heartbeat (every 60 s) then posts one GitHub issue with label `auto-report` for each new unreported error. Each issue has the version, source, context, redacted traceback, and fingerprint. Limits: 3 issues per day, 3 tries per error with a 15-minute backoff, and one issue per fingerprint (a closed issue is not reopened).
+
+**Check locally:** `GET /api/errors` returns the reporter state (enabled, repo, never the token), counts, and the latest rows. Without a token the reporter stays off and errors stay on the Pi. Set `GRACIE_ERROR_REPORT=off` to pause reporting while keeping the token.
+
+**The loop:** an issue appears on GitHub. Open a chat with the builder and say "check Gracie's auto-reported issues". The builder reads the issue, fixes the code, runs tests, and pushes. The Pi's `gracie-update.timer` pulls the fix within about 3 minutes, tests it, restarts, and rolls back if it fails.
+
 ---
 
 ## Environment Variables
@@ -213,6 +237,9 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 | `NTFY_TOPIC` | ntfy topic for push alerts (also `ntfy_topic` in Settings) |
 | `GRACIE_SHORTCUT_TOKEN` | Bearer token for `/api/shortcut` and `/api/mcp` (also `shortcut_token` in Settings) |
 | `GITHUB_TOKEN` | Optional token for read-only GitHub self-inspection (higher rate limit) |
+| `GRACIE_GITHUB_ERROR_TOKEN` | Fine-grained token (Issues: read and write) for automatic GitHub issues. Empty = reporter off |
+| `GRACIE_GITHUB_ERROR_REPO` | Repo for automatic issues (default `ispence2/gracie-pi-agent`) |
+| `GRACIE_ERROR_REPORT` | Set `off` to pause GitHub error reporting while keeping the token |
 | `GDRIVE_DIR` | Google Drive sync folder (default `$GRACIE_USB_DIR/files/GoogleDrive`) |
 
 ---
@@ -223,7 +250,7 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-- **81 tests** run in about 10 seconds against a temporary SQLite database.
+- **86 tests** run in about 10 seconds against a temporary SQLite database.
 - The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
 - The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
 - Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.

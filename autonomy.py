@@ -1063,6 +1063,11 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     except Exception as e:
         outcome["ok"] = False
         outcome["detail"] = str(e)[:160]
+        try:
+            import error_log as _el
+            _el.log_error(db_fn, "agent_turn", e, context="trigger=%s" % trigger)
+        except Exception:
+            pass
     set_state(db_fn, "last_agent_turn_at", now.strftime("%Y-%m-%d %H:%M:%S"))
     set_state(db_fn, "current_activity", outcome["detail"] or "Chilling in loft")
     set_state(db_fn, "mind_state", "IDLE")
@@ -1083,10 +1088,15 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
             log_autonomy(db_fn, "agent_turn", "ERROR", f"{trigger}: {str(e)[:150]}")
         except Exception:
             pass
+        try:
+            import error_log as _el
+            _el.log_error(db_fn, "agent_turn", e, context="trigger=%s" % trigger)
+        except Exception:
+            pass
         return {"ok": False, "kind": "error", "error": str(e)[:200], "detail": str(e)[:160]}
 
 
-def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None):
+def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None, version=""):
     """Single 0-RAM-bloat heartbeat tick: sense body, check due reminders, trigger dream/proactive only when warranted."""
     settings = get_settings_fn()
     cfg = get_autonomy_config(settings)
@@ -1269,6 +1279,12 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
         except Exception as e:
             log_autonomy(db_fn, "proactive", "ERROR", str(e)[:180])
 
+    try:
+        import error_log as _el
+        _el.maybe_report_issue(db_fn, settings, version=version, now=now)
+    except Exception:
+        pass
+
     return {"ok": True, "state": "QUIET" if quiet else "IDLE", "somatic": somatic, "fired_reminders": fired_reminders, "actions": actions}
 
 
@@ -1311,15 +1327,20 @@ def autonomy_status(db_fn, settings, version="6.0.0"):
     }
 
 
-def start_heartbeat_daemon(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None, interval_sec=60):
+def start_heartbeat_daemon(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None, interval_sec=60, version=""):
     """Launch the 0-RAM-bloat background heartbeat thread."""
     def _loop():
         time.sleep(8)
         while True:
             try:
-                run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=containers_fn, api_key_fn=api_key_fn, ntfy_fn=ntfy_fn)
+                run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=containers_fn, api_key_fn=api_key_fn, ntfy_fn=ntfy_fn, version=version)
             except Exception as e:
                 log_autonomy(db_fn, "heartbeat", "ERROR", str(e)[:200])
+                try:
+                    import error_log as _el
+                    _el.log_error(db_fn, "heartbeat", e)
+                except Exception:
+                    pass
             time.sleep(interval_sec)
     th = threading.Thread(target=_loop, name="gracie-heartbeat", daemon=True)
     th.start()

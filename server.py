@@ -32,6 +32,7 @@ import world_sim
 import memory_mind
 import local_guard
 import db_layer
+import error_log
 import pi_metrics
 import voice_tts
 from pi_metrics import c_to_f, cpu_percent, disk, fmt_uptime, gib, human, ips, meminfo, read, run
@@ -216,6 +217,7 @@ def init_db():
     abilities.init_abilities_db(db)
     autonomy.init_autonomy_db(db)
     memory_mind.init_mind_db(db)
+    error_log.init_error_db(db)
 
 # v2.3.7: NSFW mode gets its own, completely separate base persona. It is NOT Gracie and never sees Gracie's persona,
 # custom instructions or memories; Gracie (Default/Turbo) never sees NSFW chats.
@@ -3207,6 +3209,10 @@ def respond(text, conversation_id=None, attachments=None):
     except GeneratorExit:
         raise
     except Exception as e:  # noqa: BLE001
+        try:
+            error_log.log_error(db, "chat", e, context="chat stream failed", sensitive=[text])
+        except Exception:  # noqa: BLE001
+            pass
         msg = ("\n\n" if answer else "") + "_My local brain (Ollama) didn't answer: %s_" % str(e)[:200]
         answer += msg
         yield {"type": "delta", "text": msg}
@@ -6317,6 +6323,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(abilities.manage_reminders(db, "list"))
                 if p == "/api/lists":
                     return self._json(abilities.manage_lists(db, "list", list_name=(q.get("name") or [""])[0]))
+                if p == "/api/errors":
+                    return self._json(error_log.errors_snapshot(db, limit=q.get("limit", ["50"])[0], settings=get_settings()))
                 if p == "/api/health":
                     return self._json(health())
                 if p == "/api/vitals":
@@ -6641,7 +6649,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json(autonomy.run_dream_cycle(db, get_settings(), api_key=turbo_key()))
                     if act in ("proactive", "checkin"):
                         return self._json(autonomy.run_proactive_checkin(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, reason="manual_pulse", force=bool(b.get("force"))))
-                    return self._json(autonomy.run_heartbeat_tick(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy))
+                    return self._json(autonomy.run_heartbeat_tick(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, version=VERSION))
                 if p == "/api/mcp":
                     b = self._body()
                     s_cur = get_settings()
@@ -6832,6 +6840,10 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return None
         except Exception as e:  # noqa: BLE001
+            try:
+                error_log.log_error(db, "http", e, context="%s %s" % (method, p))
+            except Exception:  # noqa: BLE001
+                pass
             return self._json({"error": str(e)[:300]}, 500)
 
     def _upload_chunk(self):
@@ -7007,7 +7019,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init_db()
-    autonomy.start_heartbeat_daemon(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, interval_sec=60)
+    autonomy.start_heartbeat_daemon(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, interval_sec=60, version=VERSION)
     media_dl.init(db, _vet_url)
     init_v21()
     init_v22()

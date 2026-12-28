@@ -18,7 +18,23 @@ LOCK_FILE="/run/lock/gracie-update.lock"
 [ -d /run/lock ] && [ -w /run/lock ] || LOCK_FILE="${TMPDIR:-/tmp}/gracie-update.lock"
 
 log() { echo "[gracie-update] $(date '+%F %T') $*"; }
-fail() { echo "[gracie-update] ERROR: $*" >&2; exit 1; }
+
+# Record an update failure in Gracie's central error_log (if the module and DB exist).
+REPORTED_ERROR=0
+report_error() {
+  [ "$REPORTED_ERROR" = "1" ] && return 0
+  REPORTED_ERROR=1
+  local db=""
+  if declare -F env_value >/dev/null 2>&1; then
+    db="$(env_value GRACIE_DB_PATH GABRIEL_DB_PATH)"
+  fi
+  if [ -z "$db" ]; then
+    if [ -f "$REPO_DIR/gabriel.db" ]; then db="$REPO_DIR/gabriel.db"; else db="$REPO_DIR/gracie.db"; fi
+  fi
+  [ -f "$REPO_DIR/error_log.py" ] && [ -f "$db" ] && command -v python3 >/dev/null 2>&1 || return 0
+  (cd "$REPO_DIR" && timeout 10 python3 error_log.py --db "$db" --source auto-update --message "$1" --context "update in $REPO_DIR" >/dev/null 2>&1) || true
+}
+fail() { echo "[gracie-update] ERROR: $*" >&2; report_error "$*"; exit 1; }
 
 command -v git >/dev/null 2>&1 || fail "git is not installed"
 command -v python3 >/dev/null 2>&1 || fail "python3 is not installed"
@@ -137,6 +153,7 @@ if [ "$RUN_TESTS" = "1" ]; then
   TEST_LOG="$(mktemp)"
   if ! python3 -W error::ResourceWarning tests/test_gracie.py >"$TEST_LOG" 2>&1; then
     tail -n 25 "$TEST_LOG" >&2 || true
+    report_error "tests failed on update: $(tail -n 3 "$TEST_LOG" | tr '\n' ' ' | cut -c1-300)"
     rm -f "$TEST_LOG"
     rollback "$BEFORE"
     fail "tests failed; rolled back"
@@ -158,6 +175,7 @@ if ! restart_service; then
 fi
 if ! healthy 15; then
   log "$SERVICE is not healthy after restart"
+  report_error "new version did not start: $SERVICE not healthy after restart"
   rollback "$BEFORE"
   restart_service || true
   healthy 10 || log "service is still unhealthy after rollback; check: journalctl -u $SERVICE -n 80"

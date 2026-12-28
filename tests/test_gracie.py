@@ -1731,5 +1731,256 @@ class TestGracieBugfixes(unittest.TestCase):
                 self.assertEqual(calls, [])
 
 
+class TestErrorReporting(unittest.TestCase):
+    """Central error table, redaction, noise filter, GitHub issue reporter, and /api/errors."""
+
+    @staticmethod
+    def _mkdb(td, name):
+        import sqlite3, contextlib
+        dbp = os.path.join(td, name)
+
+        @contextlib.contextmanager
+        def dbf():
+            c = sqlite3.connect(dbp)
+            c.row_factory = sqlite3.Row
+            try:
+                yield c
+                c.commit()
+            finally:
+                c.close()
+        return dbf
+
+    def test_redaction_removes_tokens_keys_and_chat_text(self):
+        import error_log
+        raw = ("Authorization: Bearer abcdef1234567890 token=ghp_1234567890abcdef password=hunter2 "
+               "api_key=AIzaSyA1234567890abcdef url=https://bob:secret@example.com/x")
+        out = error_log.redact(raw)
+        for bad in ("abcdef1234567890", "ghp_1234567890abcdef", "hunter2", "AIzaSyA1234567890abcdef", "bob:secret"):
+            self.assertNotIn(bad, out)
+        self.assertIn("[REDACTED]", out)
+        chat = "Isaac told me his secret plan for Saturday"
+        out2 = error_log.redact('ValueError: bad content: "' + chat + '"', sensitive=[chat])
+        self.assertNotIn("secret plan", out2)
+        out3 = error_log.redact('{"content": "a long private chat message here", "role": "user"}')
+        self.assertNotIn("private chat message", out3)
+        out4 = error_log.redact("user: something private was said here")
+        self.assertNotIn("something private", out4)
+
+    def test_log_error_stores_redacted_dedupes_and_filters_noise(self):
+        import error_log, urllib.error
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "err.db")
+            error_log.init_error_db(dbf)
+            chat_line = "My private chat line about Saturday"
+            e1 = ValueError("Bad payload token=ghp_abcdef1234567890")
+            res = error_log.log_error(dbf, "chat", e1, context="user said: " + chat_line, sensitive=[chat_line])
+            self.assertTrue(res["stored"])
+            rows = error_log.list_errors(dbf)
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
+            self.assertEqual(row["source"], "chat")
+            self.assertEqual(row["kind"], "ValueError")
+            self.assertEqual(row["count"], 1)
+            self.assertNotIn("ghp_abcdef1234567890", row["message"])
+            self.assertNotIn("ghp_abcdef1234567890", row["traceback"])
+            self.assertNotIn("private chat line", row["context"])
+            self.assertIn("ValueError", row["traceback"])
+            self.assertEqual(row["fingerprint"], res["fingerprint"])
+            # Same error again increments the count on the same row
+            res2 = error_log.log_error(dbf, "chat", ValueError("Bad payload token=ghp_abcdef1234567890"))
+            self.assertEqual(res2["id"], res["id"])
+            rows = error_log.list_errors(dbf)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["count"], 2)
+            # Network / LLM-offline states are noise and are not stored
+            for exc in (ConnectionRefusedError("refused"), TimeoutError("timed out"),
+                        urllib.error.URLError("temporary failure"), RuntimeError("Ollama connection refused"),
+                        RuntimeError("HTTP 503 Service Unavailable")):
+                self.assertIsNone(error_log.log_error(dbf, "llm", exc), exc)
+            self.assertEqual(len(error_log.list_errors(dbf)), 1)
+            # A real code error with a network word is stored if the type is a code error
+            self.assertIsNotNone(error_log.log_error(dbf, "llm", KeyError("room")))
+            self.assertEqual(len(error_log.list_errors(dbf)), 2)
+
+    def test_reporter_off_without_token_and_posts_issue_with_fake_token(self):
+        import error_log, unittest.mock as mock
+        from datetime import datetime
+
+        class FakeResp:
+            def __init__(self, data):
+                self._data = json.dumps(data).encode()
+            def read(self):
+                return self._data
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "rep.db")
+            error_log.init_error_db(dbf)
+            def boom(req, timeout=15):
+                raise AssertionError("GitHub must not be called without a token")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GRACIE_GITHUB_ERROR_TOKEN", None)
+                os.environ.pop("GRACIE_ERROR_REPORT", None)
+                off = error_log.maybe_report_issue(dbf, token=None, opener=boom)
+                self.assertEqual(off["skipped"], "no_token")
+                self.assertEqual(off["sent"], 0)
+                snap = error_log.errors_snapshot(dbf)
+                self.assertFalse(snap["reporter"]["enabled"])
+                self.assertNotIn("token", snap["reporter"])
+            error_log.log_error(dbf, "http", KeyError("room"), context="GET /api/world")
+            calls = []
+            def fake_post(req, timeout=15):
+                calls.append(req)
+                return FakeResp({"number": 42, "html_url": "https://github.com/ispence2/gracie-pi-agent/issues/42"})
+            token = "ghp_faketoken1234567890"
+            now = datetime(2026, 6, 1, 12, 0, 0)
+            res = error_log.maybe_report_issue(dbf, token=token, repo="ispence2/gracie-pi-agent",
+                                               opener=fake_post, version="6.2.0", now=now)
+            self.assertEqual(res["sent"], 1, res)
+            self.assertEqual(len(calls), 1)
+            req = calls[0]
+            self.assertEqual(req.full_url, "https://api.github.com/repos/ispence2/gracie-pi-agent/issues")
+            self.assertEqual(req.get_header("Authorization"), "Bearer " + token)
+            payload = json.loads(req.data.decode())
+            self.assertTrue(payload["title"].startswith("[auto] http:"), payload["title"])
+            self.assertIn("auto-report", payload["labels"])
+            self.assertIn("6.2.0", payload["body"])
+            self.assertIn("KeyError", payload["body"])
+            self.assertIn("Traceback", payload["body"])
+            self.assertIn("GET /api/world", payload["body"])
+            self.assertNotIn(token, payload["body"])
+            rows = error_log.list_errors(dbf)
+            self.assertEqual(rows[0]["issue_number"], 42)
+            self.assertEqual(rows[0]["issue_url"], "https://github.com/ispence2/gracie-pi-agent/issues/42")
+            self.assertTrue(rows[0]["reported_at"])
+            snap = error_log.errors_snapshot(dbf)
+            self.assertEqual(snap["counts"]["reported"], 1)
+            self.assertEqual(snap["counts"]["unreported"], 0)
+            # Same fingerprint again: one issue per fingerprint, no second POST
+            error_log.log_error(dbf, "http", KeyError("room"), context="GET /api/world")
+            res2 = error_log.maybe_report_issue(dbf, token=token, opener=fake_post, now=now.replace(minute=5))
+            self.assertEqual(res2["sent"], 0)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(error_log.list_errors(dbf)[0]["count"], 2)
+
+    def test_reporter_daily_cap_and_failure_backoff(self):
+        import error_log, urllib.error
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "cap.db")
+            error_log.init_error_db(dbf)
+            for word in ("alpha", "bravo", "charlie", "delta", "echo"):
+                error_log.log_error(dbf, "http", RuntimeError("unique bug " + word))
+            calls = []
+            def fake_post(req, timeout=15):
+                calls.append(req)
+                return FakeRespStub({"number": len(calls), "html_url": "https://example.test/%d" % len(calls)})
+            now = datetime(2026, 6, 1, 12, 0, 0)
+            res = error_log.maybe_report_issue(dbf, token="fake-token", opener=fake_post, now=now, max_per_day=3)
+            self.assertEqual(res["sent"], 3, res)
+            self.assertEqual(len(calls), 3)
+            res2 = error_log.maybe_report_issue(dbf, token="fake-token", opener=fake_post, now=now + timedelta(minutes=1))
+            self.assertEqual(res2["skipped"], "daily_cap")
+            self.assertEqual(len(calls), 3)
+            res3 = error_log.maybe_report_issue(dbf, token="fake-token", opener=fake_post, now=now + timedelta(days=1))
+            self.assertEqual(res3["sent"], 2, res3)
+            self.assertEqual(error_log.errors_snapshot(dbf)["counts"]["unreported"], 0)
+            # Failed delivery is retried after a backoff, up to max tries
+            error_log.log_error(dbf, "http", RuntimeError("network bug unique"))
+            def fail_post(req, timeout=15):
+                raise urllib.error.URLError("boom")
+            t0 = datetime(2026, 6, 2, 9, 0, 0)
+            rf = error_log.maybe_report_issue(dbf, token="fake-token", opener=fail_post, now=t0)
+            self.assertEqual(rf["sent"], 0)
+            self.assertEqual(len(rf["errors"]), 1)
+            row = [r for r in error_log.list_errors(dbf) if "network bug" in r["message"]][0]
+            self.assertEqual(row["report_tries"], 1)
+            self.assertIsNone(row["reported_at"])
+            rf2 = error_log.maybe_report_issue(dbf, token="fake-token", opener=fail_post, now=t0 + timedelta(minutes=5))
+            self.assertEqual(rf2["sent"], 0)
+            row2 = [r for r in error_log.list_errors(dbf) if "network bug" in r["message"]][0]
+            self.assertEqual(row2["report_tries"], 1)
+            rf3 = error_log.maybe_report_issue(dbf, token="fake-token", opener=fail_post, now=t0 + timedelta(minutes=20))
+            self.assertEqual(rf3["sent"], 0)
+            row3 = [r for r in error_log.list_errors(dbf) if "network bug" in r["message"]][0]
+            self.assertEqual(row3["report_tries"], 2)
+
+    def test_api_errors_endpoint_hooks_and_update_cli(self):
+        import subprocess, shutil, error_log, autonomy, unittest.mock as mock
+        from http.server import ThreadingHTTPServer
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "api.db")
+        old_tok = os.environ.pop("GRACIE_GITHUB_ERROR_TOKEN", None)
+        srv = None
+        try:
+            server.init_db()
+            dbp = server.DB_PATH
+            error_log.log_error(server.db, "test", RuntimeError("endpoint bug visible"))
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            base = "http://127.0.0.1:%d" % port
+            with urllib.request.urlopen(base + "/api/errors", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode())
+            self.assertTrue(data["ok"])
+            self.assertFalse(data["reporter"]["enabled"])
+            self.assertNotIn("token", data["reporter"])
+            self.assertGreaterEqual(data["counts"]["unreported"], 1)
+            self.assertTrue(any("endpoint bug visible" in e["message"] for e in data["errors"]))
+            # A route that raises is caught, logged as source 'http', and still returns 500
+            with mock.patch.object(server.memory_mind, "soul_snapshot", side_effect=RuntimeError("kaboom soul")):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(base + "/api/soul", timeout=5)
+                self.assertEqual(cm.exception.code, 500)
+                cm.exception.close()
+            with urllib.request.urlopen(base + "/api/errors", timeout=5) as resp:
+                data2 = json.loads(resp.read().decode())
+            self.assertTrue(any(e["source"] == "http" and "kaboom soul" in e["message"] for e in data2["errors"]))
+            # Heartbeat tick calls the reporter safely with no token
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GRACIE_GITHUB_ERROR_TOKEN", None)
+                hb = autonomy.run_heartbeat_tick(server.db, server.get_settings, server.get_pi_vitals)
+            self.assertTrue(hb["ok"])
+            # Update-script CLI records an error row
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "error_log.py"), "--db", dbp,
+                                "--source", "auto-update", "--message", "tests failed on update"],
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("stored", r.stdout)
+            rows = error_log.list_errors(server.db, limit=20)
+            self.assertTrue(any(e["source"] == "auto-update" and "tests failed on update" in e["message"] for e in rows))
+            # Source hooks are wired where they belong
+            src_srv = _src(ROOT, "server.py")
+            self.assertIn('error_log.log_error(db, "http"', src_srv)
+            self.assertIn('error_log.log_error(db, "chat"', src_srv)
+            upd = _src(ROOT, "scripts", "gracie-update.sh")
+            self.assertIn("report_error", upd)
+            self.assertIn("--source auto-update", upd)
+        finally:
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+            if old_tok is not None:
+                os.environ["GRACIE_GITHUB_ERROR_TOKEN"] = old_tok
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+
+class FakeRespStub:
+    def __init__(self, data):
+        self._data = json.dumps(data).encode()
+    def read(self):
+        return self._data
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
