@@ -1402,6 +1402,8 @@ class TestGracieBugfixes(unittest.TestCase):
             self.assertFalse(out["ok"])
             self.assertIn("Ollama", out["error"])
             self.assertEqual(autonomy.get_state_all(dbf).get("mind_state"), "IDLE")
+            # A failed wake still records the attempt time, so it waits for the next interval.
+            self.assertTrue(autonomy.get_state_all(dbf).get("last_agent_turn_at"))
 
     def test_proactive_checkin_skips_when_no_conversation(self):
         import tempfile, unittest.mock as mock, autonomy, world_sim
@@ -1669,6 +1671,64 @@ class TestGracieBugfixes(unittest.TestCase):
             saved = [t for t in memory_mind.list_gracie_traits(dbf, limit=50) if "fixing something" in t["trait"]]
             self.assertEqual(saved[0]["category"], "likes")
             self.assertEqual(saved[0]["reason"], "Felt it while soldering the tiny synth")
+
+    def test_heartbeat_event_wake_timer_wake_and_budget(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "hb.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            settings = {"autonomy_mode": "auto", "quiet_start": "00:00", "quiet_end": "00:00", "proactive_interval_min": 120,
+                        "free_time_interval_min": 90, "agent_turn_interval_min": 10, "agent_turn_daily_max": 10}
+            vitals = {"cpu_temp_f": 180.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+            calls = []
+
+            def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", now=None):
+                calls.append(trigger)
+                autonomy.set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                return {"ok": True, "kind": "rest"}
+
+            world_sim.push_event(dbf, "isaac", "Isaac left you a note", 1)
+            ticks = mock.MagicMock(return_value={"sent": False})
+            with mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn), \
+                 mock.patch.object(autonomy, "run_free_time_session", ticks), \
+                 mock.patch.object(autonomy, "run_proactive_checkin", ticks), \
+                 mock.patch.object(autonomy, "run_dream_cycle", ticks):
+                # 1) Important event + hot CPU: one event wake, heat alert queued once
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(calls[0].startswith("event:isaac:"), calls[0])
+                kinds = [e["kind"] for e in world_sim.unseen_events(dbf, important_only=True)]
+                self.assertEqual(kinds.count("alert"), 1)
+                # 2) Next tick right away: cooldown holds, no extra wake, heat alert not repeated
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual([e["kind"] for e in world_sim.unseen_events(dbf, important_only=True)].count("alert"), 1)
+                # 3) No events + old turn time: timer wake fires at the 10 minute interval
+                world_sim.mark_events_seen(dbf)
+                autonomy.set_state(dbf, "last_agent_turn_at", (datetime.now() - timedelta(minutes=31)).strftime("%Y-%m-%d %H:%M:%S"))
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(calls[1], "heartbeat_timer")
+                # 4) Local fallback (no cloud key): 15 minutes is not enough, 30 minutes is
+                calls.clear()
+                autonomy.set_state(dbf, "last_agent_turn_at", (datetime.now() - timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M:%S"))
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(calls, [])
+                autonomy.set_state(dbf, "last_agent_turn_at", (datetime.now() - timedelta(minutes=31)).strftime("%Y-%m-%d %H:%M:%S"))
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(calls, ["heartbeat_timer"])
+                # 5) Daily budget reached: no wake even when due
+                calls.clear()
+                for _ in range(10):
+                    autonomy.log_autonomy(dbf, "agent_turn", "OK", "test")
+                autonomy.set_state(dbf, "last_agent_turn_at", (datetime.now() - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S"))
+                world_sim.push_event(dbf, "isaac", "Another note", 1)
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

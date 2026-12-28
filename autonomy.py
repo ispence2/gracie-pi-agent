@@ -1078,6 +1078,8 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
         try:
             set_state(db_fn, "mind_state", "IDLE")
             set_state(db_fn, "current_activity", "Chilling in loft")
+            # Mark the attempt so a failed wake waits for the next interval instead of retrying every 60 s.
+            set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             log_autonomy(db_fn, "agent_turn", "ERROR", f"{trigger}: {str(e)[:150]}")
         except Exception:
             pass
