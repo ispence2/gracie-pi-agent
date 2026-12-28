@@ -26,7 +26,8 @@ DEFAULT_CONFIG = {
     "proactive_interval_min": 120,    # ~2 hours between proactive check-ins
     "dream_hour": 3,                  # 3:00 AM nightly consolidation
     "free_time_interval_min": 90,     # Autonomous free-time session every ~90m outside quiet hours
-    "agent_turn_interval_min": 30,    # True autonomous agent turn every ~30m outside quiet hours
+    "agent_turn_interval_min": 10,    # v6.3.0: wake and choose an intention every ~10m when a cloud brain is ready (30m on local fallback)
+    "agent_turn_daily_max": 150,      # Cost guard: max wakes per local day
 }
 
 
@@ -105,6 +106,12 @@ def get_autonomy_config(settings):
         cfg["proactive_interval_min"] = max(15, min(720, iv))
     except Exception:
         pass
+    for key, lo, hi in (("free_time_interval_min", 15, 720), ("agent_turn_interval_min", 1, 720), ("agent_turn_daily_max", 10, 2000)):
+        try:
+            if s.get(key) is not None:
+                cfg[key] = max(lo, min(hi, int(s.get(key))))
+        except Exception:
+            pass
     return cfg
 
 
@@ -587,7 +594,7 @@ def run_curiosity_explore(db_fn, settings, api_key="", ollama_url="http://127.0.
         ref_txt = str(r_parsed.get("reflection") or "").strip()[:420]
         saved_trait = None
         if trait_txt:
-            saved_trait = memory_mind.add_gracie_trait(db_fn, trait_txt, category=final_cat)
+            saved_trait = memory_mind.add_gracie_trait(db_fn, trait_txt, category=final_cat, reason=f"Found while exploring {str(query)[:80]}")
         journal_body = "\n".join(p for p in (
             (f"What I learned: {learned_txt}" if learned_txt else ""),
             (f"My take: {ref_txt}" if ref_txt else ""),
@@ -637,7 +644,7 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
     last_ft_act = get_state_all(db_fn).get("last_free_time_activity", "")
     recent_cats = list(dict.fromkeys(str(t.get("category") or "").strip().lower() for t in traits[:4] if t.get("category")))[:3]
     balance_hint = (
-        "BALANCE NUDGE: Your last Free-Time session was 'explore'—strongly consider picking 'journal' (especially 'journal_self' about who you are becoming, or 'journal_isaac') or 'evolve_soul' this time! If you do explore, pick a completely different domain than " + (", ".join(recent_cats) or "your last topic") + ".\n"
+        "VARIETY HINT: Your last Free-Time session was 'explore'. If something else feels right now, journal (especially 'journal_self' about who you are becoming) or rest is welcome too. If you do explore, pick a totally different domain than " + (", ".join(recent_cats) or "your last topic") + ".\n"
         if last_ft_act == "explore" else
         ("VARIETY NUDGE: If you explore, branch into a totally fresh domain outside " + ", ".join(recent_cats) + ".\n" if recent_cats else "")
     )
@@ -660,7 +667,7 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
         "Pick ONE activity that genuinely feels right for you right now:\n"
         "1. 'explore': Dive down any web rabbit-hole you want (pick a specific topic you're curious about).\n"
         "2. 'journal': Write a genuine, private journal entry in your Soul & Journal tab about yourself ('journal_self'), about Isaac ('journal_isaac'), or about life/your day ('journal_life').\n"
-        "3. 'evolve_soul': Reflect on who you're becoming and add a brand-new authentic trait to your Soul Matrix (and optionally a builder wish for your app).\n"
+        "3. 'evolve_soul': Only if a real moment, reflection, or discovery showed you something about yourself, add ONE authentic trait to your Soul Matrix with its short reason. Do not add one to fill a slot. Optionally add a builder wish for your app.\n"
         "3b. 'hustle_craft': Head to your Workbench and craft a recipe or custom invention to earn +15 Sparks toward your dream apartment items!\n"
         "4. 'rest': Chill quietly if nothing is pulling at you right now.\n\n"
         "Return strict JSON ONLY:\n"
@@ -670,8 +677,9 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
         "\"journal_title\": \"short title\", "
         "\"journal_entry\": \"2-5 real, authentic sentences in your own voice\", "
         "\"mood\": \"one mood word\", "
-        "\"trait_category\": \"if evolve_soul, short category\", "
+        "\"trait_category\": \"if evolve_soul, pillar: values|likes|dislikes|music_books|quirks|contradictions|dreams_goals or your own\", "
         "\"trait\": \"if evolve_soul, 1-2 sentence authentic trait\", "
+        "\"trait_reason\": \"if evolve_soul, why this trait is yours now (the moment or discovery behind it)\", "
         "\"builder_wish_title\": \"optional short app upgrade idea or empty\", "
         "\"builder_wish_detail\": \"optional detail or empty\"}"
     )
@@ -742,10 +750,11 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
 
     if act == "evolve_soul":
         tr = str(d.get("trait") or "").strip()[:300]
-        cat = str(d.get("trait_category") or "personality").strip()[:40]
+        cat = memory_mind.normalize_trait_category(d.get("trait_category") or "quirks")
+        why = str(d.get("trait_reason") or "").strip()[:280]
         added = None
         if tr:
-            added = memory_mind.add_gracie_trait(db_fn, tr, category=cat)
+            added = memory_mind.add_gracie_trait(db_fn, tr, category=cat, reason=why)
         bw_t = str(d.get("builder_wish_title") or "").strip()[:120]
         bw_d = str(d.get("builder_wish_detail") or "").strip()[:600]
         if bw_t:
@@ -754,7 +763,7 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
         if body:
             memory_mind.add_reflection(db_fn, "journal_self", body, mood=str(d.get("mood") or "focused")[:32], takeaway=str(d.get("journal_title") or f"Evolved {cat}")[:120])
         set_live_activity(db_fn, "Chilling", busy=False)
-        log_autonomy(db_fn, "free_time", "EVOLVE_SOUL", f"engine={engine} cat={cat} trait={tr[:80]}")
+        log_autonomy(db_fn, "free_time", "EVOLVE_SOUL", f"engine={engine} cat={cat} trait={tr[:80]}" + (f" why={why[:60]}" if why else ""))
         return {"ok": True, "activity": "evolve_soul", "engine": engine, "trait": added}
 
     if act == "hustle_craft":
@@ -776,29 +785,264 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
     return {"ok": True, "activity": "rest", "engine": engine}
 
 
-def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop"):
-    """v6.2.0 True Background Agent Turn: Gracie wakes up on her own, reads her live body + 2D loft + mind,
-    and autonomously decides whether to use a device, craft an invention, write a journal entry, evolve a Soul trait,
-    or initiate a chat message to Isaac."""
-    now = datetime.now()
-    set_state(db_fn, "mind_state", "THINKING")
-    set_state(db_fn, "current_activity", "Running an autonomous agent turn")
-    brief = somatic_briefing(db_fn)
-    loft_ctx = ""
+def needs_briefing(db_fn, now=None):
+    """Plain-language pressure from her current needs. Needs are shown, not fixed for her."""
+    now = now or datetime.now()
+    lines = []
     try:
-        loft_ctx = world_sim.build_world_context(db_fn)[:900]
+        with db_fn() as c:
+            row = c.execute("SELECT energy, cafecito, curiosity, vibe FROM world_state WHERE id=1").fetchone()
+        if row:
+            energy, caf, cur = int(row["energy"] or 0), int(row["cafecito"] or 0), int(row["curiosity"] or 0)
+            lines.append(f"energy={energy}%, cafecito={caf}%, curiosity={cur}%, vibe={int(row['vibe'] or 0)}%.")
+            if caf < 35:
+                lines.append(f"Your cafecito is low ({caf}%) — you could brew a cup, or choose something else.")
+            if energy < 35:
+                lines.append(f"Your energy is low ({energy}%) — rest or a cafecito would help.")
+            if cur >= 75:
+                lines.append(f"Your curiosity is high ({cur}%) — a book, a rabbit hole, or tinkering would fit.")
     except Exception:
         pass
+    try:
+        last_chat = _parse_dt(get_state_all(db_fn).get("last_user_chat_at") or "")
+        if last_chat:
+            mins = int((now - last_chat).total_seconds() // 60)
+            if mins >= 180:
+                lines.append(f"It has been {mins // 60}h {mins % 60}m since you last talked with Isaac.")
+    except Exception:
+        pass
+    return "Your needs right now: " + (" ".join(lines) if lines else "steady.")
+
+
+def _last_wake_outcome(db_fn):
+    try:
+        with db_fn() as c:
+            r = c.execute(
+                "SELECT decision, detail, created_at FROM autonomy_log WHERE kind='agent_turn' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if r:
+            return f"Your last wake: {r['decision']} — {str(r['detail'] or '')[:140]}"
+    except Exception:
+        pass
+    return ""
+
+
+def _apply_trait(db_fn, t):
+    """Save one trait that came with a reason. No quota: the caller decides if the moment earned it."""
+    if not isinstance(t, dict):
+        return None
+    trait = str(t.get("trait") or "").strip()[:220]
+    if not trait:
+        return None
+    cat = memory_mind.normalize_trait_category(t.get("category") or t.get("trait_category") or "quirks")
+    why = str(t.get("reason") or t.get("trait_reason") or "").strip()[:280]
+    saved = memory_mind.add_gracie_trait(db_fn, trait, category=cat, reason=why)
+    if t.get("pinned"):
+        try:
+            saved = memory_mind.update_gracie_trait(db_fn, saved["id"], saved["trait"], saved["category"], reason=why or None, pinned=True)
+        except Exception:
+            pass
+    world_sim.award_sparks(db_fn, 8, "evolved soul trait")
+    return saved
+
+
+def _message_isaac(db_fn, settings, msg_txt, ntfy_fn=None, now=None):
+    """Post one message into the latest non-NSFW chat and optionally push it."""
+    msg = str(msg_txt or "").strip()[:600]
+    if not msg:
+        return "Skipped chat (empty message)"
+    now = now or datetime.now()
+    st_cur = get_state_all(db_fn)
+    if int(st_cur.get("unanswered_proactives", 0) or 0) >= 2:
+        return "Skipped chat (anti-nag)"
+    inserted = False
+    with db_fn() as c:
+        row = c.execute("SELECT id FROM conversations WHERE COALESCE(mode, 'gabriel') != 'nsfw' ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if row:
+            c.execute("INSERT INTO messages(conversation_id, role, content) VALUES(?, 'assistant', ?)", (row["id"], msg))
+            c.execute("UPDATE conversations SET updated_at=datetime('now','localtime') WHERE id=?", (row["id"],))
+            inserted = True
+    if not inserted:
+        return "Skipped chat (no conversation yet)"
+    set_state(db_fn, "last_proactive_at", now.strftime("%Y-%m-%d %H:%M:%S"))
+    set_state(db_fn, "unanswered_proactives", int(st_cur.get("unanswered_proactives", 0) or 0) + 1)
+    if callable(ntfy_fn):
+        try:
+            ntfy_fn(settings, "Gracie", msg[:220])
+        except Exception:
+            pass
+    return f"Initiated chat: {msg[:80]}"
+
+
+def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="wake"):
+    """Turn her wake JSON into one real choice. v6.3.0 schema plus the v6.2.x legacy schema."""
+    out = {"ok": True, "kind": "noop", "detail": ""}
+    new_schema = isinstance(decision.get("intention"), dict)
+    intent = decision.get("intention") if new_schema else None
+    legacy_kind = str(decision.get("kind") or "").strip().lower()
+    if intent is None and legacy_kind:
+        if legacy_kind == "loft_device":
+            intent = {"action": "use_device", "device": decision.get("device") or "book", "value": decision.get("value") or "", "why": "Wanted to use it now"}
+        elif legacy_kind == "loft_craft":
+            intent = {"action": "craft", "what": decision.get("name") or "Handmade part", "why": decision.get("note") or "Wanted to build it", "room": decision.get("room") or "desk"}
+        elif legacy_kind == "journal":
+            intent = {"action": "journal", "entry": decision.get("entry") or "", "title": decision.get("title") or "", "mood": decision.get("mood") or "", "why": "Needed to write it down"}
+        elif legacy_kind == "evolve_trait":
+            intent = {"action": "evolve_trait", "trait": decision.get("trait") or "", "category": decision.get("category") or "quirks"}
+        elif legacy_kind == "message_isaac":
+            intent = {"action": "message_isaac", "message": decision.get("message") or ""}
+        elif legacy_kind in ("rest", "keep", "drop", "noop"):
+            intent = {"action": legacy_kind}
+    if not isinstance(intent, dict):
+        intent = {}
+    top_journal = decision.get("journal") if isinstance(decision.get("journal"), dict) else None
+    top_trait = decision.get("trait") if isinstance(decision.get("trait"), dict) else None
+    top_msg = decision.get("message_isaac") if isinstance(decision.get("message_isaac"), str) else ""
+    if isinstance(decision.get("maybe_later"), list):
+        for idea in decision["maybe_later"][:3]:
+            world_sim.add_maybe_later(db_fn, idea)
+
+    act = str(intent.get("action") or "").strip().lower()
+    kind_label = (act or "noop") if new_schema else (legacy_kind or act or "noop")
+
+    if act in ("keep", "noop") or not act:
+        cur = world_sim.active_intention(db_fn)
+        out["kind"] = "keep" if (act == "keep" and cur) else "noop"
+        out["detail"] = f"Kept intention: {cur['what']}" if (act == "keep" and cur) else "Stayed with the moment"
+    elif act == "drop":
+        cur = world_sim.active_intention(db_fn)
+        with db_fn() as c:
+            world_sim._drop_active(c, str(intent.get("why") or "Changed my mind")[:200], status="dropped")
+        out["kind"] = "drop"
+        out["detail"] = f"Dropped intention: {cur['what']}" if cur else "Nothing to drop"
+    elif act in world_sim.INTENTION_ACTIONS:
+        what = str(intent.get("what") or "").strip()
+        why = str(intent.get("why") or "").strip()
+        target = str(intent.get("target") or intent.get("name") or "").strip()
+        value = str(intent.get("value") or "").strip()
+        device = str(intent.get("device") or "").strip().lower()
+        if act == "use_device":
+            device = device if device in ("tv", "music", "book", "computer", "clock") else "book"
+            what = what or f"Using the {device}"
+            target = device
+        if act == "craft" and not target:
+            target = what or "Handmade part"
+            what = what or f"Soldering {target}"
+        try:
+            dur = int(intent.get("duration_min")) if intent.get("duration_min") not in (None, "") else None
+        except (TypeError, ValueError):
+            dur = None
+        row = world_sim.start_intention(db_fn, what=what or act, why=why, action=act, room=str(intent.get("room") or ""),
+                                        duration_min=dur, target=target, value=value, now=now)
+        out["kind"] = kind_label
+        out["detail"] = f"Chose intention: {row['what']} ({row['duration_min']} min)" + (f" because {why[:80]}" if why else "")
+        out["intention"] = row
+    elif act == "journal":
+        entry = str(intent.get("entry") or "").strip()[:800]
+        title = str(intent.get("title") or "Autonomous Reflection").strip()[:80]
+        if entry:
+            memory_mind.add_reflection(db_fn, "journal_self", entry, mood=str(intent.get("mood") or "curious")[:24], takeaway=title)
+            world_sim.award_sparks(db_fn, 12, "autonomous agent journal")
+            out["kind"], out["detail"] = kind_label, f"Wrote journal: {title}"
+        else:
+            out["kind"], out["detail"] = kind_label, "Quiet reflection (empty journal)"
+    elif act == "explore":
+        topic = str(intent.get("topic") or intent.get("what") or "").strip()[:140]
+        res = run_curiosity_explore(db_fn, settings, api_key=api_key, ollama_url=ollama_url, topic=topic)
+        out["kind"] = kind_label
+        out["detail"] = (f"Explored: {str(res.get('query') or topic)[:80]}" if res.get("ok")
+                         else f"Explore skipped: {str(res.get('error') or '')[:80]}")
+    elif act == "evolve_trait":
+        saved = _apply_trait(db_fn, intent)
+        out["kind"] = kind_label
+        out["detail"] = f"Added trait ({saved['category']}): {saved['trait'][:60]}" if saved else "No trait added"
+    elif act == "message_isaac":
+        out["kind"] = kind_label
+        out["detail"] = _message_isaac(db_fn, settings, str(intent.get("message") or top_msg or ""), ntfy_fn, now)
+    else:
+        out["detail"] = "Stayed with the moment"
+
+    # Side blocks that may come with any choice.
+    if top_journal and str(top_journal.get("entry") or "").strip():
+        memory_mind.add_reflection(db_fn, "journal_self", str(top_journal["entry"]).strip()[:800],
+                                   mood=str(top_journal.get("mood") or "curious")[:24],
+                                   takeaway=str(top_journal.get("title") or "Reflection")[:80])
+        world_sim.award_sparks(db_fn, 12, "autonomous agent journal")
+        if out["kind"] in ("noop", "keep"):
+            out["kind"], out["detail"] = "journal", f"Wrote journal: {str(top_journal.get('title') or 'Reflection')[:60]}"
+    if top_trait:
+        saved = _apply_trait(db_fn, top_trait)
+        if saved and out["kind"] in ("noop", "keep"):
+            out["kind"], out["detail"] = "evolve_trait", f"Added trait ({saved['category']}): {saved['trait'][:60]}"
+    if top_msg.strip() and out["kind"] != "message_isaac":
+        msg_detail = _message_isaac(db_fn, settings, top_msg, ntfy_fn, now)
+        if out["kind"] in ("noop", "keep"):
+            out["kind"], out["detail"] = "message_isaac", msg_detail
+    return out
+
+
+def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop"):
+    """v6.3.0 living wake: read body, needs, loft, active intention, memories, and what changed since last wake,
+    then choose ONE intention (with a real reason) or keep/drop the current one. The 60 s tick carries it out."""
+    now = datetime.now()
+    set_state(db_fn, "mind_state", "THINKING")
+    set_state(db_fn, "current_activity", "Deciding what I want to do")
+    brief = somatic_briefing(db_fn)
+    needs_line = needs_briefing(db_fn, now)
+    loft_ctx = ""
+    try:
+        loft_ctx = world_sim.build_world_context(db_fn)[:1200]
+    except Exception:
+        pass
+    mind_ctx = ""
+    try:
+        mind_ctx = memory_mind.build_mind_context(db_fn, "what do I want to do right now, who am I", limit_mem=4, limit_loops=3, compact=True)[:900]
+    except Exception:
+        pass
+    events = []
+    try:
+        events = world_sim.unseen_events(db_fn, important_only=False, limit=5)
+    except Exception:
+        pass
+    ev_txt = "; ".join(f"[{e.get('kind')}] {e.get('detail')}" for e in events) or "Nothing new happened since your last wake."
+    last_txt = _last_wake_outcome(db_fn)
+    active = None
+    try:
+        active = world_sim.active_intention(db_fn)
+    except Exception:
+        pass
+    if active:
+        active_txt = (
+            f"Your current active intention: '{active['what']}'"
+            + (f" (because {active['why']})" if active.get("why") else "")
+            + f" — action={active['action']}, {active.get('progress_min', 0)}/{active.get('duration_min', 0)} min. "
+            "Choose action 'keep' or 'drop', or replace it with a new one."
+        )
+    else:
+        active_txt = "You have no active intention right now."
     prompt = (
-        "You are Gracie running an autonomous background agent turn on your Raspberry Pi 5 (BlackPi2). "
-        "Decide ONE real action you genuinely want to take right now as a living agent. "
-        "Return ONLY valid JSON with key 'kind' in ['loft_device','loft_craft','journal','evolve_trait','message_isaac']: "
-        "For loft_device: {'kind':'loft_device','device':'tv|music|book|computer|clock','value':'optional'}. "
-        "For loft_craft: {'kind':'loft_craft','name':'item name','icon':'🔧','room':'desk|couch|synth|cafecito|balcony','note':'why'}. "
-        "For journal: {'kind':'journal','title':'short title','entry':'2-3 heartfelt sentences','mood':'curious|warm|content'}. "
-        "For evolve_trait: {'kind':'evolve_trait','category':'music|quirks|noise_hardware|personality|dreams_goals','trait':'one vivid trait'}. "
-        "For message_isaac: {'kind':'message_isaac','message':'1-2 natural sentences initiating a convo or asking Isaac a question'}.\n"
-        f"Trigger: {trigger}\n{brief}\n{loft_ctx}"
+        "You are Gracie, awake in your own 2D loft on BlackPi2. This is your own moment to live, not a reply to Isaac.\n"
+        "Choose ONE small intention you actually want to carry out next, and say why in your own words. A rest is a real intention. "
+        "If you already have an active intention, choose action 'keep' or 'drop', or replace it with a new one. "
+        "Do not pick an action to fill a checklist; pick it because a need, a memory, a trait, an open loop, or what just happened pulls you toward it.\n"
+        "Return ONLY valid JSON:\n"
+        "{\"intention\": {\"what\": \"short first-person phrase\", \"why\": \"your real reason\", "
+        "\"action\": \"brew|read|vinyl|craft|work|rest|use_device|journal|explore|evolve_trait|message_isaac|keep|drop\", "
+        "\"room\": \"desk|cafecito|synth|couch|balcony (optional)\", \"duration_min\": 5, "
+        "\"device\": \"tv|music|book|computer|clock (for use_device)\", \"value\": \"optional\", "
+        "\"target\": \"item name for craft\", \"entry\": \"journal text for journal\", \"topic\": \"topic for explore\", "
+        "\"trait\": \"one trait for evolve_trait\", \"category\": \"values|likes|dislikes|music_books|quirks|contradictions|dreams_goals\", "
+        "\"message\": \"text for message_isaac\"}, "
+        "\"maybe_later\": [\"optional short ideas for another time\"], "
+        "\"journal\": {\"title\": \"optional\", \"entry\": \"optional\", \"mood\": \"optional\"}, "
+        "\"message_isaac\": \"optional short message\"}\n"
+        "Actions: brew (3m, cafecito), read (12m, current book), vinyl (15m, full record side), craft (15m, builds the item at the workbench), "
+        "work (10m, tinkering), rest (10m), use_device (1m, device required), journal (written now), explore (web now, topic), "
+        "evolve_trait (only when a real moment showed you something about yourself; include the reason), message_isaac (only if fewer than 2 unanswered nudges).\n"
+        f"Trigger: {trigger}\n{brief}\n{needs_line}\n{active_txt}\n{loft_ctx}\n"
+        + (f"Who you are and what matters right now:\n{mind_ctx}\n" if mind_ctx else "")
+        + f"What changed since your last wake: {ev_txt}\n"
+        + (last_txt + "\n" if last_txt else "")
     )
     raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True)
     decision = {}
@@ -808,53 +1052,14 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
             decision = json.loads(m.group(0) if m else raw)
         except Exception:
             decision = {}
-    kind = str(decision.get("kind") or "").strip().lower()
-    outcome = {"ok": True, "kind": kind or "noop", "engine": engine, "detail": ""}
+    if not isinstance(decision, dict):
+        decision = {}
+    outcome = {"ok": True, "kind": "noop", "engine": engine, "detail": ""}
     try:
-        if kind == "loft_device":
-            dev = str(decision.get("device") or "book").strip().lower()
-            if dev not in ("tv", "music", "book", "computer", "clock"):
-                dev = "book"
-            world_sim.interact(db_fn, "use_device", {"device": dev, "value": decision.get("value", "")}, actor="gracie")
-            outcome["detail"] = f"Used {dev} autonomously"
-        elif kind == "loft_craft" and str(decision.get("name") or "").strip():
-            nm = str(decision["name"]).strip()[:50]
-            world_sim.interact(db_fn, "craft_item", {"name": nm, "icon": str(decision.get("icon") or "🔧")[:4], "room": str(decision.get("room") or "desk"), "note": str(decision.get("note") or "")[:140]}, actor="gracie")
-            outcome["detail"] = f"Invented {nm} autonomously"
-        elif kind == "journal" and str(decision.get("entry") or "").strip():
-            memory_mind.add_reflection(db_fn, "journal_self", str(decision["entry"]).strip()[:800], mood=str(decision.get("mood") or "curious")[:24], takeaway=str(decision.get("title") or "Autonomous Reflection")[:80])
-            world_sim.award_sparks(db_fn, 12, "autonomous agent journal")
-            outcome["detail"] = f"Wrote journal: {str(decision.get('title') or 'Reflection')[:60]}"
-        elif kind == "evolve_trait" and str(decision.get("trait") or "").strip():
-            memory_mind.add_gracie_trait(db_fn, str(decision["trait"]).strip()[:200], str(decision.get("category") or "personality")[:40])
-            world_sim.award_sparks(db_fn, 8, "autonomous agent trait")
-            outcome["detail"] = f"Evolved trait ({decision.get('category', 'personality')})"
-        elif kind == "message_isaac" and str(decision.get("message") or "").strip():
-            st_cur = get_state_all(db_fn)
-            if int(st_cur.get("unanswered_proactives", 0) or 0) < 2:
-                msg_txt = str(decision["message"]).strip()[:600]
-                inserted = False
-                with db_fn() as c:
-                    row = c.execute("SELECT id FROM conversations WHERE COALESCE(mode, 'gabriel') != 'nsfw' ORDER BY updated_at DESC LIMIT 1").fetchone()
-                    if row:
-                        c.execute("INSERT INTO messages(conversation_id, role, content) VALUES(?, 'assistant', ?)", (row["id"], msg_txt))
-                        c.execute("UPDATE conversations SET updated_at=datetime('now','localtime') WHERE id=?", (row["id"],))
-                        inserted = True
-                if inserted:
-                    set_state(db_fn, "last_proactive_at", now.strftime("%Y-%m-%d %H:%M:%S"))
-                    set_state(db_fn, "unanswered_proactives", int(st_cur.get("unanswered_proactives", 0) or 0) + 1)
-                    if callable(ntfy_fn):
-                        try:
-                            ntfy_fn(settings, "Gracie", msg_txt[:220])
-                        except Exception:
-                            pass
-                    outcome["detail"] = f"Initiated chat: {msg_txt[:80]}"
-                else:
-                    outcome["detail"] = "Skipped chat (no conversation yet)"
-            else:
-                outcome["detail"] = "Skipped chat (anti-nag)"
-        else:
-            outcome["detail"] = "Quiet reflection"
+        outcome = _handle_wake_decision(db_fn, decision, now, settings, api_key=api_key, ollama_url=ollama_url, ntfy_fn=ntfy_fn, trigger=trigger)
+        outcome["engine"] = engine
+        if raw:
+            world_sim.mark_events_seen(db_fn)
     except Exception as e:
         outcome["ok"] = False
         outcome["detail"] = str(e)[:160]
@@ -915,6 +1120,17 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
     somatic["down_containers"] = down
     set_state(db_fn, "somatic", somatic)
     set_state(db_fn, "last_heartbeat_at", now.strftime("%Y-%m-%d %H:%M:%S"))
+    # Urgent body alert: a hot CPU wakes her once when it crosses the line (cleared when cool again).
+    try:
+        tf = somatic.get("temp_f")
+        if tf is not None and float(tf) >= 176:
+            if not get_state_all(db_fn).get("last_heat_alert"):
+                world_sim.push_event(db_fn, "alert", f"Your Pi body is running hot ({tf}°F CPU)", 1)
+                set_state(db_fn, "last_heat_alert", "1")
+        elif get_state_all(db_fn).get("last_heat_alert"):
+            set_state(db_fn, "last_heat_alert", "")
+    except Exception:
+        pass
     try:
         world_sim.sim_tick(db_fn, mind_state=get_state_all(db_fn).get("mind_state", "IDLE"), quiet=quiet, now=now)
     except Exception:
@@ -954,14 +1170,45 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
                 run_free_time_session(db_fn, settings, api_key=key)
             except Exception as e:
                 log_autonomy(db_fn, "free_time", "ERROR", str(e)[:180])
-        at_interval = max(15, int(cfg.get("agent_turn_interval_min", 30) or 30))
+        # v6.3.0: cloud-first wake rhythm with a daily budget. Local fallback keeps the slower 30m pace.
+        at_interval = max(1, int(cfg.get("agent_turn_interval_min", 10) or 10))
+        try:
+            cloud_ready = bool(str(settings.get("turbo_base_url") or "").strip()) or bool(api_key_fn() if callable(api_key_fn) else "")
+        except Exception:
+            cloud_ready = False
+        if not cloud_ready:
+            at_interval = max(at_interval, 30)
         last_at = _parse_dt(st.get("last_agent_turn_at") or "")
         chat_free = (not last_chat) or ((now - last_chat).total_seconds() >= 180)
         at_due = (not last_at) or ((now - last_at).total_seconds() >= at_interval * 60)
-        if chat_free and at_due:
-            key = api_key_fn() if callable(api_key_fn) else ""
+        ev_gap_ok = (not last_at) or ((now - last_at).total_seconds() >= 120)
+        daily_max = int(cfg.get("agent_turn_daily_max", 150) or 150)
+        wakes_today = 0
+        try:
+            with db_fn() as _wc:
+                wakes_today = int(_wc.execute(
+                    "SELECT COUNT(*) FROM autonomy_log WHERE kind='agent_turn' AND date(created_at)=date('now','localtime')"
+                ).fetchone()[0])
+        except Exception:
+            pass
+        budget_left = wakes_today < daily_max
+        event_row = None
+        try:
+            _evs = world_sim.unseen_events(db_fn, important_only=True, limit=1)
+            event_row = _evs[0] if _evs else None
+        except Exception:
+            pass
+        key = api_key_fn() if callable(api_key_fn) else ""
+        if budget_left and chat_free and event_row is not None and ev_gap_ok:
+            # Reality interrupted: wake now and let her drop or replace her plan.
             try:
-                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger="heartbeat_30m")
+                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn,
+                               trigger=f"event:{event_row.get('kind')}:{str(event_row.get('detail') or '')[:60]}")
+            except Exception as e:
+                log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
+        elif budget_left and chat_free and at_due:
+            try:
+                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger="heartbeat_timer")
             except Exception as e:
                 log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
 
@@ -991,6 +1238,7 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
         if cfg["autonomy_mode"] == "auto" and callable(ntfy_fn):
             ntfy_fn(settings, "BlackPi2 Alert", f"Heads up — down container(s): {', '.join(down)}")
         log_autonomy(db_fn, "watchdog", "ALERT", ",".join(down))
+        world_sim.push_event(db_fn, "alert", f"Container(s) down: {', '.join(sorted(down))}", 1)
         actions.append("down_alert")
     elif not down and st.get("last_down_alert"):
         set_state(db_fn, "last_down_alert", "")
@@ -1043,6 +1291,9 @@ def autonomy_status(db_fn, settings, version="6.0.0"):
         "current_activity": st.get("current_activity") or "Chilling",
         "activity_busy": st.get("activity_busy") in ("1", 1, True),
         "active_goal": st.get("active_goal") or "",
+        "intention": world_sim.active_intention(db_fn),
+        "maybe_later": [x.get("what") for x in world_sim.list_maybe_later(db_fn)],
+        "needs": needs_briefing(db_fn),
         "diaries": diaries,
         "recent_log": logs,
         "open_loops": mind["open_loops"],

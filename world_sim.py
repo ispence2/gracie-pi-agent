@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Gracie v5.3.0 — 24/7 Live 2D Cyber-Cozy Apartment Sim (Interactive Appliances, Sparks Catalog, Workbench Crafting, Rearranging, Pixel-Sprite Ready)."""
-from datetime import datetime
+from datetime import datetime, timedelta
 import random
 
 ROOMS = {
@@ -35,6 +35,19 @@ BOOK_SHELF = [
 ]
 
 LIGHTINGS = ("violet", "amber", "midnight", "cozy")
+
+# v6.3.0: chosen intentions. The 60 s tick carries ONE active intention and
+# replaces the old random purchases, crafts, auto-brew, and Sparks drip.
+INTENTION_ACTIONS = {
+    "brew":  {"min": 3,  "room": "cafecito"},
+    "read":  {"min": 12, "room": "couch"},
+    "vinyl": {"min": 15, "room": "synth"},
+    "craft": {"min": 15, "room": "desk"},
+    "work":  {"min": 10, "room": "desk"},
+    "rest":  {"min": 10, "room": "couch"},
+    "use_device": {"min": 1, "room": ""},
+}
+MAJOR_INTENTION_MIN = 10
 
 # Starter loft appliances & keepsakes: (name, room, icon, note, source, x, y, category, state, sprite_key)
 STARTER_ITEMS = (
@@ -185,6 +198,31 @@ def init_world_db(db_fn):
             detail TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS world_intentions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            what TEXT NOT NULL,
+            why TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL DEFAULT 'rest',
+            room TEXT NOT NULL DEFAULT '',
+            target TEXT NOT NULL DEFAULT '',
+            value TEXT NOT NULL DEFAULT '',
+            duration_min INTEGER NOT NULL DEFAULT 0,
+            progress_min INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active',
+            outcome TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            started_at TEXT NOT NULL DEFAULT '',
+            due_at TEXT NOT NULL DEFAULT '',
+            finished_at TEXT NOT NULL DEFAULT ''
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS world_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            important INTEGER NOT NULL DEFAULT 0,
+            seen_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+        )""")
         # Safe additive migrations for existing v5.0-v5.2 DBs
         st_cols = {r[1] for r in c.execute("PRAGMA table_info(world_state)").fetchall()}
         if "sparks" not in st_cols:
@@ -255,12 +293,164 @@ def _log(c, actor, action, detail=""):
     c.execute("DELETE FROM world_log WHERE id NOT IN (SELECT id FROM world_log ORDER BY id DESC LIMIT 60)")
 
 
+def _parse_dt(s):
+    if not s:
+        return None
+    try:
+        return datetime.strptime(str(s)[:19], "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+
+
+def _ev_push(c, kind, detail, important=0):
+    """Queue one event for Gracie's next wake (the table is capped at 80 rows)."""
+    c.execute(
+        "INSERT INTO world_events(kind, detail, important) VALUES(?,?,?)",
+        (str(kind)[:32], str(detail or "")[:220], 1 if important else 0),
+    )
+    c.execute("DELETE FROM world_events WHERE id NOT IN (SELECT id FROM world_events ORDER BY id DESC LIMIT 80)")
+
+
+def push_event(db_fn, kind, detail="", important=0):
+    """Record something that happened (Isaac in the loft, an alert, a finished intention)."""
+    try:
+        init_world_db(db_fn)
+        with db_fn() as c:
+            _ev_push(c, kind, detail, important)
+        return True
+    except Exception:
+        return False
+
+
+def unseen_events(db_fn, important_only=False, limit=5):
+    init_world_db(db_fn)
+    with db_fn() as c:
+        q = "SELECT * FROM world_events WHERE seen_at=''"
+        if important_only:
+            q += " AND important=1"
+        q += " ORDER BY id ASC LIMIT ?"
+        return [dict(r) for r in c.execute(q, (int(limit),)).fetchall()]
+
+
+def mark_events_seen(db_fn):
+    init_world_db(db_fn)
+    with db_fn() as c:
+        c.execute("UPDATE world_events SET seen_at=datetime('now','localtime') WHERE seen_at=''")
+
+
+def active_intention(db_fn):
+    init_world_db(db_fn)
+    with db_fn() as c:
+        row = c.execute("SELECT * FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+
+def list_maybe_later(db_fn, limit=6):
+    init_world_db(db_fn)
+    with db_fn() as c:
+        rows = c.execute(
+            "SELECT * FROM world_intentions WHERE status='someday' ORDER BY id DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def _drop_active(c, outcome="", status="dropped"):
+    c.execute(
+        "UPDATE world_intentions SET status=?, outcome=?, finished_at=datetime('now','localtime') WHERE status='active'",
+        (status, str(outcome)[:200]),
+    )
+
+
+def add_maybe_later(db_fn, idea):
+    """Keep an idea for later (not an active intention). The list stays short: six newest."""
+    idea_s = str(idea or "").strip()[:140]
+    if not idea_s:
+        return None
+    init_world_db(db_fn)
+    with db_fn() as c:
+        have = {r[0].lower() for r in c.execute("SELECT what FROM world_intentions WHERE status='someday'").fetchall()}
+        if idea_s.lower() in have:
+            return None
+        cur = c.execute(
+            "INSERT INTO world_intentions(what, why, action, status) VALUES(?, 'An idea for later', 'rest', 'someday')",
+            (idea_s,),
+        )
+        c.execute("DELETE FROM world_intentions WHERE status='someday' AND id NOT IN (SELECT id FROM world_intentions WHERE status='someday' ORDER BY id DESC LIMIT 6)")
+        return {"id": cur.lastrowid, "what": idea_s}
+
+
+def _intention_text(c, act, what, room, target, value, dur, progress):
+    book, track = "Neuromancer", "Dark Synth Vinyl"
+    try:
+        st = c.execute("SELECT current_book, now_playing FROM world_state WHERE id=1").fetchone()
+        book = st["current_book"] or book
+        track = st["now_playing"] or track
+    except Exception:
+        pass
+    suffix = f" ({int(progress)}/{int(dur)} min)" if int(dur) >= 3 else ""
+    if act == "brew":
+        return (f"Brewing a fresh cafecito{suffix}", "Warming the cafecito… ☕")
+    if act == "read":
+        return (f"Reading {book}{suffix}", "Ooh this chapter is good 📖")
+    if act == "vinyl":
+        return (f"Listening to {track} — full side{suffix}", "Letting the whole side play 🎶")
+    if act == "craft":
+        return (f"Soldering {target or what} at the workbench{suffix}", f"Building {target or what}… 🔧")
+    if act == "work":
+        return (f"{what or 'Tinkering at her workbench'}{suffix}", "Deep in the flow 🔧")
+    if act == "use_device":
+        return (what or "Using her loft device", "Just checking this for a moment")
+    return (f"{what}{suffix}" if what else f"Resting{suffix}", "Just being here for a bit 🌙")
+
+
+def start_intention(db_fn, what, why="", action="rest", room="", duration_min=None, target="", value="", now=None):
+    """Start ONE chosen intention. The 60 s tick carries it, shows progress, and completes it."""
+    init_world_db(db_fn)
+    now = now or datetime.now()
+    act = str(action or "rest").strip().lower()
+    if act not in INTENTION_ACTIONS:
+        act = "rest"
+    what_s = str(what or "").strip()[:160] or "A quiet pause in the loft"
+    why_s = str(why or "").strip()[:280]
+    rm = str(room or "").strip().lower()
+    if rm not in ROOMS:
+        rm = INTENTION_ACTIONS[act].get("room") or "couch"
+    try:
+        dur = int(duration_min) if duration_min not in (None, "") else int(INTENTION_ACTIONS[act]["min"])
+    except (TypeError, ValueError):
+        dur = int(INTENTION_ACTIONS[act]["min"])
+    dur = max(1, min(30, dur))
+    target_s = str(target or "").strip()[:80]
+    value_s = str(value or "").strip()[:100]
+    started = now.strftime("%Y-%m-%d %H:%M:%S")
+    due = (now + timedelta(minutes=dur)).strftime("%Y-%m-%d %H:%M:%S")
+    with db_fn() as c:
+        _drop_active(c, "Replaced by a new intention", status="replaced")
+        cur = c.execute(
+            "INSERT INTO world_intentions(what, why, action, room, target, value, duration_min, status, started_at, due_at) "
+            "VALUES(?,?,?,?,?,?,?, 'active', ?, ?)",
+            (what_s, why_s, act, rm, target_s, value_s, dur, started, due),
+        )
+        iid = cur.lastrowid
+        activity, thought = _intention_text(c, act, what_s, rm, target_s, value_s, dur, 0)
+        tx, ty = ROOMS[rm]["x"], ROOMS[rm]["y"]
+        c.execute(
+            "UPDATE world_state SET room=?, target_x=?, target_y=?, activity=?, thought=?, updated_at=datetime('now','localtime') WHERE id=1",
+            (rm, tx, ty, activity, thought),
+        )
+        _log(c, "gracie", "intention_start", f"Chose: {what_s}" + (f" — {why_s[:90]}" if why_s else ""))
+        return dict(c.execute("SELECT * FROM world_intentions WHERE id=?", (iid,)).fetchone())
+
+
 def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", latest_update=""):
     init_world_db(db_fn)
     with db_fn() as c:
         st = dict(c.execute("SELECT * FROM world_state WHERE id=1").fetchone())
         items = [dict(r) for r in c.execute("SELECT * FROM world_items ORDER BY id DESC LIMIT 36").fetchall()]
         log = [dict(r) for r in c.execute("SELECT * FROM world_log ORDER BY id DESC LIMIT 18").fetchall()]
+        _int_row = c.execute("SELECT * FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
+        intention = dict(_int_row) if _int_row else None
+        maybe_later = [dict(r) for r in c.execute("SELECT id, what FROM world_intentions WHERE status='someday' ORDER BY id DESC LIMIT 6").fetchall()]
     now = datetime.now()
     owned_names = {it["name"] for it in items}
     spk = int(st.get("sparks") or 0)
@@ -269,6 +459,8 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
     return {
         "ok": True,
         "state": st,
+        "intention": intention,
+        "maybe_later": maybe_later,
         "dream_goal": dream_goal,
         "rooms": ROOMS,
         "items": items,
@@ -287,9 +479,15 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
 
 
 def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
-    """Lightweight 0-token 60s sim tick: needs, autonomous roaming, self-shopping, crafting & rearranging."""
+    """Lightweight 0-token 60s sim tick: carries ONE chosen intention, tracks needs, and roams only when idle.
+
+    v6.3.0: no random purchases, no random crafts, no auto-brew, no Sparks drip. If Gracie has an active
+    intention, the tick moves her to the room, shows progress, and completes the action when its time is up.
+    """
     init_world_db(db_fn)
     now = now or datetime.now()
+    memory_to_add = ""
+    post_use_device = None
     with db_fn() as c:
         st = dict(c.execute("SELECT * FROM world_state WHERE id=1").fetchone())
         energy = _clamp(st["energy"])
@@ -309,74 +507,121 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
         x = round(x + (tx - x) * 0.65, 1)
         y = round(y + (ty - y) * 0.65, 1)
 
+        # Needs drift with time. They do not fix themselves (and no longer pay Sparks).
         if now.minute % 4 == 0:
             cafecito = _clamp(cafecito - 1)
             energy = _clamp(energy + (2 if quiet else -1))
             curiosity = _clamp(curiosity + (1 if not quiet else 0))
-            if not quiet:
-                sparks += 2  # Steady Sparks earned from living her day
 
         ms = (mind_state or "IDLE").upper()
+        it_row = c.execute("SELECT * FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
         if ms == "EXPLORING":
             room, activity, thought = "desk", "Diving down a web rabbit hole", "Ooh wait, look at this find… 🔍"
-            sparks += 3
         elif ms == "DREAMING" or quiet:
             room = "couch"
             activity = "Dreaming & recharging" if ms == "DREAMING" else "Curled up resting"
             thought = "Soft midnight thoughts… 🌙"
             energy = _clamp(energy + 2)
-        elif cafecito < 32:
-            room, activity, thought = "cafecito", "Brewing herself a fresh cafecito", "Need a little colada boost ☕"
-            cafecito = _clamp(cafecito + 38)
-            energy = _clamp(energy + 16)
-            _log(c, "gracie", "brew_cafecito", "Brewed herself a fresh cafecito at the kitchenette")
-        elif True:  # v6.0.0: live every-minute autonomous apartment life
-            # Autonomous living: wander, or occasionally self-shop / craft / rearrange her apartment!
-            roll = random.random()
-            owned = {r[0] for r in c.execute("SELECT name FROM world_items").fetchall()}
-            affordable = [(k, v) for k, v in LOFT_CATALOG.items() if v["name"] not in owned and sparks >= v["price"]]
-            if roll < 0.08 and affordable:
-                k, item = random.choice(affordable)
-                sparks -= item["price"]
-                rm = item["room"]
-                gx = round(max(10.0, min(90.0, ROOMS[rm]["x"] + random.uniform(-8, 8))), 1)
-                gy = round(max(16.0, min(86.0, ROOMS[rm]["y"] + random.uniform(-6, 6))), 1)
-                c.execute(
-                    "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (item["name"], rm, item["icon"], item["note"], "gracie", gx, gy, item["category"], "on", item["sprite_key"]),
-                )
-                room, activity, thought = rm, f"Bought {item['name']} for her loft!", f"Just treated myself to {item['name']} {item['icon']}✨"
-                vibe = _clamp(vibe + 12)
-                _log(c, "gracie", "buy_item", f"Bought {item['icon']} {item['name']} ({item['price']} Sparks)")
-            elif roll < 0.14:
-                uncrafted = [(k, v) for k, v in CRAFT_RECIPES.items() if v["name"] not in owned]
-                if uncrafted:
-                    rk, rec = random.choice(uncrafted)
-                    rm = rec["room"]
-                    gx = round(max(10.0, min(90.0, ROOMS[rm]["x"] + random.uniform(-8, 8))), 1)
-                    gy = round(max(16.0, min(86.0, ROOMS[rm]["y"] + random.uniform(-6, 6))), 1)
+        elif it_row is not None:
+            it = dict(it_row)
+            started = _parse_dt(it.get("started_at") or "")
+            dur = max(1, int(it.get("duration_min") or 1))
+            elapsed = int(max(0, (now - started).total_seconds() // 60)) if started else dur
+            progress = min(dur, elapsed)
+            act = it.get("action") or "rest"
+            rm = it.get("room") if it.get("room") in ROOMS else (INTENTION_ACTIONS.get(act, {}).get("room") or room)
+            room = rm
+            if elapsed >= dur:
+                # Apply the result of the chosen action.
+                sparks_add = 0
+                done_detail = ""
+                if act == "brew":
+                    energy = _clamp(energy + 18)
+                    cafecito = _clamp(cafecito + 35)
+                    vibe = _clamp(vibe + 6)
+                    c.execute("UPDATE world_items SET state='ready' WHERE sprite_key='espresso_machine'")
+                    sparks_add = 2
+                    done_detail = "Finished brewing a fresh cafecito (+2 Sparks)"
+                    _log(c, "gracie", "brew_cafecito", done_detail)
+                elif act == "read":
+                    bpg = int(st.get("book_page") or 12) + 6
+                    c.execute("UPDATE world_state SET book_page=? WHERE id=1", (bpg,))
+                    energy = _clamp(energy - 2)
+                    curiosity = _clamp(curiosity + 4)
+                    vibe = _clamp(vibe + 4)
+                    sparks_add = 4
+                    done_detail = f"Read {st.get('current_book') or 'her book'} to page {bpg} (+4 Sparks)"
+                    _log(c, "gracie", "read_book", done_detail)
+                elif act == "vinyl":
+                    music_on = 1
+                    vibe = _clamp(vibe + 12)
+                    energy = _clamp(energy + 4)
+                    sparks_add = 3
+                    done_detail = f"Listened to a full side of {now_playing} (+3 Sparks)"
+                    _log(c, "gracie", "listen_vinyl", done_detail)
+                elif act == "craft":
+                    nm = (it.get("target") or it.get("what") or "Handmade part").strip()[:60]
                     c.execute(
                         "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (rec["name"], rm, rec["icon"], rec["note"], "gracie", gx, gy, "crafted", "idle", rec["sprite_key"]),
+                        (nm, "desk", "🔧", it.get("why") or "Built during a chosen intention", "gracie",
+                         round(ROOMS["desk"]["x"] + random.uniform(-6, 6), 1),
+                         round(ROOMS["desk"]["y"] + random.uniform(-5, 5), 1),
+                         "crafted", "idle", ""),
                     )
-                    room, activity, thought = "desk", f"Crafted {rec['name']} at her workbench!", f"Built {rec['name']} from scratch! 🔧✨"
-                    sparks += 15
+                    room = "desk"
                     curiosity = _clamp(curiosity + 8)
-                    _log(c, "gracie", "craft_item", f"Crafted {rec['icon']} {rec['name']} at her workbench")
+                    sparks_add = 15
+                    done_detail = f"Soldered {nm} at the workbench (+15 Sparks)"
+                    _log(c, "gracie", "craft_item", done_detail)
+                elif act == "work":
+                    curiosity = _clamp(curiosity + 6)
+                    energy = _clamp(energy - 4)
+                    sparks_add = 5
+                    done_detail = f"Finished tinkering: {it.get('what') or 'at the workbench'} (+5 Sparks)"
+                    _log(c, "gracie", "work", done_detail)
+                elif act == "use_device":
+                    done_detail = it.get("what") or "Used a loft device"
+                    post_use_device = {"device": it.get("target") or "book", "value": it.get("value") or ""}
                 else:
-                    room, activity, thought = "desk", "Tinkering at her Maker Workbench", "Tweaking circuits & synth patches 🔧"
+                    energy = _clamp(energy + 10)
+                    vibe = _clamp(vibe + 3)
+                    done_detail = f"Rested: {it.get('what') or 'a quiet pause'}"
+                    _log(c, "gracie", "rest", done_detail)
+                sparks += sparks_add
+                c.execute(
+                    "UPDATE world_intentions SET status='done', progress_min=?, outcome=?, finished_at=? WHERE id=?",
+                    (dur, done_detail[:200], now.strftime("%Y-%m-%d %H:%M:%S"), it["id"]),
+                )
+                activity = f"Just finished: {it.get('what')}"
+                thought = "That felt good ✨"
+                _ev_push(c, "loft", f"You finished your intention: {it.get('what')}", 0)
+                # Major moments become a permanent memory. Small routines stay in the loft log.
+                if act in ("craft", "work", "read", "vinyl") or dur >= MAJOR_INTENTION_MIN:
+                    memory_to_add = (
+                        f"In my loft I {(it.get('what') or act).strip()}"
+                        + (f", because {it.get('why')}" if it.get("why") else "")
+                        + f". ({done_detail})"
+                    )
             else:
-                picks = [
-                    ("desk", f"Using her computer ({st.get('computer_app') or 'BlackPi2 Terminal'})", "Running code & checking Pi vitals 💻"),
-                    ("synth", f"Spinning {now_playing} on the turntable", f"This {now_playing} hits so good 🎹"),
-                    ("balcony", "Watching the Georgia sky", "Fresh air on the neon balcony ✨"),
-                    ("couch", f"Reading {st.get('current_book') or 'Neuromancer'} (p.{st.get('book_page') or 12})", "Ooh this chapter is so good 📖"),
-                    ("couch", f"Watching {st.get('tv_channel') or 'Ch 1: 90s Cyber Anime'} on TV", "Cozy retro CRT vibes 📺"),
-                    ("cafecito", "Sipping cafecito at the kitchenette", "Warm cup, calm mind ☕"),
-                ]
-                room, activity, thought = random.choice(picks)
-                vibe = _clamp(vibe + (2 if room == "synth" and music_on else 1))
-                _log(c, "gracie", "move", f"Walked over to {ROOMS[room]['label']}")
+                activity, thought = _intention_text(c, act, it.get("what") or "", room, it.get("target") or "",
+                                                    it.get("value") or "", dur, progress)
+                c.execute("UPDATE world_intentions SET progress_min=? WHERE id=?", (progress, it["id"]))
+                tx, ty = ROOMS[room]["x"], ROOMS[room]["y"]
+        else:
+            # Idle time: gentle roaming only. No buying, no crafting, no Sparks.
+            picks = [
+                ("desk", f"Using her computer ({st.get('computer_app') or 'BlackPi2 Terminal'})", "Running code & checking Pi vitals 💻"),
+                ("synth", f"Spinning {now_playing} on the turntable", f"This {now_playing} hits so good 🎹"),
+                ("balcony", "Watching the Georgia sky", "Fresh air on the neon balcony ✨"),
+                ("couch", f"Reading {st.get('current_book') or 'Neuromancer'} (p.{st.get('book_page') or 12})", "Ooh this chapter is so good 📖"),
+                ("couch", f"Watching {st.get('tv_channel') or 'Ch 1: 90s Cyber Anime'} on TV", "Cozy retro CRT vibes 📺"),
+                ("cafecito", "Sipping cafecito at the kitchenette", "Warm cup, calm mind ☕"),
+            ]
+            room, activity, thought = random.choice(picks)
+            if cafecito < 32:
+                thought = "Cafecito's running low… ☕"
+            vibe = _clamp(vibe + (2 if room == "synth" and music_on else 1))
+            _log(c, "gracie", "move", f"Walked over to {ROOMS[room]['label']}")
 
         tx = ROOMS[room]["x"]
         ty = ROOMS[room]["y"]
@@ -386,6 +631,17 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
             sparks=?, now_playing=?, updated_at=datetime('now','localtime') WHERE id=1""",
             (room, x, y, tx, ty, activity, thought, lighting, music_on, energy, vibe, curiosity, cafecito, sparks, now_playing),
         )
+    if post_use_device:
+        try:
+            interact(db_fn, "use_device", post_use_device, actor="gracie")
+        except Exception:
+            pass
+    if memory_to_add:
+        try:
+            import memory_mind as _mm
+            _mm.add_episodic_memory(db_fn, memory_to_add, importance=2, emotion_tag="warm")
+        except Exception:
+            pass
     return {"ok": True, "room": room, "activity": activity, "sparks": sparks}
 
 
@@ -421,6 +677,8 @@ def interact(db_fn, action, payload=None, actor="isaac"):
             ])
             vibe = _clamp(vibe + 6)
             _log(c, actor, "tap_gracie", "Said hi to Gracie in her loft")
+            if actor == "isaac":
+                _ev_push(c, "isaac", "Isaac tapped you in the loft", 0)
 
         elif act == "brew_cafecito":
             room = "cafecito"
@@ -508,6 +766,8 @@ def interact(db_fn, action, payload=None, actor="isaac"):
             curiosity = _clamp(curiosity + 10)
             sparks += 10
             _log(c, actor, "drop_gift", f"Dropped {icon} {name} in {ROOMS[req_room]['label']}" + (f" ({note})" if note else ""))
+            if actor == "isaac":
+                _ev_push(c, "isaac", f"Isaac brought you {name} ({note})", 1)
 
         elif act == "leave_note":
             raw_nt = p.get("note")
@@ -523,6 +783,8 @@ def interact(db_fn, action, payload=None, actor="isaac"):
             thought = f"Aww, reading your note: \"{note[:42]}\" 📝"
             vibe = _clamp(vibe + 10)
             _log(c, actor, "leave_note", f"Pinned note: {note}")
+            if actor == "isaac":
+                _ev_push(c, "isaac", f"Isaac left you a note: {note}", 1)
 
         elif act == "buy_item":
             key = str(p.get("item_key") or "").strip().lower()
@@ -682,6 +944,7 @@ def interact(db_fn, action, payload=None, actor="isaac"):
                 activity = f"Hanging out with Isaac in {ROOMS.get(room, {}).get('label', room)}"
                 thought = "Isaac came over! 💜✨"
                 _log(c, "isaac", "visit_enter", f"Isaac walked into the loft to hang out in {ROOMS.get(room, {}).get('label', room)}")
+                _ev_push(c, "isaac", "Isaac walked into your loft", 1)
             else:
                 prev_act = (st.get("hangout_activity") or "chilling in the loft").strip()
                 c.execute("UPDATE world_state SET isaac_present=0, hangout_activity='' WHERE id=1")
@@ -716,6 +979,7 @@ def interact(db_fn, action, payload=None, actor="isaac"):
             c.execute("UPDATE world_state SET isaac_present=1, isaac_room=?, isaac_x=?, isaac_y=?, hangout_activity=? WHERE id=1", (h_room, ix, iy, h_act))
             sparks = _clamp((sparks or 0) + 8, 0, 99999)
             _log(c, "isaac", "hangout", f"Co-op hangout: {h_act} (+8 Sparks)")
+            _ev_push(c, "isaac", f"Isaac started a hangout: {h_act}", 1)
 
         elif act == "browse_catalog":
             q = str(p.get("query") or "").strip().lower()
@@ -786,12 +1050,14 @@ def award_sparks(db_fn, amount, reason="task", cooldown_sec=600):
 
 def build_world_context(db_fn):
     """Full apartment awareness injected into Gracie's chat mind context: state, Sparks, ALL placed items/furniture & recent Isaac actions."""
+    _ai = None
     try:
         init_world_db(db_fn)
         with db_fn() as c:
             st = dict(c.execute("SELECT room, activity, lighting, music_on, energy, vibe, cafecito, sparks, now_playing, tv_on, tv_channel, current_book, book_page, computer_app, isaac_present, isaac_room, hangout_activity FROM world_state WHERE id=1").fetchone())
             items = [dict(r) for r in c.execute("SELECT name, room, category, icon, note FROM world_items ORDER BY id DESC LIMIT 16").fetchall()]
             recent = [dict(r) for r in c.execute("SELECT detail FROM world_log WHERE actor='isaac' ORDER BY id DESC LIMIT 3").fetchall()]
+            _ai = c.execute("SELECT what, why, action, progress_min, duration_min FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
         rm = ROOMS.get(st["room"], {}).get("label", st["room"])
         now_et = datetime.now()
         has_clock = any(it.get("name") == "Amber Nixie Tube Clock" or "clock" in (it.get("name") or "").lower() for it in items)
@@ -808,6 +1074,12 @@ def build_world_context(db_fn):
         )
         if recent:
             line += " Recent things Isaac did in your loft: " + "; ".join(r["detail"] for r in recent) + "."
+        if _ai:
+            line += (
+                f" Your current chosen intention: '{_ai['what']}'"
+                + (f" because {_ai['why']}" if _ai["why"] else "")
+                + f" ({_ai['action']}, {_ai['progress_min']}/{_ai['duration_min']} min)."
+            )
         owned_names = {it["name"] for it in items}
         spk = int(st.get("sparks") or 0)
         afford = [f"{k}({v['price']})" for k, v in LOFT_CATALOG.items() if v["name"] not in owned_names and v["price"] <= spk][:6]

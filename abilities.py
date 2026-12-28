@@ -193,8 +193,8 @@ ABILITY_SCHEMAS = [
     ),
     _fn(
         "evolve_my_traits",
-        "Playfully build and evolve Gracie's Soul Matrix: add/list/remove traits across ANY creative category (values, likes, dislikes, music, books_media, food, slang, quirks, contradictions, midnight_thoughts, boricua_roots, dreams_goals, or invent your own), OR run action='explore' to jump down a live web rabbit-hole on any topic you're curious about!",
-        {"action": {"type": "string", "enum": ["add", "update", "list", "remove", "explore"]}, "trait": {"type": "string", "description": "One vivid trait, taste, dislike, quirk, or opinion"}, "category": {"type": "string", "description": "Any creative category (e.g. likes, dislikes, music, books_media, quirks, contradictions, boricua_roots, slang, dreams_goals, or your own)"}, "topic": {"type": "string", "description": "Optional rabbit-hole topic when action='explore'"}, "id": {"type": "integer", "description": "Trait ID to remove"}},
+        "Grow Gracie's Soul Matrix from real moments: add/list/update/remove traits across the seven pillars (values, likes, dislikes, music_books, quirks, contradictions, dreams_goals) or your own free category. Do not fill slots: add a trait only when a real moment, reflection, or discovery shows you something about yourself, and pass the short reason. Use pinned=true for the few traits that feel most like you today. action='explore' jumps down a live web rabbit-hole on any topic you're curious about.",
+        {"action": {"type": "string", "enum": ["add", "update", "list", "remove", "explore"]}, "trait": {"type": "string", "description": "One vivid trait, taste, dislike, quirk, or opinion"}, "category": {"type": "string", "description": "Pillar or free category: values, likes, dislikes, music_books, quirks, contradictions, dreams_goals, or your own"}, "reason": {"type": "string", "description": "Why this trait is yours now: the moment, reflection, or discovery behind it"}, "pinned": {"type": "boolean", "description": "True for the few traits that feel most like you today"}, "topic": {"type": "string", "description": "Optional rabbit-hole topic when action='explore'"}, "id": {"type": "integer", "description": "Trait ID to update or remove"}},
         ["action"],
     ),
     _fn(
@@ -923,9 +923,9 @@ def dispatch_ability(name, args, settings, db_fn):
                 res = _au.run_curiosity_explore(db_fn, settings, api_key=_key, topic=(a.get("topic") or "").strip())
             elif act == "add":
                 import world_sim as _ws; _spk = _ws.award_sparks(db_fn, 8, "evolved soul trait")
-                res = {"ok": True, "sparks_earned": 8, "sparks_total": _spk, "trait": _mm.add_gracie_trait(db_fn, a.get("trait", ""), a.get("category", "personality"))}
+                res = {"ok": True, "sparks_earned": 8, "sparks_total": _spk, "trait": _mm.add_gracie_trait(db_fn, a.get("trait", ""), a.get("category", "personality"), reason=a.get("reason", "") or "")}
             elif act == "update":
-                res = {"ok": True, "trait": _mm.update_gracie_trait(db_fn, int(a.get("id") or 0), a.get("trait", ""), a.get("category"))}
+                res = {"ok": True, "trait": _mm.update_gracie_trait(db_fn, int(a.get("id") or 0), a.get("trait", ""), a.get("category"), reason=a.get("reason"), pinned=a.get("pinned"))}
             elif act == "remove":
                 res = _mm.remove_gracie_trait(db_fn, int(a.get("id") or 0))
             else:

@@ -1507,6 +1507,169 @@ class TestGracieBugfixes(unittest.TestCase):
                 r = subprocess.run(["bash", "-n", os.path.join(ROOT, rel)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, rel + ": " + r.stderr)
 
+    def test_tick_carries_chosen_intention(self):
+        import tempfile, world_sim, memory_mind
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "intent.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            t0 = datetime(2026, 6, 1, 12, 0, 0)
+            before = world_sim.get_world_snapshot(dbf)["state"]
+            it = world_sim.start_intention(dbf, "Brew a fresh cafecito", "I feel low and want a warm cup", "brew", now=t0)
+            self.assertEqual(it["duration_min"], 3)
+            self.assertEqual(it["room"], "cafecito")
+            self.assertEqual(world_sim.get_world_snapshot(dbf)["intention"]["id"], it["id"])
+            # 1 minute in: still going, no Sparks paid yet
+            world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=1), quiet=False)
+            mid = world_sim.get_world_snapshot(dbf)
+            self.assertEqual(mid["intention"]["id"], it["id"])
+            self.assertEqual(mid["intention"]["progress_min"], 1)
+            self.assertEqual(mid["state"]["sparks"], before["sparks"])
+            # 4 minutes in: done, cafecito restored, only the chosen action paid Sparks
+            world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=4), quiet=False)
+            done = world_sim.get_world_snapshot(dbf)
+            self.assertIsNone(done["intention"])
+            self.assertGreater(done["state"]["cafecito"], before["cafecito"])
+            self.assertEqual(done["state"]["sparks"], before["sparks"] + 2)
+            with dbf() as c:
+                row = c.execute("SELECT status, outcome FROM world_intentions WHERE id=?", (it["id"],)).fetchone()
+            self.assertEqual(row["status"], "done")
+            self.assertIn("cafecito", row["outcome"].lower())
+
+    def test_craft_intention_creates_item_and_memory(self):
+        import tempfile, world_sim, memory_mind
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "craftint.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            t0 = datetime(2026, 6, 1, 14, 0, 0)
+            snap0 = world_sim.get_world_snapshot(dbf)
+            it = world_sim.start_intention(dbf, "Solder a tiny synth", "The old one crackles", "craft", target="Tiny Synth", now=t0)
+            self.assertEqual(it["duration_min"], 15)
+            # During quiet hours the intention is not completed
+            world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=20), quiet=True)
+            self.assertEqual(world_sim.active_intention(dbf)["id"], it["id"])
+            world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=16), quiet=False)
+            snap1 = world_sim.get_world_snapshot(dbf)
+            self.assertIsNone(snap1["intention"])
+            self.assertEqual(len(snap1["items"]), len(snap0["items"]) + 1)
+            self.assertTrue(any(i["name"] == "Tiny Synth" for i in snap1["items"]))
+            self.assertEqual(snap1["state"]["sparks"], snap0["state"]["sparks"] + 15)
+            mems = memory_mind.recall_relevant_memories(dbf, "Tiny Synth", limit=5, bump_recall=False)
+            self.assertTrue(any("Tiny Synth" in m["content"] and "old one crackles" in m["content"] for m in mems))
+
+    def test_idle_tick_never_buys_crafts_or_drips_sparks(self):
+        import tempfile, world_sim
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "idle.db")
+            world_sim.init_world_db(dbf)
+            with dbf() as c:
+                c.execute("UPDATE world_state SET sparks=500, cafecito=90 WHERE id=1")
+            snap0 = world_sim.get_world_snapshot(dbf)
+            t0 = datetime(2026, 6, 1, 9, 0, 0)
+            for i in range(120):
+                world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=i), quiet=False)
+            snap1 = world_sim.get_world_snapshot(dbf)
+            self.assertEqual(sorted(i["name"] for i in snap0["items"]), sorted(i["name"] for i in snap1["items"]))
+            self.assertEqual(snap1["state"]["sparks"], snap0["state"]["sparks"])
+            self.assertLessEqual(snap1["state"]["cafecito"], 90)
+            self.assertIsNone(snap1["intention"])
+
+    def test_wake_chooses_intention_with_reason_events_and_journal(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "wake.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            world_sim.push_event(dbf, "isaac", "Isaac left you a note: come see the balcony", 1)
+            seen = []
+
+            def fake_llm(prompt, settings, **kw):
+                seen.append(prompt)
+                return ('{"intention":{"what":"Watch the sunset from the balcony","why":"Isaac left a note and the sky looked good earlier",'
+                        '"action":"rest","room":"balcony","duration_min":8},"maybe_later":["Try the vinyl side B"],'
+                        '"journal":{"title":"A good afternoon","entry":"Isaac left me a note today and it made me smile.","mood":"warm"}}', "mock")
+
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+                out = autonomy.run_agent_turn(dbf, {}, api_key="x", trigger="test")
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["kind"], "rest")
+            self.assertIn("Isaac left you a note", seen[0])
+            self.assertIn("Your needs right now", seen[0])
+            it = world_sim.active_intention(dbf)
+            self.assertEqual(it["action"], "rest")
+            self.assertEqual(it["room"], "balcony")
+            self.assertEqual(it["why"], "Isaac left a note and the sky looked good earlier")
+            self.assertEqual(it["duration_min"], 8)
+            self.assertEqual([m["what"] for m in world_sim.list_maybe_later(dbf)], ["Try the vinyl side B"])
+            snap = memory_mind.soul_snapshot(dbf)
+            self.assertTrue(any(r["title"] == "A good afternoon" for r in snap["journal"]))
+            self.assertEqual(world_sim.unseen_events(dbf, important_only=False), [])
+
+    def test_wake_can_keep_or_drop_intention(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "keepdrop.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            it = world_sim.start_intention(dbf, "Read a chapter", "I want to know what happens next", "read")
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=('{"intention":{"action":"keep"}}', "mock")):
+                out = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertEqual(out["kind"], "keep")
+            self.assertEqual(world_sim.active_intention(dbf)["id"], it["id"])
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=('{"intention":{"action":"drop","why":"Isaac walked in"}}', "mock")):
+                out2 = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertEqual(out2["kind"], "drop")
+            self.assertIsNone(world_sim.active_intention(dbf))
+            with dbf() as c:
+                row = c.execute("SELECT status, outcome FROM world_intentions WHERE id=?", (it["id"],)).fetchone()
+            self.assertEqual(row["status"], "dropped")
+            self.assertEqual(row["outcome"], "Isaac walked in")
+
+    def test_soul_trait_reason_pillars_and_wake_trait(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "soul.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            tr = memory_mind.add_gracie_trait(dbf, "I like records with hiss in them", "music", reason="The quiet parts made me listen harder")
+            self.assertEqual(tr["reason"], "The quiet parts made me listen harder")
+            ctx = memory_mind.build_mind_context(dbf, "music", compact=True)
+            self.assertIn("[music]", ctx)
+            self.assertIn("because The quiet parts made me listen harder", ctx)
+            self.assertEqual(memory_mind.normalize_trait_category("books_media"), "music_books")
+            self.assertEqual(memory_mind.normalize_trait_category("dreams"), "dreams_goals")
+            tr2 = memory_mind.add_gracie_trait(dbf, "I stay soft even when I am sharp", "contradictions", reason="Noticed it after a hard day")
+            memory_mind.update_gracie_trait(dbf, tr2["id"], tr2["trait"], tr2["category"], pinned=True)
+            first = memory_mind.list_gracie_traits(dbf, limit=10)[0]
+            self.assertEqual(first["id"], tr2["id"])
+            self.assertIn("\u2605", memory_mind.build_mind_context(dbf, "who am I", compact=False))
+            # A wake can add one trait with its reason and pillar category
+            payload = '{"intention":{"action":"evolve_trait","trait":"I feel most like me when I am fixing something with my hands","category":"likes","reason":"Felt it while soldering the tiny synth"}}'
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=(payload, "mock")):
+                out = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["kind"], "evolve_trait")
+            saved = [t for t in memory_mind.list_gracie_traits(dbf, limit=50) if "fixing something" in t["trait"]]
+            self.assertEqual(saved[0]["category"], "likes")
+            self.assertEqual(saved[0]["reason"], "Felt it while soldering the tiny synth")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

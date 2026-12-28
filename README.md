@@ -7,7 +7,7 @@
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-74%2F74%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-80%2F80%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -17,7 +17,7 @@
 - **Tiny, modular footprint:** about 64 MB RSS at rest on a Raspberry Pi 5. Built on the Python standard library (`ThreadingHTTPServer`, `sqlite3`, `urllib`) with no web framework.
 - **On-demand RAM discipline:** Ollama loads local models only when called and unloads them after `5m` idle (`OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_FLASH_ATTENTION=1`). This keeps most of the 8 GB Pi 5 free at rest.
 - **Unified soul and 16 live moods:** smooth full-UI mood palettes, emotional inertia, cooldowns, stream scrubbing, and a Novelty Guard across `Default`, `Turbo`, and `NSFW` modes. The Loft UI follows the latest chat mood.
-- **A life of her own:** a 60-second heartbeat, a 30-minute autonomous agent turn, 90-minute free-time sessions, proactive check-ins, nightly dreaming, quiet hours (`10 PM–8 AM`), and a live 2D apartment where she moves, uses devices, crafts items, and hangs out with you.
+- **A life of her own:** a 60-second heartbeat that carries one chosen intention (with her own reason), a cloud-first wake about every 10 minutes (30 minutes on local fallback) plus event wakes, 90-minute free-time sessions, proactive check-ins, nightly dreaming, quiet hours (`10 PM–8 AM`), and a live 2D apartment where she moves, uses devices, crafts items, and hangs out with you.
 - **Real abilities (zero idle RAM):** 21 on-demand tools with tiered safety, path jails, SSRF-blocked browsing (DNS and IP checks on every hop), and a SQLite audit log.
 - **Private and secure by default:** binds to `127.0.0.1` only and is exposed to your tailnet through Tailscale Serve HTTPS. SQLite files are locked to `0600`. The Shortcuts and MCP endpoints fail closed with `401`.
 
@@ -36,12 +36,16 @@
 - **Episodic and semantic memory:** hybrid recall with a local hashed-vector index plus optional Gemini embeddings, importance scoring, recency, recall counts, and dedup.
 - **Open loops:** unresolved topics and follow-ups with due dates, which autonomy can revisit.
 - **Soul and Journal:** private journal entries (about herself, you, or life), the Soul Matrix of evolving traits, and a daily soul snapshot.
+- **Earned traits:** a trait carries the reason it became hers (a moment, a reflection, or a discovery). The seven pillars (`values`, `likes`, `dislikes`, `music_books`, `quirks`, `contradictions`, `dreams_goals`) are territory, not a checklist. A few signature traits can be pinned (`★`) so they sit first in her context and shape her choices.
 - **Builder queue:** Gracie can file app upgrade ideas and bug reports from chat or self-diagnosis.
 - **Knowledge base:** chunked full-text search, Auto-RAG context, USB and Google Drive document indexing (`.txt`, `.md`, `.pdf`, `.docx`, `.csv`, `.json`), and note saving from chat.
 
 ### Autonomous Companion Life
-- **60-second heartbeat:** senses Pi vitals, checks reminders and schedules, and decides whether to act.
-- **30-minute agent turn:** wakes on her own, reads her body and Loft context, then picks one real action: use a device, craft an invention, write a journal entry, evolve a trait, or start a chat with you (with an anti-nag limit).
+- **60-second heartbeat:** senses Pi vitals, checks reminders and schedules, and carries out her current intention.
+- **Chosen intentions:** at each wake she picks one small intention with a real reason (a need, a memory, an open loop, a trait, or an event), or keeps/drops the one she has. The 60-second tick moves her to the room, shows progress, and finishes it after a real length of time (brew 3 min, read 12 min, vinyl side 15 min, craft 15 min, work 10 min, rest 10 min). A rest is a real choice.
+- **Wake rhythm (cloud first):** with a cloud brain ready (Gemini Flash or another Turbo endpoint) she wakes about every 10 minutes, plus at once when something important happens: a container goes down, the Pi runs hot, or Isaac enters the loft, leaves a note, or starts a hangout. A daily cap (`agent_turn_daily_max`, default 150) limits calls. On local fallback the wake pace stays at 30 minutes.
+- **Events and needs:** Isaac's loft actions, alerts, and finished intentions go into an event queue that becomes "what changed since your last wake". Energy, cafecito, curiosity, and time since your last chat are shown as pressure; the tick does not fix them for her.
+- **Memory from moments:** a finished intention worth 10 minutes or more (or a read, vinyl, craft, or work action) becomes a permanent memory with the reason she gave. Small routines stay in the loft log.
 - **90-minute free-time session:** explores the web with follow-up rabbit holes, writes journals, evolves her soul, or crafts at the Workbench.
 - **Proactive check-in every ~2 hours:** sends a chat message and optional push notification. It never pushes when there is no chat thread to post into.
 - **3:00 AM dream consolidation:** turns recent memories into a diary entry, a goal, new memories, and open loops.
@@ -49,8 +53,8 @@
 
 ### The Loft (living 2D apartment)
 - **Five rooms:** Terminal and Workbench, Cafecito Kitchenette, Synth and Vinyl Corner, Chill Lounge, and Neon Balcony.
-- **Live state:** lighting, music, TV channel, book and page, computer app, energy, vibe, curiosity, cafecito, and Sparks. State follows real time and live weather.
-- **Objects and economy:** Loft Catalog, Workbench recipes, custom freeform crafts, owned items, rearranging, and Spark rewards for journaling, crafting, self-diagnosis, and agent actions.
+- **Live state:** lighting, music, TV channel, book and page, computer app, energy, vibe, curiosity, cafecito, Sparks, and the active intention with its progress. State follows real time and live weather.
+- **Objects and economy:** Loft Catalog, Workbench recipes, custom freeform crafts, owned items, rearranging, and Spark rewards for chosen actions (journaling, crafting, reading, exploring, self-diagnosis). Random purchases, random crafts, auto-brew, and the old +2 Sparks drip are gone: Sparks come from what she chooses to do.
 - **Co-op hangout:** you can visit the Loft and start a hangout (TV, cafecito, music, arcade, balcony). A hangout adds Sparks and can trigger an in-character greeting in chat.
 
 ### Abilities (21 on-demand tools)
@@ -82,8 +86,8 @@
 | Module | Responsibility |
 | --- | --- |
 | `server.py` | HTTP and SSE server, routing, chat brain and tool loop, settings, system views, knowledge base, work schedules, routines, and all REST endpoints |
-| `autonomy.py` | 60s heartbeat daemon, somatic self-model, proactive check-ins, free-time sessions, 30m agent turns, nightly dream cycle, and autonomy state/log |
-| `world_sim.py` | Living 2D Loft simulation: rooms, devices, appliances, items, catalog, crafting recipes, Sparks, hangout mode, and world context for prompts |
+| `autonomy.py` | 60s heartbeat daemon, somatic self-model, needs briefing, chosen-intention wakes, event wakes, proactive check-ins, free-time sessions, nightly dream cycle, and autonomy state/log |
+| `world_sim.py` | Living 2D Loft simulation: chosen intentions carried by the tick, event queue, rooms, devices, appliances, items, catalog, crafting recipes, Sparks, hangout mode, and world context for prompts |
 | `abilities.py` | 21 tool plugins, ability tiers and schemas, path jails, SSRF-checked browsing, reminders/lists, homelab integrations, and tool audit log |
 | `media_dl.py` | Official-source YouTube audio/video search, ranking, download queue, and MusicBrainz/Jellyfin tagging (`yt-dlp`) |
 | `memory_mind.py` | Episodic/semantic memories, open loops, reflections/journal, Soul traits, and builder requests |
@@ -95,7 +99,7 @@
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 74 tests |
+| `tests/test_gracie.py` | Strict regression suite: 80 tests |
 
 ---
 
@@ -219,7 +223,7 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-- **74 tests** run in about 10 seconds against a temporary SQLite database.
+- **80 tests** run in about 10 seconds against a temporary SQLite database.
 - The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
 - The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
 - Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.

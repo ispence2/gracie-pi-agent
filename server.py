@@ -2971,6 +2971,10 @@ def respond(text, conversation_id=None, attachments=None):
             settings = dict(settings, temperature=mood_temperature(cur_mood_state["mood"], mode, settings))
             nov_guard = mood_engine.novelty_guard_prompt(recent_assistant_messages(cid, 3))
             autonomy.mark_user_engaged(db)
+            try:
+                world_sim.push_event(db, "isaac_chat", str(text)[:160], 0)
+            except Exception:
+                pass
             engine = "turbo" if mode != "nsfw" and turbo_ready(settings) else "local"
             somatic_blk = ("\n\n" + autonomy.somatic_briefing(db, vitals_fn=get_pi_vitals)) if mode != "nsfw" else ""
             mind_blk = ""
@@ -6569,7 +6573,7 @@ class Handler(BaseHTTPRequestHandler):
                     tr = ("" if b.get("trait") is None else str(b.get("trait"))).strip()
                     if not tr:
                         return self._json({"error": "trait is required"}, 400)
-                    return self._json({"ok": True, "trait": memory_mind.add_gracie_trait(db, tr, b.get("category", "personality"))})
+                    return self._json({"ok": True, "trait": memory_mind.add_gracie_trait(db, tr, b.get("category", "personality"), reason=(b.get("reason") or ""))})
                 if p == "/api/open-loops":
                     b = self._body()
                     act = (b.get("action") or "add").lower()
