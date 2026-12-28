@@ -6,11 +6,13 @@ path jails, allowlists, 3-tier safety classification, and SQLite audit logging.
 """
 import base64
 import html as _html
+import ipaddress
 import json
 import os
 import re
 import resource
 import shutil
+import socket
 import subprocess
 import tempfile
 import urllib.error
@@ -173,7 +175,7 @@ ABILITY_SCHEMAS = [
     ),
     _fn(
         "self_diagnose",
-        "Use your handheld Diagnostic PDT (buy or craft diagnostic_pdt in your loft first!) to read-only scan your own live gabriel.service error logs, failed tool calls, and autonomy errors. Never edits code; optionally auto-files any real bugs straight into builder_requests for the team.",
+        "Use your handheld Diagnostic PDT (buy or craft diagnostic_pdt in your loft first!) to read-only scan your own live Gracie service error logs, failed tool calls, and autonomy errors. Never edits code; optionally auto-files any real bugs straight into builder_requests for the team.",
         {"auto_queue": {"type": "boolean", "description": "If true and real errors are found, automatically file a bug report into builder_requests"}, "focus": {"type": "string", "description": "Optional area to inspect (e.g. world, autonomy, chat, all)"}},
         [],
     ),
@@ -340,14 +342,54 @@ def google_ai_search(query, settings, ddg_fallback_fn=None, limit=6, api_key="")
 
 
 # ── 2. Fast CLI Browser (Lynx + BeautifulSoup, zero GUI) ──
+_BROWSE_BLOCKED_NETS = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+    "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+    "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "100::/64", "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8")]
+
+
+def _browse_ip_blocked(ip):
+    a = ipaddress.ip_address(str(ip).split("%")[0])
+    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved or a.is_unspecified
+            or any(a in n for n in _BROWSE_BLOCKED_NETS if n.version == a.version))
+
+
+def _vet_public_url(url):
+    """Reject non-http(s) URLs and any host that is local or resolves to a private/loopback/Tailscale IP."""
+    p = urllib.parse.urlparse(str(url or "").strip())
+    if p.scheme not in ("http", "https"):
+        raise ValueError("URL must start with http:// or https://")
+    host = (p.hostname or "").lower()
+    if not host:
+        raise ValueError("URL has no host")
+    if host == "localhost" or host.endswith((".local", ".localhost", ".internal", ".ts.net", ".lan", ".home.arpa")):
+        raise ValueError("Refusing to browse private/loopback addresses")
+    try:
+        port = p.port or (443 if p.scheme == "https" else 80)
+    except ValueError:
+        raise ValueError("URL has an invalid port")
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise ValueError("Could not resolve host: %s" % host)
+    ips = sorted({i[4][0] for i in infos})
+    if not ips or any(_browse_ip_blocked(ip) for ip in ips):
+        raise ValueError("Refusing to browse private/loopback/Tailscale addresses (%s)" % host)
+    return p
+
+
+class _VettedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-check every redirect target so a public URL cannot bounce to localhost or a private IP."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _vet_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def cli_browse(url, mode="read", max_chars=6000):
     u = (url or "").strip()
-    if not re.match(r"^https?://", u, re.I):
-        raise ValueError("URL must start with http:// or https://")
-    parsed = urllib.parse.urlparse(u)
-    host = (parsed.hostname or "").lower()
-    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.startswith(("169.254.", "10.", "192.168.")):
-        raise ValueError("Refusing to browse private/loopback addresses")
+    _vet_public_url(u)
     max_chars = max(500, min(int(max_chars or 6000), 16000))
     mode = (mode or "read").lower()
 
@@ -366,7 +408,8 @@ def cli_browse(url, mode="read", max_chars=6000):
             "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
         },
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    opener = urllib.request.build_opener(_VettedRedirectHandler())
+    with opener.open(req, timeout=15) as resp:
         raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
         final_url = resp.geturl()
 
@@ -653,10 +696,14 @@ def jellyfin_power(action="status"):
 
 
 def send_ntfy(settings, title, message):
-    topic = (settings or {}).get("ntfy_topic") or os.environ.get("NTFY_TOPIC", "")
+    s = settings or {}
+    topic = (s.get("ntfy_topic") or os.environ.get("NTFY_TOPIC", "")).strip()
     if not topic:
         return False
-    url = topic if topic.startswith("http") else f"https://ntfy.sh/{urllib.parse.quote(topic)}"
+    if s.get("ntfy_enabled") in (False, "false", "0", 0):
+        return False
+    base = (s.get("ntfy_server") or "https://ntfy.sh").rstrip("/")
+    url = topic if topic.startswith("http") else f"{base}/{urllib.parse.quote(topic)}"
     req = urllib.request.Request(url, data=(message or "").encode("utf-8"), headers={"Title": str(title or "Gracie")[:80]}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=8):
@@ -672,8 +719,13 @@ def inspect_my_ui(static_dir=None, settings=None):
     base = static_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
     css_path = os.path.join(base, "app.css")
     html_path = os.path.join(base, "index.html")
-    css = open(css_path, "r", encoding="utf-8", errors="ignore").read() if os.path.exists(css_path) else ""
-    html = open(html_path, "r", encoding="utf-8", errors="ignore").read() if os.path.exists(html_path) else ""
+    css, html = "", ""
+    if os.path.exists(css_path):
+        with open(css_path, "r", encoding="utf-8", errors="ignore") as f:
+            css = f.read()
+    if os.path.exists(html_path):
+        with open(html_path, "r", encoding="utf-8", errors="ignore") as f:
+            html = f.read()
     ver_m = re.search(r'app\.js\?v=([0-9.]+)', html)
     theme_m = re.search(r'name="theme-color"\s+content="([^"]+)"', html)
     tokens = {}
@@ -817,7 +869,8 @@ def dispatch_ability(name, args, settings, db_fn):
                     pass
                 log_errs = []
                 try:
-                    out = _sp.run(["journalctl", "-u", "gabriel", "-n", "80", "--no-pager"], capture_output=True, text=True, timeout=5).stdout
+                    _unit = "gracie" if os.path.exists("/etc/systemd/system/gracie.service") else "gabriel"
+                    out = _sp.run(["journalctl", "-u", _unit, "-n", "80", "--no-pager"], capture_output=True, text=True, timeout=5).stdout
                     for ln in out.splitlines():
                         if _re.search(r"traceback|exception|error| 500 | 400 ", ln, _re.I):
                             clean_ln = _re.sub(r"(?i)(token|key|password|secret|bearer)\s*[:=]\s*\S+", r"\1=[REDACTED]", ln)
@@ -858,7 +911,16 @@ def dispatch_ability(name, args, settings, db_fn):
             act = (a.get("action") or "list").lower()
             if act == "explore":
                 import autonomy as _au
-                res = _au.run_curiosity_explore(db_fn, settings, api_key=(settings or {}).get("_api_key", "") or os.environ.get("GEMINI_API_KEY", ""), topic=(a.get("topic") or "").strip())
+                _key = os.environ.get("GEMINI_API_KEY", "")
+                try:
+                    with db_fn() as _kc:
+                        _kr = _kc.execute("SELECT value FROM settings WHERE key='_turbo_api_key'").fetchone()
+                    if _kr and _kr[0]:
+                        _key = json.loads(_kr[0]) or _key
+                except Exception:
+                    pass
+                _key = _key or (settings or {}).get("_api_key", "")
+                res = _au.run_curiosity_explore(db_fn, settings, api_key=_key, topic=(a.get("topic") or "").strip())
             elif act == "add":
                 import world_sim as _ws; _spk = _ws.award_sparks(db_fn, 8, "evolved soul trait")
                 res = {"ok": True, "sparks_earned": 8, "sparks_total": _spk, "trait": _mm.add_gracie_trait(db_fn, a.get("trait", ""), a.get("category", "personality"))}

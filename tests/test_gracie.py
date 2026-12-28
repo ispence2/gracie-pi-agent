@@ -1,4 +1,5 @@
 """Automated regression test suite for Gracie v4.1.0 (<3s, zero external deps)."""
+import json
 import os
 import sys
 import tempfile
@@ -11,6 +12,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import mood_engine
 import server
+
+
+def _src(root, *parts):
+    """Read a project file and close the handle (keeps -W error::ResourceWarning clean)."""
+    with open(os.path.join(root, *parts), encoding="utf-8") as f:
+        return f.read()
 
 
 class TestGracieFlagship(unittest.TestCase):
@@ -504,11 +511,11 @@ class TestGracieV280(unittest.TestCase):
 
     def test_v411_mcp_handshake_and_js_fixes(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "server.py")).read()
+        src = _src(root, "server.py")
         self.assertIn('meth == "notifications/initialized"', src)
         self.assertIn('meth == "ping"', src)
         self.assertIn('"code": -32000', src)
-        js = open(os.path.join(root, "static", "app.js")).read()
+        js = _src(root, "static", "app.js")
         self.assertIn("Mic permission denied", js)
         self.assertIn("Autonomy update failed", js)
         self.assertIn("Pulse failed", js)
@@ -581,11 +588,11 @@ class TestGracieV280(unittest.TestCase):
         self.assertIn("TEMP=108F", out[0]["content"])
         # 3. server.py uses turbo_key(), not stripped settings.get("turbo_api_key")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        srv = open(os.path.join(root, "server.py")).read()
+        srv = _src(root, "server.py")
         self.assertNotIn('settings.get("turbo_api_key")', srv)
         self.assertNotIn('s_cur.get("turbo_api_key")', srv)
         # 4. autonomy.py gates due_loops with ok_pro and does NOT pass force=True
-        au = open(os.path.join(root, "autonomy.py")).read()
+        au = _src(root, "autonomy.py")
         self.assertIn("if ok_pro and due_loops", au)
         self.assertNotIn("open_loop: {lp['topic']}\" , force=True", au); self.assertIn("force=False", au)
 
@@ -615,14 +622,14 @@ class TestGracieV280(unittest.TestCase):
             st = autonomy.autonomy_status(_db, {}, version=server.VERSION)
             self.assertEqual(st["version"], server.VERSION)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        srv = open(os.path.join(root, "server.py")).read()
+        srv = _src(root, "server.py")
         self.assertIn('if act not in ("heartbeat", "dream", "proactive", "checkin", "explore", "free_time", "agent_turn"):', srv)
 
 
     def test_v424_ios_scroll_lock_fix(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        js = open(os.path.join(root, "static", "app.js")).read()
-        css = open(os.path.join(root, "static", "app.css")).read()
+        js = _src(root, "static", "app.js")
+        css = _src(root, "static", "app.css")
         self.assertIn("autoScrollUntil", js)
         self.assertIn("(!kbOpen && kbWasOpen && stick)", js)
         self.assertIn("overflow-anchor:none", css)
@@ -630,7 +637,7 @@ class TestGracieV280(unittest.TestCase):
 
     def test_v425_ios_ux_polish(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        js = open(os.path.join(root, "static", "app.js")).read()
+        js = _src(root, "static", "app.js")
         self.assertIn("if (stick) { autoScrollUntil = Date.now() + 350; cs.scrollTop = cs.scrollHeight; }", js)
         self.assertIn("data:audio/wav;base64,", js)
         self.assertIn('requestAnimationFrame(function () { if (stick) scrollChat(true); })', js)
@@ -638,7 +645,7 @@ class TestGracieV280(unittest.TestCase):
 
     def test_v426_no_flicker_and_foreground_sync(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        js = open(os.path.join(root, "static", "app.js")).read()
+        js = _src(root, "static", "app.js")
         self.assertIn("if (!retryAtts && (atts.length > 0 || forked)) loadHistory", js)
         self.assertIn("if (convId && state.conv && Number(convId) !== Number(state.conv) && state.busy && state.ctrl) { stop(); }", js)
         self.assertIn("if (text && !input.value.trim()) { input.value = text; autosize(); }", js)
@@ -687,7 +694,7 @@ class TestGracieV280(unittest.TestCase):
             self.assertIn("propose_to_builder", abilities.ABILITY_TIERS)
             self.assertIn("evolve_my_traits", abilities.ABILITY_TIERS)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        css = open(os.path.join(root, "static", "app.css")).read()
+        css = _src(root, "static", "app.css")
         self.assertIn("60fps iOS GPU-friendly OLED glass", css)
 
 
@@ -703,8 +710,8 @@ class TestGracieV280(unittest.TestCase):
     def test_v450_neon_heartbeat_background_finish_and_autonomy(self):
         import mood_engine
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        css = open(os.path.join(root, "static", "app.css")).read()
-        srv = open(os.path.join(root, "server.py")).read()
+        css = _src(root, "static", "app.css")
+        srv = _src(root, "server.py")
         self.assertIn("neonMoodHeartbeat", css)
         self.assertIn('body[data-mood="flirty"] .topbar', css)
         self.assertIn("client_gone = True", srv)
@@ -722,8 +729,8 @@ class TestGracieV280(unittest.TestCase):
 
     def test_v452_auto_update_banner_and_no_store_headers(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        srv = open(os.path.join(root, "server.py")).read()
-        js = open(os.path.join(root, "static", "app.js")).read()
+        srv = _src(root, "server.py")
+        js = _src(root, "static", "app.js")
         self.assertIn("no-cache, no-store, must-revalidate", srv)
         self.assertIn("showUpdateBanner", js)
         self.assertIn("h.version !== APP_VERSION", js)
@@ -783,7 +790,7 @@ class TestGracieV280(unittest.TestCase):
         self.assertIn("7 pillars:", mood_engine.GRACIE_CORE)
         self.assertIn("dreams_goals", mood_engine.GRACIE_CORE)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        js = open(os.path.join(root, "static", "app.js")).read()
+        js = _src(root, "static", "app.js")
         self.assertIn("retry in-place instead of duplicating", js)
 
 
@@ -837,7 +844,7 @@ class TestGracieV280(unittest.TestCase):
             self.assertEqual(snap["journal"][0]["kind"], "journal_isaac")
             self.assertIn("write_journal_entry", abilities.ABILITY_TIERS)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        html = open(os.path.join(root, "static", "index.html")).read()
+        html = _src(root, "static", "index.html")
         self.assertIn('id="view-soul"', html)
         self.assertIn('data-tab="soul"', html)
 
@@ -1237,6 +1244,230 @@ class TestGracieV280(unittest.TestCase):
             self.assertTrue(out["ok"])
             self.assertEqual(out["kind"], "loft_device")
             self.assertTrue(autonomy.get_state_all(dbf).get("last_agent_turn_at"))
+
+
+class TestGracieBugfixes(unittest.TestCase):
+    """Regression checks for confirmed v6.2.x defects (no network, no Ollama, clean under -W error::ResourceWarning)."""
+
+    @staticmethod
+    def _mkdb(td, name):
+        import sqlite3, contextlib
+        dbp = os.path.join(td, name)
+
+        @contextlib.contextmanager
+        def dbf():
+            c = sqlite3.connect(dbp)
+            c.row_factory = sqlite3.Row
+            try:
+                yield c
+                c.commit()
+            finally:
+                c.close()
+        return dbf
+
+    def test_rank_candidates_likely_official_badge(self):
+        import media_dl, unittest.mock as mock
+        cands = [{"id": "abc123", "title": "Aurora Borealis", "channel": "Nebula Sounds", "channel_is_verified": True,
+                  "duration": 210, "view_count": 12345, "url": "https://www.youtube.com/watch?v=abc123"}]
+        with mock.patch.object(media_dl, "_candidates", return_value=cands):
+            res = media_dl.rank_candidates("Aurora Borealis", "audio", artist_hint="Aurora", n=5)
+        self.assertEqual(res["candidates"][0]["badge"], "Likely official")
+        self.assertEqual(res["candidates"][0]["rank"], 1)
+
+    def test_summarize_maid_bot_status_formats_all_fields(self):
+        r = {"name": "get_maid_bot_status", "ok": True, "data": {
+            "active": "active", "sub": "running", "since": "Mon 2026-12-28 08:00:00 EST",
+            "live_status": {"state": "idle"}, "downloads_count": 2, "inbox_count": 1, "taildrop_count": 0,
+            "recent": [{"time": "2026-12-28 08:10:00", "file": "a.pdf", "dest": "/mnt/usbdata/Docs/a.pdf"}]}}
+        txt = server.summarize(r)
+        self.assertIn("**Maid Bot:** active (running)", txt)
+        self.assertIn("a.pdf -> Docs/a.pdf", txt)
+        self.assertIn("Downloads hopper: 2", txt)
+
+    def test_free_time_evolve_soul_and_explore_followup(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "free.db")
+            with dbf() as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, content TEXT)")
+            autonomy.init_autonomy_db(dbf)
+            world_sim.init_world_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            payload = json.dumps({"activity": "evolve_soul", "trait_category": "quirks", "trait": "Hums synth melodies while thinking",
+                                  "builder_wish_title": "Loft synth tuner", "builder_wish_detail": "Add a tuner panel"})
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=(payload, "mock")):
+                out = autonomy.run_free_time_session(dbf, {})
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["activity"], "evolve_soul")
+            reqs = memory_mind.list_builder_requests(dbf, status="pending", limit=10)
+            self.assertTrue(any(r["title"] == "Loft synth tuner" for r in reqs))
+            seen = []
+
+            def fake_llm(prompt, *a, **k):
+                seen.append(prompt)
+                if "follow a deeper rabbit hole" in prompt:
+                    return ('{"keep_going": false}', "mock")
+                return ('{"activity": "explore", "topic": "aurora"}', "mock")
+
+            explore_res = {"ok": True, "engine": "mock", "query": "aurora borealis", "trait": None, "reflection": "Auroras are charged particles."}
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm), \
+                 mock.patch.object(autonomy, "run_curiosity_explore", return_value=explore_res):
+                out2 = autonomy.run_free_time_session(dbf, {})
+            self.assertTrue(out2["ok"], out2)
+            self.assertEqual(out2["activity"], "explore")
+            self.assertTrue(any("Auroras are charged particles." in p for p in seen))
+
+    def test_hangout_persists_sparks_bonus(self):
+        import tempfile, world_sim
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "sparks.db")
+            world_sim.init_world_db(dbf)
+            before = world_sim.get_world_snapshot(dbf)["state"]["sparks"]
+            r1, c1 = world_sim.interact(dbf, "hangout", {"activity": "tv"}, actor="isaac")
+            r2, c2 = world_sim.interact(dbf, "hangout", {"activity": "music"}, actor="isaac")
+            self.assertEqual((c1, c2), (200, 200))
+            self.assertEqual(r2["state"]["sparks"], before + 16)
+
+    def test_cli_browse_blocks_private_and_tailnet_targets(self):
+        import abilities
+        for bad in ("http://172.16.0.1/", "http://100.64.0.1/", "http://[::1]/", "http://localhost/",
+                    "http://blackpi2.local/", "http://169.254.169.254/latest/meta-data/", "file:///etc/passwd"):
+            with self.assertRaises(ValueError, msg=bad):
+                abilities.cli_browse(bad)
+
+    def test_shift_brief_reads_normalized_schedule(self):
+        import unittest.mock as mock
+        from datetime import datetime as _dt
+        sched = {"shifts": [{"date": "2026-12-28", "status": "scheduled", "start_time": "09:00", "end_time": "17:00",
+                             "coworkers": [{"name": "Dana", "start_time": "10:00", "end_time": "16:00", "overlaps": True},
+                                           {"name": "Eli", "start_time": "17:00", "end_time": "21:00", "overlaps": False}]}]}
+        with mock.patch.object(server, "list_work_schedules", return_value=[sched]), \
+             mock.patch.object(server, "now_local", return_value=_dt(2026, 12, 28, 7, 0)):
+            st, txt = server.routine_shift_brief({})
+        self.assertEqual(st, "ok")
+        self.assertIn("9:00 AM", txt)
+        self.assertIn("5:00 PM", txt)
+        self.assertIn("Dana", txt)
+        self.assertNotIn("Eli", txt)
+        off = {"shifts": [{"date": "2026-12-28", "status": "off", "start_time": None, "end_time": None, "coworkers": []}]}
+        with mock.patch.object(server, "list_work_schedules", return_value=[off]), \
+             mock.patch.object(server, "now_local", return_value=_dt(2026, 12, 28, 7, 0)):
+            st_off, txt_off = server.routine_shift_brief({})
+        self.assertEqual(st_off, "ok")
+        self.assertIn("day off", txt_off)
+        dow = server.SCHEDULE_DAYS[_dt(2026, 12, 28, 7, 0).weekday()]
+        sched_dow = {"shifts": [{"date": None, "day_of_week": dow, "status": "scheduled", "start_time": "09:00",
+                                "end_time": "17:00", "coworkers": []}]}
+        with mock.patch.object(server, "list_work_schedules", return_value=[sched_dow]), \
+             mock.patch.object(server, "now_local", return_value=_dt(2026, 12, 28, 7, 0)):
+            st_dow, txt_dow = server.routine_shift_brief({})
+        self.assertEqual(st_dow, "ok")
+        self.assertIn("9:00 AM", txt_dow)
+        unknown = {"shifts": [{"date": "2026-12-28", "status": "unknown", "start_time": None, "end_time": None, "coworkers": []}]}
+        with mock.patch.object(server, "list_work_schedules", return_value=[unknown]), \
+             mock.patch.object(server, "now_local", return_value=_dt(2026, 12, 28, 7, 0)):
+            st_unk, txt_unk = server.routine_shift_brief({})
+        self.assertEqual(st_unk, "quiet")
+        self.assertNotIn("day off", txt_unk)
+
+    def test_app_watchdog_uses_health_flags(self):
+        import tempfile, sqlite3, unittest.mock as mock
+        with tempfile.TemporaryDirectory() as td:
+            dbp = os.path.join(td, "wd.db")
+            with sqlite3.connect(dbp) as c:
+                c.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+            apps = {"apps": [{"name": "Immich", "healthy": True}, {"name": "Jellyfin", "healthy": False}]}
+            with mock.patch.object(server, "DB_PATH", dbp), \
+                 mock.patch.object(server, "get_apps", return_value=apps), \
+                 mock.patch.object(server, "get_maid_bot_status", return_value={"active": "inactive"}):
+                st, msg = server.routine_app_watchdog({})
+                self.assertEqual(st, "warn")
+                self.assertIn("Jellyfin", msg)
+                self.assertIn("Maid Bot", msg)
+                self.assertNotIn("Immich", msg)
+                st2, _msg2 = server.routine_app_watchdog({})
+                self.assertEqual(st2, "quiet")
+
+    def test_agent_turn_failure_resets_state(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "turn.db")
+            with dbf() as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, content TEXT)")
+            autonomy.init_autonomy_db(dbf)
+            world_sim.init_world_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=RuntimeError("Ollama did not respond")):
+                out = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertFalse(out["ok"])
+            self.assertIn("Ollama", out["error"])
+            self.assertEqual(autonomy.get_state_all(dbf).get("mind_state"), "IDLE")
+
+    def test_proactive_checkin_skips_when_no_conversation(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "pro.db")
+            with dbf() as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, content TEXT)")
+                _c.execute("CREATE TABLE IF NOT EXISTS conversations(id INTEGER PRIMARY KEY, mode TEXT, updated_at TEXT)")
+                _c.execute("CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, role TEXT, content TEXT, conversation_id INTEGER)")
+            autonomy.init_autonomy_db(dbf)
+            world_sim.init_world_db(dbf)
+            ntfy = mock.Mock(return_value=True)
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=("Hey you around?", "mock")):
+                out = autonomy.run_proactive_checkin(dbf, {}, ntfy_fn=ntfy, reason="test", force=True)
+            self.assertFalse(out["sent"])
+            self.assertEqual(out["reason"], "no_conversation")
+            self.assertFalse(ntfy.called)
+            self.assertEqual(int(autonomy.get_state_all(dbf).get("unanswered_proactives", 0) or 0), 0)
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=RuntimeError("Ollama did not respond")):
+                out2 = autonomy.run_proactive_checkin(dbf, {}, reason="test", force=True)
+            self.assertFalse(out2["sent"])
+            self.assertEqual(out2["reason"], "llm_error")
+
+    def test_world_mood_helper_and_ntfy_settings(self):
+        import tempfile, sqlite3, unittest.mock as mock, abilities
+        with tempfile.TemporaryDirectory() as td:
+            dbp = os.path.join(td, "mood.db")
+            with sqlite3.connect(dbp) as c:
+                c.execute("CREATE TABLE conversations(id INTEGER PRIMARY KEY, mode TEXT, mood TEXT, mood_strength INTEGER, "
+                          "mood_reason TEXT, mood_updated_at TEXT, updated_at TEXT)")
+                c.execute("INSERT INTO conversations(id, mode, mood, mood_strength, mood_reason, mood_updated_at, updated_at) "
+                          "VALUES(1, 'gabriel', 'flirty', 70, 'test', datetime('now','localtime'), datetime('now','localtime'))")
+            with mock.patch.object(server, "DB_PATH", dbp):
+                self.assertEqual(server.current_world_mood(), "flirty")
+        sent = []
+
+        class FakeResp:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            sent.append(req.full_url)
+            return FakeResp()
+
+        with mock.patch.object(abilities.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertTrue(abilities.send_ntfy({"ntfy_topic": "gracie", "ntfy_server": "https://ntfy.example.com/", "ntfy_enabled": True}, "T", "M"))
+            self.assertFalse(abilities.send_ntfy({"ntfy_topic": "gracie", "ntfy_enabled": False}, "T", "M"))
+        self.assertEqual(sent, ["https://ntfy.example.com/gracie"])
+
+    def test_turbo_fallback_only_for_gemini(self):
+        import unittest.mock as mock
+        calls = []
+
+        def boom(settings, payload, stream):
+            calls.append(payload.get("model"))
+            raise server.TurboError("429 quota exceeded")
+
+        base = {"turbo_model": "llama-3.3-70b-versatile", "turbo_base_url": "https://api.groq.com/openai/v1", "temperature": 0.6}
+        with mock.patch.object(server, "_turbo_request", side_effect=boom):
+            with self.assertRaises(server.TurboError):
+                list(server.turbo_round([{"role": "user", "content": "hi"}], base, use_tools=False))
+        self.assertEqual(calls, ["llama-3.3-70b-versatile"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

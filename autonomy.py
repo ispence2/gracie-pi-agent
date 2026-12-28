@@ -383,7 +383,11 @@ def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.
         + f"Trigger: {reason}\n{brief}\n{loft_ctx}\n"
         + "Write only the message itself:"
     )
-    msg, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url)
+    try:
+        msg, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url)
+    except Exception as e:
+        log_autonomy(db_fn, "proactive", "ERROR", f"llm failed: {str(e)[:150]}")
+        return {"sent": False, "reason": "llm_error", "error": str(e)[:200]}
     msg = (msg or "").strip().strip('"')
     if not msg:
         return {"sent": False, "reason": "empty_generation"}
@@ -396,6 +400,9 @@ def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.
             conv_id = row["id"]
             c.execute("INSERT INTO messages(role, content, conversation_id) VALUES('assistant', ?, ?)", (msg, conv_id))
             c.execute("UPDATE conversations SET updated_at=datetime('now','localtime') WHERE id=?", (conv_id,))
+    if conv_id is None:
+        log_autonomy(db_fn, "proactive", "BLOCKED", "no non-NSFW conversation to post into")
+        return {"sent": False, "reason": "no_conversation", "engine": engine, "message": msg}
 
     pushed = False
     if callable(ntfy_fn):
@@ -704,7 +711,7 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
             # Ask Gracie if she wants to go deeper down a follow-up rabbit hole or wrap up
             try:
                 nxt_prompt = (
-                    f"You just explored '{res.get('query', cur_topic)}' and learned: {res.get('takeaway', '')[:300]}\n"
+                    f"You just explored '{res.get('query', cur_topic)}' and learned: {str(res.get('reflection') or res.get('query') or '')[:300]}\n"
                     f"Hop {hop_i + 1} of {max_hops}. Do you want to follow a deeper rabbit hole right now, or are you satisfied?\n"
                     'Return strict JSON ONLY: {"keep_going": true|false, "next_topic": "specific follow-up topic if true"}'
                 )
@@ -741,8 +748,8 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
             added = memory_mind.add_gracie_trait(db_fn, tr, category=cat)
         bw_t = str(d.get("builder_wish_title") or "").strip()[:120]
         bw_d = str(d.get("builder_wish_detail") or "").strip()[:600]
-        if bw_t and bw_d:
-            memory_mind.add_builder_request(db_fn, bw_t, bw_d, category="feature", priority="normal", source="free_time")
+        if bw_t:
+            memory_mind.add_builder_request(db_fn, bw_t, category="feature", spec=bw_d or bw_t, priority=3)
         body = str(d.get("journal_entry") or "").strip()[:1000]
         if body:
             memory_mind.add_reflection(db_fn, "journal_self", body, mood=str(d.get("mood") or "focused")[:32], takeaway=str(d.get("journal_title") or f"Evolved {cat}")[:120])
@@ -769,7 +776,7 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
     return {"ok": True, "activity": "rest", "engine": engine}
 
 
-def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop"):
+def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop"):
     """v6.2.0 True Background Agent Turn: Gracie wakes up on her own, reads her live body + 2D loft + mind,
     and autonomously decides whether to use a device, craft an invention, write a journal entry, evolve a Soul trait,
     or initiate a chat message to Isaac."""
@@ -826,19 +833,24 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
             st_cur = get_state_all(db_fn)
             if int(st_cur.get("unanswered_proactives", 0) or 0) < 2:
                 msg_txt = str(decision["message"]).strip()[:600]
+                inserted = False
                 with db_fn() as c:
                     row = c.execute("SELECT id FROM conversations WHERE COALESCE(mode, 'gabriel') != 'nsfw' ORDER BY updated_at DESC LIMIT 1").fetchone()
                     if row:
                         c.execute("INSERT INTO messages(conversation_id, role, content) VALUES(?, 'assistant', ?)", (row["id"], msg_txt))
                         c.execute("UPDATE conversations SET updated_at=datetime('now','localtime') WHERE id=?", (row["id"],))
-                set_state(db_fn, "last_proactive_at", now.strftime("%Y-%m-%d %H:%M:%S"))
-                set_state(db_fn, "unanswered_proactives", int(st_cur.get("unanswered_proactives", 0) or 0) + 1)
-                if callable(ntfy_fn):
-                    try:
-                        ntfy_fn(settings, "Gracie", msg_txt[:220])
-                    except Exception:
-                        pass
-                outcome["detail"] = f"Initiated chat: {msg_txt[:80]}"
+                        inserted = True
+                if inserted:
+                    set_state(db_fn, "last_proactive_at", now.strftime("%Y-%m-%d %H:%M:%S"))
+                    set_state(db_fn, "unanswered_proactives", int(st_cur.get("unanswered_proactives", 0) or 0) + 1)
+                    if callable(ntfy_fn):
+                        try:
+                            ntfy_fn(settings, "Gracie", msg_txt[:220])
+                        except Exception:
+                            pass
+                    outcome["detail"] = f"Initiated chat: {msg_txt[:80]}"
+                else:
+                    outcome["detail"] = "Skipped chat (no conversation yet)"
             else:
                 outcome["detail"] = "Skipped chat (anti-nag)"
         else:
@@ -851,6 +863,20 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
     set_state(db_fn, "mind_state", "IDLE")
     log_autonomy(db_fn, "agent_turn", "OK" if outcome["ok"] else "ERROR", f"{outcome['kind']}: {outcome['detail']}")
     return outcome
+
+
+def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop"):
+    """Wrapper around the agent turn: never raises, resets mind_state/activity and returns ok=False on failure."""
+    try:
+        return _run_agent_turn(db_fn, settings, api_key=api_key, ollama_url=ollama_url, ntfy_fn=ntfy_fn, trigger=trigger)
+    except Exception as e:
+        try:
+            set_state(db_fn, "mind_state", "IDLE")
+            set_state(db_fn, "current_activity", "Chilling in loft")
+            log_autonomy(db_fn, "agent_turn", "ERROR", f"{trigger}: {str(e)[:150]}")
+        except Exception:
+            pass
+        return {"ok": False, "kind": "error", "error": str(e)[:200], "detail": str(e)[:160]}
 
 
 def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None):
