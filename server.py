@@ -6189,7 +6189,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
     def log_message(self, fmt, *args):
-        # one compact access line per request (journalctl -u gabriel); Tailscale Serve adds the device/user headers
+        # one compact access line per request (journalctl -u gracie); Tailscale Serve adds the device/user headers
         try:
             ua = (self.headers.get("User-Agent") or "-")[:60] if self.headers else "-"
             who = (self.headers.get("Tailscale-User-Login") or "-") if self.headers else "-"
