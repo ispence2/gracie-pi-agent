@@ -1,4 +1,5 @@
 """Automated regression test suite for Gracie v4.1.0 (<3s, zero external deps)."""
+import json
 import os
 import sys
 import tempfile
@@ -11,6 +12,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import mood_engine
 import server
+
+
+def _src(root, *parts):
+    """Read a project file and close the handle (keeps -W error::ResourceWarning clean)."""
+    with open(os.path.join(root, *parts), encoding="utf-8") as f:
+        return f.read()
 
 
 class TestGracieFlagship(unittest.TestCase):
@@ -46,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.2.0")
+        self.assertEqual(server.VERSION, "6.4.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -504,11 +511,11 @@ class TestGracieV280(unittest.TestCase):
 
     def test_v411_mcp_handshake_and_js_fixes(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "server.py")).read()
+        src = _src(root, "server.py")
         self.assertIn('meth == "notifications/initialized"', src)
         self.assertIn('meth == "ping"', src)
         self.assertIn('"code": -32000', src)
-        js = open(os.path.join(root, "static", "app.js")).read()
+        js = _src(root, "static", "app.js")
         self.assertIn("Mic permission denied", js)
         self.assertIn("Autonomy update failed", js)
         self.assertIn("Pulse failed", js)
@@ -581,11 +588,11 @@ class TestGracieV280(unittest.TestCase):
         self.assertIn("TEMP=108F", out[0]["content"])
         # 3. server.py uses turbo_key(), not stripped settings.get("turbo_api_key")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        srv = open(os.path.join(root, "server.py")).read()
+        srv = _src(root, "server.py")
         self.assertNotIn('settings.get("turbo_api_key")', srv)
         self.assertNotIn('s_cur.get("turbo_api_key")', srv)
         # 4. autonomy.py gates due_loops with ok_pro and does NOT pass force=True
-        au = open(os.path.join(root, "autonomy.py")).read()
+        au = _src(root, "autonomy.py")
         self.assertIn("if ok_pro and due_loops", au)
         self.assertNotIn("open_loop: {lp['topic']}\" , force=True", au); self.assertIn("force=False", au)
 
@@ -615,14 +622,14 @@ class TestGracieV280(unittest.TestCase):
             st = autonomy.autonomy_status(_db, {}, version=server.VERSION)
             self.assertEqual(st["version"], server.VERSION)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        srv = open(os.path.join(root, "server.py")).read()
+        srv = _src(root, "server.py")
         self.assertIn('if act not in ("heartbeat", "dream", "proactive", "checkin", "explore", "free_time", "agent_turn"):', srv)
 
 
     def test_v424_ios_scroll_lock_fix(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        js = open(os.path.join(root, "static", "app.js")).read()
-        css = open(os.path.join(root, "static", "app.css")).read()
+        js = _src(root, "static", "app.js")
+        css = _src(root, "static", "app.css")
         self.assertIn("autoScrollUntil", js)
         self.assertIn("(!kbOpen && kbWasOpen && stick)", js)
         self.assertIn("overflow-anchor:none", css)
@@ -630,7 +637,7 @@ class TestGracieV280(unittest.TestCase):
 
     def test_v425_ios_ux_polish(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        js = open(os.path.join(root, "static", "app.js")).read()
+        js = _src(root, "static", "app.js")
         self.assertIn("if (stick) { autoScrollUntil = Date.now() + 350; cs.scrollTop = cs.scrollHeight; }", js)
         self.assertIn("data:audio/wav;base64,", js)
         self.assertIn('requestAnimationFrame(function () { if (stick) scrollChat(true); })', js)
@@ -638,7 +645,7 @@ class TestGracieV280(unittest.TestCase):
 
     def test_v426_no_flicker_and_foreground_sync(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        js = open(os.path.join(root, "static", "app.js")).read()
+        js = _src(root, "static", "app.js")
         self.assertIn("if (!retryAtts && (atts.length > 0 || forked)) loadHistory", js)
         self.assertIn("if (convId && state.conv && Number(convId) !== Number(state.conv) && state.busy && state.ctrl) { stop(); }", js)
         self.assertIn("if (text && !input.value.trim()) { input.value = text; autosize(); }", js)
@@ -650,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.2.0")
+        self.assertEqual(res["ui_version"], "6.4.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -687,8 +694,9 @@ class TestGracieV280(unittest.TestCase):
             self.assertIn("propose_to_builder", abilities.ABILITY_TIERS)
             self.assertIn("evolve_my_traits", abilities.ABILITY_TIERS)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        css = open(os.path.join(root, "static", "app.css")).read()
-        self.assertIn("60fps iOS GPU-friendly OLED glass", css)
+        css = _src(root, "static", "app.css")
+        self.assertIn("solid chrome, no backdrop blur", css)
+        self.assertNotIn("backdrop-filter:saturate(140%) blur(10px)!important", css)
 
 
     def test_v441_emojis_and_tts_strip(self):
@@ -703,8 +711,8 @@ class TestGracieV280(unittest.TestCase):
     def test_v450_neon_heartbeat_background_finish_and_autonomy(self):
         import mood_engine
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        css = open(os.path.join(root, "static", "app.css")).read()
-        srv = open(os.path.join(root, "server.py")).read()
+        css = _src(root, "static", "app.css")
+        srv = _src(root, "server.py")
         self.assertIn("neonMoodHeartbeat", css)
         self.assertIn('body[data-mood="flirty"] .topbar', css)
         self.assertIn("client_gone = True", srv)
@@ -722,8 +730,8 @@ class TestGracieV280(unittest.TestCase):
 
     def test_v452_auto_update_banner_and_no_store_headers(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        srv = open(os.path.join(root, "server.py")).read()
-        js = open(os.path.join(root, "static", "app.js")).read()
+        srv = _src(root, "server.py")
+        js = _src(root, "static", "app.js")
         self.assertIn("no-cache, no-store, must-revalidate", srv)
         self.assertIn("showUpdateBanner", js)
         self.assertIn("h.version !== APP_VERSION", js)
@@ -783,7 +791,7 @@ class TestGracieV280(unittest.TestCase):
         self.assertIn("7 pillars:", mood_engine.GRACIE_CORE)
         self.assertIn("dreams_goals", mood_engine.GRACIE_CORE)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        js = open(os.path.join(root, "static", "app.js")).read()
+        js = _src(root, "static", "app.js")
         self.assertIn("retry in-place instead of duplicating", js)
 
 
@@ -837,9 +845,15 @@ class TestGracieV280(unittest.TestCase):
             self.assertEqual(snap["journal"][0]["kind"], "journal_isaac")
             self.assertIn("write_journal_entry", abilities.ABILITY_TIERS)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        html = open(os.path.join(root, "static", "index.html")).read()
-        self.assertIn('id="view-soul"', html)
-        self.assertIn('data-tab="soul"', html)
+        html = _src(root, "static", "index.html")
+        self.assertIn('id="view-memory"', html)
+        self.assertIn('data-sub="soul"', html)
+        self.assertIn('id="mem-soul"', html)
+        self.assertNotIn('id="view-soul"', html)
+        self.assertIn('id="wBtnMore"', html)
+        self.assertIn('id="worldMore"', html)
+        self.assertIn('class="panel fold"', html)
+        self.assertIn('id="turboSection"', html)
 
 
     def test_v490_autonomous_free_time_loop(self):
@@ -931,7 +945,8 @@ class TestGracieV280(unittest.TestCase):
         with open(os.path.join(root, "static", "app.js")) as f:
             js = f.read()
             self.assertIn("Online · Gemini awake", js)
-            self.assertEqual(js.count("setInterval(loadHealth, 30000)"), 1)
+            self.assertEqual(js.count("setInterval(loadHealth, 30000)"), 0)
+            self.assertEqual(js.count("setInterval(function () { if (!document.hidden) loadHealth(); }, 30000)"), 1)
 
 
     def test_v500_live_2d_sim_world(self):
@@ -1237,6 +1252,743 @@ class TestGracieV280(unittest.TestCase):
             self.assertTrue(out["ok"])
             self.assertEqual(out["kind"], "loft_device")
             self.assertTrue(autonomy.get_state_all(dbf).get("last_agent_turn_at"))
+
+
+class TestGracieBugfixes(unittest.TestCase):
+    """Regression checks for confirmed v6.2.x defects (no network, no Ollama, clean under -W error::ResourceWarning)."""
+
+    @staticmethod
+    def _mkdb(td, name):
+        import sqlite3, contextlib
+        dbp = os.path.join(td, name)
+
+        @contextlib.contextmanager
+        def dbf():
+            c = sqlite3.connect(dbp)
+            c.row_factory = sqlite3.Row
+            try:
+                yield c
+                c.commit()
+            finally:
+                c.close()
+        return dbf
+
+    def test_rank_candidates_likely_official_badge(self):
+        import media_dl, unittest.mock as mock
+        cands = [{"id": "abc123", "title": "Aurora Borealis", "channel": "Nebula Sounds", "channel_is_verified": True,
+                  "duration": 210, "view_count": 12345, "url": "https://www.youtube.com/watch?v=abc123"}]
+        with mock.patch.object(media_dl, "_candidates", return_value=cands):
+            res = media_dl.rank_candidates("Aurora Borealis", "audio", artist_hint="Aurora", n=5)
+        self.assertEqual(res["candidates"][0]["badge"], "Likely official")
+        self.assertEqual(res["candidates"][0]["rank"], 1)
+
+    def test_summarize_maid_bot_status_formats_all_fields(self):
+        r = {"name": "get_maid_bot_status", "ok": True, "data": {
+            "active": "active", "sub": "running", "since": "Mon 2026-12-28 08:00:00 EST",
+            "live_status": {"state": "idle"}, "downloads_count": 2, "inbox_count": 1, "taildrop_count": 0,
+            "recent": [{"time": "2026-12-28 08:10:00", "file": "a.pdf", "dest": "/mnt/usbdata/Docs/a.pdf"}]}}
+        txt = server.summarize(r)
+        self.assertIn("**Maid Bot:** active (running)", txt)
+        self.assertIn("a.pdf -> Docs/a.pdf", txt)
+        self.assertIn("Downloads hopper: 2", txt)
+
+    def test_free_time_evolve_soul_and_explore_followup(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "free.db")
+            with dbf() as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, content TEXT)")
+            autonomy.init_autonomy_db(dbf)
+            world_sim.init_world_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            payload = json.dumps({"activity": "evolve_soul", "trait_category": "quirks", "trait": "Hums synth melodies while thinking",
+                                  "builder_wish_title": "Loft synth tuner", "builder_wish_detail": "Add a tuner panel"})
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=(payload, "mock")):
+                out = autonomy.run_free_time_session(dbf, {})
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["activity"], "evolve_soul")
+            reqs = memory_mind.list_builder_requests(dbf, status="pending", limit=10)
+            self.assertTrue(any(r["title"] == "Loft synth tuner" for r in reqs))
+            seen = []
+
+            def fake_llm(prompt, *a, **k):
+                seen.append(prompt)
+                if "follow a deeper rabbit hole" in prompt:
+                    return ('{"keep_going": false}', "mock")
+                return ('{"activity": "explore", "topic": "aurora"}', "mock")
+
+            explore_res = {"ok": True, "engine": "mock", "query": "aurora borealis", "trait": None, "reflection": "Auroras are charged particles."}
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm), \
+                 mock.patch.object(autonomy, "run_curiosity_explore", return_value=explore_res):
+                out2 = autonomy.run_free_time_session(dbf, {})
+            self.assertTrue(out2["ok"], out2)
+            self.assertEqual(out2["activity"], "explore")
+            self.assertTrue(any("Auroras are charged particles." in p for p in seen))
+
+    def test_hangout_persists_sparks_bonus(self):
+        import tempfile, world_sim
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "sparks.db")
+            world_sim.init_world_db(dbf)
+            before = world_sim.get_world_snapshot(dbf)["state"]["sparks"]
+            r1, c1 = world_sim.interact(dbf, "hangout", {"activity": "tv"}, actor="isaac")
+            r2, c2 = world_sim.interact(dbf, "hangout", {"activity": "music"}, actor="isaac")
+            self.assertEqual((c1, c2), (200, 200))
+            self.assertEqual(r2["state"]["sparks"], before + 16)
+
+    def test_cli_browse_blocks_private_and_tailnet_targets(self):
+        import abilities
+        for bad in ("http://172.16.0.1/", "http://100.64.0.1/", "http://[::1]/", "http://localhost/",
+                    "http://blackpi2.local/", "http://169.254.169.254/latest/meta-data/", "file:///etc/passwd"):
+            with self.assertRaises(ValueError, msg=bad):
+                abilities.cli_browse(bad)
+
+    def test_shift_brief_reads_normalized_schedule(self):
+        import unittest.mock as mock
+        from datetime import datetime as _dt
+        sched = {"shifts": [{"date": "2026-12-28", "status": "scheduled", "start_time": "09:00", "end_time": "17:00",
+                             "coworkers": [{"name": "Dana", "start_time": "10:00", "end_time": "16:00", "overlaps": True},
+                                           {"name": "Eli", "start_time": "17:00", "end_time": "21:00", "overlaps": False}]}]}
+        with mock.patch.object(server, "list_work_schedules", return_value=[sched]), \
+             mock.patch.object(server, "now_local", return_value=_dt(2026, 12, 28, 7, 0)):
+            st, txt = server.routine_shift_brief({})
+        self.assertEqual(st, "ok")
+        self.assertIn("9:00 AM", txt)
+        self.assertIn("5:00 PM", txt)
+        self.assertIn("Dana", txt)
+        self.assertNotIn("Eli", txt)
+        off = {"shifts": [{"date": "2026-12-28", "status": "off", "start_time": None, "end_time": None, "coworkers": []}]}
+        with mock.patch.object(server, "list_work_schedules", return_value=[off]), \
+             mock.patch.object(server, "now_local", return_value=_dt(2026, 12, 28, 7, 0)):
+            st_off, txt_off = server.routine_shift_brief({})
+        self.assertEqual(st_off, "ok")
+        self.assertIn("day off", txt_off)
+        dow = server.SCHEDULE_DAYS[_dt(2026, 12, 28, 7, 0).weekday()]
+        sched_dow = {"shifts": [{"date": None, "day_of_week": dow, "status": "scheduled", "start_time": "09:00",
+                                "end_time": "17:00", "coworkers": []}]}
+        with mock.patch.object(server, "list_work_schedules", return_value=[sched_dow]), \
+             mock.patch.object(server, "now_local", return_value=_dt(2026, 12, 28, 7, 0)):
+            st_dow, txt_dow = server.routine_shift_brief({})
+        self.assertEqual(st_dow, "ok")
+        self.assertIn("9:00 AM", txt_dow)
+        unknown = {"shifts": [{"date": "2026-12-28", "status": "unknown", "start_time": None, "end_time": None, "coworkers": []}]}
+        with mock.patch.object(server, "list_work_schedules", return_value=[unknown]), \
+             mock.patch.object(server, "now_local", return_value=_dt(2026, 12, 28, 7, 0)):
+            st_unk, txt_unk = server.routine_shift_brief({})
+        self.assertEqual(st_unk, "quiet")
+        self.assertNotIn("day off", txt_unk)
+
+    def test_app_watchdog_uses_health_flags(self):
+        import tempfile, sqlite3, unittest.mock as mock
+        with tempfile.TemporaryDirectory() as td:
+            dbp = os.path.join(td, "wd.db")
+            with sqlite3.connect(dbp) as c:
+                c.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+            apps = {"apps": [{"name": "Immich", "healthy": True}, {"name": "Jellyfin", "healthy": False}]}
+            with mock.patch.object(server, "DB_PATH", dbp), \
+                 mock.patch.object(server, "get_apps", return_value=apps), \
+                 mock.patch.object(server, "get_maid_bot_status", return_value={"active": "inactive"}):
+                st, msg = server.routine_app_watchdog({})
+                self.assertEqual(st, "warn")
+                self.assertIn("Jellyfin", msg)
+                self.assertIn("Maid Bot", msg)
+                self.assertNotIn("Immich", msg)
+                st2, _msg2 = server.routine_app_watchdog({})
+                self.assertEqual(st2, "quiet")
+
+    def test_agent_turn_failure_resets_state(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "turn.db")
+            with dbf() as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, content TEXT)")
+            autonomy.init_autonomy_db(dbf)
+            world_sim.init_world_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=RuntimeError("Ollama did not respond")):
+                out = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertFalse(out["ok"])
+            self.assertIn("Ollama", out["error"])
+            self.assertEqual(autonomy.get_state_all(dbf).get("mind_state"), "IDLE")
+            # A failed wake still records the attempt time, so it waits for the next interval.
+            self.assertTrue(autonomy.get_state_all(dbf).get("last_agent_turn_at"))
+
+    def test_proactive_checkin_skips_when_no_conversation(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "pro.db")
+            with dbf() as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, content TEXT)")
+                _c.execute("CREATE TABLE IF NOT EXISTS conversations(id INTEGER PRIMARY KEY, mode TEXT, updated_at TEXT)")
+                _c.execute("CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, role TEXT, content TEXT, conversation_id INTEGER)")
+            autonomy.init_autonomy_db(dbf)
+            world_sim.init_world_db(dbf)
+            ntfy = mock.Mock(return_value=True)
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=("Hey you around?", "mock")):
+                out = autonomy.run_proactive_checkin(dbf, {}, ntfy_fn=ntfy, reason="test", force=True)
+            self.assertFalse(out["sent"])
+            self.assertEqual(out["reason"], "no_conversation")
+            self.assertFalse(ntfy.called)
+            self.assertEqual(int(autonomy.get_state_all(dbf).get("unanswered_proactives", 0) or 0), 0)
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=RuntimeError("Ollama did not respond")):
+                out2 = autonomy.run_proactive_checkin(dbf, {}, reason="test", force=True)
+            self.assertFalse(out2["sent"])
+            self.assertEqual(out2["reason"], "llm_error")
+
+    def test_world_mood_helper_and_ntfy_settings(self):
+        import tempfile, sqlite3, unittest.mock as mock, abilities
+        with tempfile.TemporaryDirectory() as td:
+            dbp = os.path.join(td, "mood.db")
+            with sqlite3.connect(dbp) as c:
+                c.execute("CREATE TABLE conversations(id INTEGER PRIMARY KEY, mode TEXT, mood TEXT, mood_strength INTEGER, "
+                          "mood_reason TEXT, mood_updated_at TEXT, updated_at TEXT)")
+                c.execute("INSERT INTO conversations(id, mode, mood, mood_strength, mood_reason, mood_updated_at, updated_at) "
+                          "VALUES(1, 'gabriel', 'flirty', 70, 'test', datetime('now','localtime'), datetime('now','localtime'))")
+            with mock.patch.object(server, "DB_PATH", dbp):
+                self.assertEqual(server.current_world_mood(), "flirty")
+        sent = []
+
+        class FakeResp:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            sent.append(req.full_url)
+            return FakeResp()
+
+        with mock.patch.object(abilities.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertTrue(abilities.send_ntfy({"ntfy_topic": "gracie", "ntfy_server": "https://ntfy.example.com/", "ntfy_enabled": True}, "T", "M"))
+            self.assertFalse(abilities.send_ntfy({"ntfy_topic": "gracie", "ntfy_enabled": False}, "T", "M"))
+        self.assertEqual(sent, ["https://ntfy.example.com/gracie"])
+
+    def test_turbo_fallback_only_for_gemini(self):
+        import unittest.mock as mock
+        calls = []
+
+        def boom(settings, payload, stream):
+            calls.append(payload.get("model"))
+            raise server.TurboError("429 quota exceeded")
+
+        base = {"turbo_model": "llama-3.3-70b-versatile", "turbo_base_url": "https://api.groq.com/openai/v1", "temperature": 0.6}
+        with mock.patch.object(server, "_turbo_request", side_effect=boom):
+            with self.assertRaises(server.TurboError):
+                list(server.turbo_round([{"role": "user", "content": "hi"}], base, use_tools=False))
+        self.assertEqual(calls, ["llama-3.3-70b-versatile"])
+
+    def test_version_strings_in_sync(self):
+        import re, subprocess
+        v = server.VERSION
+        self.assertRegex(v, r"^\d+\.\d+\.\d+$")
+        app = _src(ROOT, "static", "app.js")
+        sw = _src(ROOT, "static", "sw.js")
+        html = _src(ROOT, "static", "index.html")
+        self.assertIn('var APP_VERSION = "%s";' % v, app)
+        self.assertIn('const CACHE = "gracie-shell-v%s";' % v, sw)
+        self.assertIn('LATEST_UPDATE = "v%s' % v, _src(ROOT, "server.py"))
+        queried = re.findall(r"\?v=([0-9]+\.[0-9]+\.[0-9]+)", html)
+        self.assertTrue(queried)
+        for q in queried:
+            self.assertEqual(q, v)
+        self.assertIn('ver-pill">v%s<' % v, html)
+        self.assertIn("Gracie v%s runs on the Pi" % v, html)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "bump_version.py"), "--check"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_deploy_scripts_have_guardrails(self):
+        import shutil, subprocess
+        upd = _src(ROOT, "scripts", "gracie-update.sh")
+        setup = _src(ROOT, "scripts", "setup-gracie-update.sh")
+        unit = _src(ROOT, "deploy", "gracie-update.service")
+        timer = _src(ROOT, "deploy", "gracie-update.timer")
+        # Clean tree only, fast-forward only, tests first, rollback, DB backup, health check.
+        for needle in ("git status --porcelain", "merge --ff-only", "test_gracie.py", "git reset --hard",
+                       "src.backup(dst)", "api/health"):
+            self.assertIn(needle, upd)
+        self.assertIn("visudo -cf", setup)
+        self.assertIn("gracie-update.timer", setup)
+        self.assertIn("ExecStart=/bin/bash", unit)
+        self.assertIn("OnUnitInactiveSec", timer)
+        if shutil.which("bash"):
+            for rel in ("scripts/gracie-update.sh", "scripts/setup-gracie-update.sh"):
+                r = subprocess.run(["bash", "-n", os.path.join(ROOT, rel)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, rel + ": " + r.stderr)
+
+    def test_tick_carries_chosen_intention(self):
+        import tempfile, world_sim, memory_mind
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "intent.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            t0 = datetime(2026, 6, 1, 12, 0, 0)
+            before = world_sim.get_world_snapshot(dbf)["state"]
+            it = world_sim.start_intention(dbf, "Brew a fresh cafecito", "I feel low and want a warm cup", "brew", now=t0)
+            self.assertEqual(it["duration_min"], 3)
+            self.assertEqual(it["room"], "cafecito")
+            self.assertEqual(world_sim.get_world_snapshot(dbf)["intention"]["id"], it["id"])
+            # 1 minute in: still going, no Sparks paid yet
+            world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=1), quiet=False)
+            mid = world_sim.get_world_snapshot(dbf)
+            self.assertEqual(mid["intention"]["id"], it["id"])
+            self.assertEqual(mid["intention"]["progress_min"], 1)
+            self.assertEqual(mid["state"]["sparks"], before["sparks"])
+            # 4 minutes in: done, cafecito restored, only the chosen action paid Sparks
+            world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=4), quiet=False)
+            done = world_sim.get_world_snapshot(dbf)
+            self.assertIsNone(done["intention"])
+            self.assertGreater(done["state"]["cafecito"], before["cafecito"])
+            self.assertEqual(done["state"]["sparks"], before["sparks"] + 2)
+            with dbf() as c:
+                row = c.execute("SELECT status, outcome FROM world_intentions WHERE id=?", (it["id"],)).fetchone()
+            self.assertEqual(row["status"], "done")
+            self.assertIn("cafecito", row["outcome"].lower())
+
+    def test_craft_intention_creates_item_and_memory(self):
+        import tempfile, world_sim, memory_mind
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "craftint.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            t0 = datetime(2026, 6, 1, 14, 0, 0)
+            snap0 = world_sim.get_world_snapshot(dbf)
+            it = world_sim.start_intention(dbf, "Solder a tiny synth", "The old one crackles", "craft", target="Tiny Synth", now=t0)
+            self.assertEqual(it["duration_min"], 15)
+            # During quiet hours the intention is not completed
+            world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=20), quiet=True)
+            self.assertEqual(world_sim.active_intention(dbf)["id"], it["id"])
+            world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=16), quiet=False)
+            snap1 = world_sim.get_world_snapshot(dbf)
+            self.assertIsNone(snap1["intention"])
+            self.assertEqual(len(snap1["items"]), len(snap0["items"]) + 1)
+            self.assertTrue(any(i["name"] == "Tiny Synth" for i in snap1["items"]))
+            self.assertEqual(snap1["state"]["sparks"], snap0["state"]["sparks"] + 15)
+            mems = memory_mind.recall_relevant_memories(dbf, "Tiny Synth", limit=5, bump_recall=False)
+            self.assertTrue(any("Tiny Synth" in m["content"] and "old one crackles" in m["content"] for m in mems))
+
+    def test_idle_tick_never_buys_crafts_or_drips_sparks(self):
+        import tempfile, world_sim
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "idle.db")
+            world_sim.init_world_db(dbf)
+            with dbf() as c:
+                c.execute("UPDATE world_state SET sparks=500, cafecito=90 WHERE id=1")
+            snap0 = world_sim.get_world_snapshot(dbf)
+            t0 = datetime(2026, 6, 1, 9, 0, 0)
+            for i in range(120):
+                world_sim.sim_tick(dbf, now=t0 + timedelta(minutes=i), quiet=False)
+            snap1 = world_sim.get_world_snapshot(dbf)
+            self.assertEqual(sorted(i["name"] for i in snap0["items"]), sorted(i["name"] for i in snap1["items"]))
+            self.assertEqual(snap1["state"]["sparks"], snap0["state"]["sparks"])
+            self.assertLessEqual(snap1["state"]["cafecito"], 90)
+            self.assertIsNone(snap1["intention"])
+
+    def test_wake_chooses_intention_with_reason_events_and_journal(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "wake.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            world_sim.push_event(dbf, "isaac", "Isaac left you a note: come see the balcony", 1)
+            seen = []
+
+            def fake_llm(prompt, settings, **kw):
+                seen.append(prompt)
+                return ('{"intention":{"what":"Watch the sunset from the balcony","why":"Isaac left a note and the sky looked good earlier",'
+                        '"action":"rest","room":"balcony","duration_min":8},"maybe_later":["Try the vinyl side B"],'
+                        '"journal":{"title":"A good afternoon","entry":"Isaac left me a note today and it made me smile.","mood":"warm"}}', "mock")
+
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+                out = autonomy.run_agent_turn(dbf, {}, api_key="x", trigger="test")
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["kind"], "rest")
+            self.assertIn("Isaac left you a note", seen[0])
+            self.assertIn("Your needs right now", seen[0])
+            it = world_sim.active_intention(dbf)
+            self.assertEqual(it["action"], "rest")
+            self.assertEqual(it["room"], "balcony")
+            self.assertEqual(it["why"], "Isaac left a note and the sky looked good earlier")
+            self.assertEqual(it["duration_min"], 8)
+            self.assertEqual([m["what"] for m in world_sim.list_maybe_later(dbf)], ["Try the vinyl side B"])
+            snap = memory_mind.soul_snapshot(dbf)
+            self.assertTrue(any(r["title"] == "A good afternoon" for r in snap["journal"]))
+            self.assertEqual(world_sim.unseen_events(dbf, important_only=False), [])
+
+    def test_wake_can_keep_or_drop_intention(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "keepdrop.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            it = world_sim.start_intention(dbf, "Read a chapter", "I want to know what happens next", "read")
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=('{"intention":{"action":"keep"}}', "mock")):
+                out = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertEqual(out["kind"], "keep")
+            self.assertEqual(world_sim.active_intention(dbf)["id"], it["id"])
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=('{"intention":{"action":"drop","why":"Isaac walked in"}}', "mock")):
+                out2 = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertEqual(out2["kind"], "drop")
+            self.assertIsNone(world_sim.active_intention(dbf))
+            with dbf() as c:
+                row = c.execute("SELECT status, outcome FROM world_intentions WHERE id=?", (it["id"],)).fetchone()
+            self.assertEqual(row["status"], "dropped")
+            self.assertEqual(row["outcome"], "Isaac walked in")
+
+    def test_soul_trait_reason_pillars_and_wake_trait(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "soul.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            tr = memory_mind.add_gracie_trait(dbf, "I like records with hiss in them", "music", reason="The quiet parts made me listen harder")
+            self.assertEqual(tr["reason"], "The quiet parts made me listen harder")
+            ctx = memory_mind.build_mind_context(dbf, "music", compact=True)
+            self.assertIn("[music]", ctx)
+            self.assertIn("because The quiet parts made me listen harder", ctx)
+            self.assertEqual(memory_mind.normalize_trait_category("books_media"), "music_books")
+            self.assertEqual(memory_mind.normalize_trait_category("dreams"), "dreams_goals")
+            tr2 = memory_mind.add_gracie_trait(dbf, "I stay soft even when I am sharp", "contradictions", reason="Noticed it after a hard day")
+            memory_mind.update_gracie_trait(dbf, tr2["id"], tr2["trait"], tr2["category"], pinned=True)
+            first = memory_mind.list_gracie_traits(dbf, limit=10)[0]
+            self.assertEqual(first["id"], tr2["id"])
+            self.assertIn("\u2605", memory_mind.build_mind_context(dbf, "who am I", compact=False))
+            # A wake can add one trait with its reason and pillar category
+            payload = '{"intention":{"action":"evolve_trait","trait":"I feel most like me when I am fixing something with my hands","category":"likes","reason":"Felt it while soldering the tiny synth"}}'
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=(payload, "mock")):
+                out = autonomy.run_agent_turn(dbf, {}, trigger="test")
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["kind"], "evolve_trait")
+            saved = [t for t in memory_mind.list_gracie_traits(dbf, limit=50) if "fixing something" in t["trait"]]
+            self.assertEqual(saved[0]["category"], "likes")
+            self.assertEqual(saved[0]["reason"], "Felt it while soldering the tiny synth")
+
+    def test_heartbeat_event_wake_timer_wake_and_budget(self):
+        import tempfile, unittest.mock as mock, autonomy, world_sim, memory_mind
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "hb.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            settings = {"autonomy_mode": "auto", "quiet_start": "00:00", "quiet_end": "00:00", "proactive_interval_min": 120,
+                        "free_time_interval_min": 90, "agent_turn_interval_min": 10, "agent_turn_daily_max": 10}
+            vitals = {"cpu_temp_f": 180.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+            calls = []
+
+            def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", now=None):
+                calls.append(trigger)
+                autonomy.set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                return {"ok": True, "kind": "rest"}
+
+            world_sim.push_event(dbf, "isaac", "Isaac left you a note", 1)
+            ticks = mock.MagicMock(return_value={"sent": False})
+            with mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn), \
+                 mock.patch.object(autonomy, "run_free_time_session", ticks), \
+                 mock.patch.object(autonomy, "run_proactive_checkin", ticks), \
+                 mock.patch.object(autonomy, "run_dream_cycle", ticks):
+                # 1) Important event + hot CPU: one event wake, heat alert queued once
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(calls[0].startswith("event:isaac:"), calls[0])
+                kinds = [e["kind"] for e in world_sim.unseen_events(dbf, important_only=True)]
+                self.assertEqual(kinds.count("alert"), 1)
+                # 2) Next tick right away: cooldown holds, no extra wake, heat alert not repeated
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual([e["kind"] for e in world_sim.unseen_events(dbf, important_only=True)].count("alert"), 1)
+                # 3) No events + old turn time: timer wake fires at the 10 minute interval
+                world_sim.mark_events_seen(dbf)
+                autonomy.set_state(dbf, "last_agent_turn_at", (datetime.now() - timedelta(minutes=31)).strftime("%Y-%m-%d %H:%M:%S"))
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(calls[1], "heartbeat_timer")
+                # 4) Local fallback (no cloud key): 15 minutes is not enough, 30 minutes is
+                calls.clear()
+                autonomy.set_state(dbf, "last_agent_turn_at", (datetime.now() - timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M:%S"))
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(calls, [])
+                autonomy.set_state(dbf, "last_agent_turn_at", (datetime.now() - timedelta(minutes=31)).strftime("%Y-%m-%d %H:%M:%S"))
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(calls, ["heartbeat_timer"])
+                # 5) Daily budget reached: no wake even when due
+                calls.clear()
+                for _ in range(10):
+                    autonomy.log_autonomy(dbf, "agent_turn", "OK", "test")
+                autonomy.set_state(dbf, "last_agent_turn_at", (datetime.now() - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S"))
+                world_sim.push_event(dbf, "isaac", "Another note", 1)
+                autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
+                self.assertEqual(calls, [])
+
+
+class TestErrorReporting(unittest.TestCase):
+    """Central error table, redaction, noise filter, GitHub issue reporter, and /api/errors."""
+
+    @staticmethod
+    def _mkdb(td, name):
+        import sqlite3, contextlib
+        dbp = os.path.join(td, name)
+
+        @contextlib.contextmanager
+        def dbf():
+            c = sqlite3.connect(dbp)
+            c.row_factory = sqlite3.Row
+            try:
+                yield c
+                c.commit()
+            finally:
+                c.close()
+        return dbf
+
+    def test_redaction_removes_tokens_keys_and_chat_text(self):
+        import error_log
+        raw = ("Authorization: Bearer abcdef1234567890 token=ghp_1234567890abcdef password=hunter2 "
+               "api_key=AIzaSyA1234567890abcdef url=https://bob:secret@example.com/x")
+        out = error_log.redact(raw)
+        for bad in ("abcdef1234567890", "ghp_1234567890abcdef", "hunter2", "AIzaSyA1234567890abcdef", "bob:secret"):
+            self.assertNotIn(bad, out)
+        self.assertIn("[REDACTED]", out)
+        chat = "Isaac told me his secret plan for Saturday"
+        out2 = error_log.redact('ValueError: bad content: "' + chat + '"', sensitive=[chat])
+        self.assertNotIn("secret plan", out2)
+        out3 = error_log.redact('{"content": "a long private chat message here", "role": "user"}')
+        self.assertNotIn("private chat message", out3)
+        out4 = error_log.redact("user: something private was said here")
+        self.assertNotIn("something private", out4)
+
+    def test_log_error_stores_redacted_dedupes_and_filters_noise(self):
+        import error_log, urllib.error
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "err.db")
+            error_log.init_error_db(dbf)
+            chat_line = "My private chat line about Saturday"
+            e1 = ValueError("Bad payload token=ghp_abcdef1234567890")
+            res = error_log.log_error(dbf, "chat", e1, context="user said: " + chat_line, sensitive=[chat_line])
+            self.assertTrue(res["stored"])
+            rows = error_log.list_errors(dbf)
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
+            self.assertEqual(row["source"], "chat")
+            self.assertEqual(row["kind"], "ValueError")
+            self.assertEqual(row["count"], 1)
+            self.assertNotIn("ghp_abcdef1234567890", row["message"])
+            self.assertNotIn("ghp_abcdef1234567890", row["traceback"])
+            self.assertNotIn("private chat line", row["context"])
+            self.assertIn("ValueError", row["traceback"])
+            self.assertEqual(row["fingerprint"], res["fingerprint"])
+            # Same error again increments the count on the same row
+            res2 = error_log.log_error(dbf, "chat", ValueError("Bad payload token=ghp_abcdef1234567890"))
+            self.assertEqual(res2["id"], res["id"])
+            rows = error_log.list_errors(dbf)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["count"], 2)
+            # Network / LLM-offline states are noise and are not stored
+            for exc in (ConnectionRefusedError("refused"), TimeoutError("timed out"),
+                        urllib.error.URLError("temporary failure"), RuntimeError("Ollama connection refused"),
+                        RuntimeError("HTTP 503 Service Unavailable")):
+                self.assertIsNone(error_log.log_error(dbf, "llm", exc), exc)
+            self.assertEqual(len(error_log.list_errors(dbf)), 1)
+            # A real code error with a network word is stored if the type is a code error
+            self.assertIsNotNone(error_log.log_error(dbf, "llm", KeyError("room")))
+            self.assertEqual(len(error_log.list_errors(dbf)), 2)
+
+    def test_reporter_off_without_token_and_posts_issue_with_fake_token(self):
+        import error_log, unittest.mock as mock
+        from datetime import datetime
+
+        class FakeResp:
+            def __init__(self, data):
+                self._data = json.dumps(data).encode()
+            def read(self):
+                return self._data
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "rep.db")
+            error_log.init_error_db(dbf)
+            def boom(req, timeout=15):
+                raise AssertionError("GitHub must not be called without a token")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GRACIE_GITHUB_ERROR_TOKEN", None)
+                os.environ.pop("GRACIE_ERROR_REPORT", None)
+                off = error_log.maybe_report_issue(dbf, token=None, opener=boom)
+                self.assertEqual(off["skipped"], "no_token")
+                self.assertEqual(off["sent"], 0)
+                snap = error_log.errors_snapshot(dbf)
+                self.assertFalse(snap["reporter"]["enabled"])
+                self.assertNotIn("token", snap["reporter"])
+            error_log.log_error(dbf, "http", KeyError("room"), context="GET /api/world")
+            calls = []
+            def fake_post(req, timeout=15):
+                calls.append(req)
+                return FakeResp({"number": 42, "html_url": "https://github.com/ispence2/gracie-pi-agent/issues/42"})
+            token = "ghp_faketoken1234567890"
+            now = datetime(2026, 6, 1, 12, 0, 0)
+            res = error_log.maybe_report_issue(dbf, token=token, repo="ispence2/gracie-pi-agent",
+                                               opener=fake_post, version="6.2.0", now=now)
+            self.assertEqual(res["sent"], 1, res)
+            self.assertEqual(len(calls), 1)
+            req = calls[0]
+            self.assertEqual(req.full_url, "https://api.github.com/repos/ispence2/gracie-pi-agent/issues")
+            self.assertEqual(req.get_header("Authorization"), "Bearer " + token)
+            payload = json.loads(req.data.decode())
+            self.assertTrue(payload["title"].startswith("[auto] http:"), payload["title"])
+            self.assertIn("auto-report", payload["labels"])
+            self.assertIn("6.2.0", payload["body"])
+            self.assertIn("KeyError", payload["body"])
+            self.assertIn("Traceback", payload["body"])
+            self.assertIn("GET /api/world", payload["body"])
+            self.assertNotIn(token, payload["body"])
+            rows = error_log.list_errors(dbf)
+            self.assertEqual(rows[0]["issue_number"], 42)
+            self.assertEqual(rows[0]["issue_url"], "https://github.com/ispence2/gracie-pi-agent/issues/42")
+            self.assertTrue(rows[0]["reported_at"])
+            snap = error_log.errors_snapshot(dbf)
+            self.assertEqual(snap["counts"]["reported"], 1)
+            self.assertEqual(snap["counts"]["unreported"], 0)
+            # Same fingerprint again: one issue per fingerprint, no second POST
+            error_log.log_error(dbf, "http", KeyError("room"), context="GET /api/world")
+            res2 = error_log.maybe_report_issue(dbf, token=token, opener=fake_post, now=now.replace(minute=5))
+            self.assertEqual(res2["sent"], 0)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(error_log.list_errors(dbf)[0]["count"], 2)
+
+    def test_reporter_daily_cap_and_failure_backoff(self):
+        import error_log, urllib.error
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "cap.db")
+            error_log.init_error_db(dbf)
+            for word in ("alpha", "bravo", "charlie", "delta", "echo"):
+                error_log.log_error(dbf, "http", RuntimeError("unique bug " + word))
+            calls = []
+            def fake_post(req, timeout=15):
+                calls.append(req)
+                return FakeRespStub({"number": len(calls), "html_url": "https://example.test/%d" % len(calls)})
+            now = datetime(2026, 6, 1, 12, 0, 0)
+            res = error_log.maybe_report_issue(dbf, token="fake-token", opener=fake_post, now=now, max_per_day=3)
+            self.assertEqual(res["sent"], 3, res)
+            self.assertEqual(len(calls), 3)
+            res2 = error_log.maybe_report_issue(dbf, token="fake-token", opener=fake_post, now=now + timedelta(minutes=1))
+            self.assertEqual(res2["skipped"], "daily_cap")
+            self.assertEqual(len(calls), 3)
+            res3 = error_log.maybe_report_issue(dbf, token="fake-token", opener=fake_post, now=now + timedelta(days=1))
+            self.assertEqual(res3["sent"], 2, res3)
+            self.assertEqual(error_log.errors_snapshot(dbf)["counts"]["unreported"], 0)
+            # Failed delivery is retried after a backoff, up to max tries
+            error_log.log_error(dbf, "http", RuntimeError("network bug unique"))
+            def fail_post(req, timeout=15):
+                raise urllib.error.URLError("boom")
+            t0 = datetime(2026, 6, 2, 9, 0, 0)
+            rf = error_log.maybe_report_issue(dbf, token="fake-token", opener=fail_post, now=t0)
+            self.assertEqual(rf["sent"], 0)
+            self.assertEqual(len(rf["errors"]), 1)
+            row = [r for r in error_log.list_errors(dbf) if "network bug" in r["message"]][0]
+            self.assertEqual(row["report_tries"], 1)
+            self.assertIsNone(row["reported_at"])
+            rf2 = error_log.maybe_report_issue(dbf, token="fake-token", opener=fail_post, now=t0 + timedelta(minutes=5))
+            self.assertEqual(rf2["sent"], 0)
+            row2 = [r for r in error_log.list_errors(dbf) if "network bug" in r["message"]][0]
+            self.assertEqual(row2["report_tries"], 1)
+            rf3 = error_log.maybe_report_issue(dbf, token="fake-token", opener=fail_post, now=t0 + timedelta(minutes=20))
+            self.assertEqual(rf3["sent"], 0)
+            row3 = [r for r in error_log.list_errors(dbf) if "network bug" in r["message"]][0]
+            self.assertEqual(row3["report_tries"], 2)
+
+    def test_api_errors_endpoint_hooks_and_update_cli(self):
+        import subprocess, shutil, error_log, autonomy, unittest.mock as mock
+        from http.server import ThreadingHTTPServer
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "api.db")
+        old_tok = os.environ.pop("GRACIE_GITHUB_ERROR_TOKEN", None)
+        srv = None
+        try:
+            server.init_db()
+            dbp = server.DB_PATH
+            error_log.log_error(server.db, "test", RuntimeError("endpoint bug visible"))
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            base = "http://127.0.0.1:%d" % port
+            with urllib.request.urlopen(base + "/api/errors", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode())
+            self.assertTrue(data["ok"])
+            self.assertFalse(data["reporter"]["enabled"])
+            self.assertNotIn("token", data["reporter"])
+            self.assertGreaterEqual(data["counts"]["unreported"], 1)
+            self.assertTrue(any("endpoint bug visible" in e["message"] for e in data["errors"]))
+            # A route that raises is caught, logged as source 'http', and still returns 500
+            with mock.patch.object(server.memory_mind, "soul_snapshot", side_effect=RuntimeError("kaboom soul")):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(base + "/api/soul", timeout=5)
+                self.assertEqual(cm.exception.code, 500)
+                cm.exception.close()
+            with urllib.request.urlopen(base + "/api/errors", timeout=5) as resp:
+                data2 = json.loads(resp.read().decode())
+            self.assertTrue(any(e["source"] == "http" and "kaboom soul" in e["message"] for e in data2["errors"]))
+            # Heartbeat tick calls the reporter safely with no token
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GRACIE_GITHUB_ERROR_TOKEN", None)
+                hb = autonomy.run_heartbeat_tick(server.db, server.get_settings, server.get_pi_vitals)
+            self.assertTrue(hb["ok"])
+            # Update-script CLI records an error row
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "error_log.py"), "--db", dbp,
+                                "--source", "auto-update", "--message", "tests failed on update"],
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("stored", r.stdout)
+            rows = error_log.list_errors(server.db, limit=20)
+            self.assertTrue(any(e["source"] == "auto-update" and "tests failed on update" in e["message"] for e in rows))
+            # Source hooks are wired where they belong
+            src_srv = _src(ROOT, "server.py")
+            self.assertIn('error_log.log_error(db, "http"', src_srv)
+            self.assertIn('error_log.log_error(db, "chat"', src_srv)
+            upd = _src(ROOT, "scripts", "gracie-update.sh")
+            self.assertIn("report_error", upd)
+            self.assertIn("--source auto-update", upd)
+        finally:
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+            if old_tok is not None:
+                os.environ["GRACIE_GITHUB_ERROR_TOKEN"] = old_tok
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+
+class FakeRespStub:
+    def __init__(self, data):
+        self._data = json.dumps(data).encode()
+    def read(self):
+        return self._data
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

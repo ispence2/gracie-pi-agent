@@ -1,0 +1,11 @@
+[Unit]
+Description=Check GitHub for Gracie updates every 3 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=3min
+AccuracySec=30s
+Unit=gracie-update.service
+
+[Install]
+WantedBy=timers.target

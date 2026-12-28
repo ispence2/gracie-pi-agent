@@ -32,6 +32,7 @@ import world_sim
 import memory_mind
 import local_guard
 import db_layer
+import error_log
 import pi_metrics
 import voice_tts
 from pi_metrics import c_to_f, cpu_percent, disk, fmt_uptime, gib, human, ips, meminfo, read, run
@@ -51,8 +52,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import media_dl   # v2.3.8: official-source media downloader (yt-dlp + MusicBrainz + mutagen)
 
-VERSION = "6.2.0"
-LATEST_UPDATE = "v6.2.0 — True Agent OS! Autonomous 30m Agent Turns, Hangout Auto-Initiate & Co-Op Loft!"
+VERSION = "6.4.0"
+LATEST_UPDATE = "v6.4.0 — True Agent OS! Autonomous 30m Agent Turns, Hangout Auto-Initiate & Co-Op Loft!"
 def _env(key, default=""):
     v = os.environ.get("GRACIE_" + key)
     if v not in (None, ""):
@@ -216,6 +217,7 @@ def init_db():
     abilities.init_abilities_db(db)
     autonomy.init_autonomy_db(db)
     memory_mind.init_mind_db(db)
+    error_log.init_error_db(db)
 
 # v2.3.7: NSFW mode gets its own, completely separate base persona. It is NOT Gracie and never sees Gracie's persona,
 # custom instructions or memories; Gracie (Default/Turbo) never sees NSFW chats.
@@ -1492,8 +1494,8 @@ def summarize(r, settings=None):
     if n == "get_maid_bot_status":
         rec = "\n".join("- %s: %s -> %s" % (x["time"][11:16], x["file"], x["dest"].replace("/mnt/usbdata/", ""))
                         for x in d["recent"][:5]) or "- nothing sorted yet"
-        return ("**Maid Bot:** %s (%s) since %s\n- Right now: " + maid_live_line(d.get("live_status")) + "\n- Downloads hopper: %s file(s) waiting, Inbox: %s file(s) waiting, Taildrop: %s file(s) waiting\n\n"
-                "**Recently sorted**\n%s" % (d["active"], d["sub"], d["since"], d.get("downloads_count"), d["inbox_count"], d["taildrop_count"], rec))
+        return (("**Maid Bot:** %s (%s) since %s\n- Right now: " + maid_live_line(d.get("live_status")) + "\n- Downloads hopper: %s file(s) waiting, Inbox: %s file(s) waiting, Taildrop: %s file(s) waiting\n\n"
+                 "**Recently sorted**\n%s") % (d["active"], d["sub"], d["since"], d.get("downloads_count"), d["inbox_count"], d["taildrop_count"], rec))
     if n == "browse_usb_files":
         rows = "\n".join(("- **%s/**" % e["name"]) if e["dir"] else ("- %s (%s)" % (e["name"], human(e["size"])))
                          for e in d["entries"][:40]) or "- (empty folder)"
@@ -2886,6 +2888,18 @@ def get_conv_mood(cid):
         return default
 
 
+def current_world_mood():
+    """Latest chat mood for the Loft UI and interact snapshots (ignores NSFW conversations)."""
+    try:
+        with db() as c:
+            r = c.execute("SELECT id FROM conversations WHERE COALESCE(mode, 'gabriel') != 'nsfw' ORDER BY updated_at DESC, id DESC LIMIT 1").fetchone()
+        if r:
+            return get_conv_mood(r["id"])["mood"] or DEFAULT_MOOD
+    except Exception:  # noqa: BLE001
+        pass
+    return DEFAULT_MOOD
+
+
 def update_conv_mood(cid, new_mood, req_level=None, reason="", tool_turn=False):
     cur = get_conv_mood(cid)
     nxt = mood_engine.compute_next_mood(cur, new_mood, req_level, reason, tool_turn=tool_turn)
@@ -2959,6 +2973,10 @@ def respond(text, conversation_id=None, attachments=None):
             settings = dict(settings, temperature=mood_temperature(cur_mood_state["mood"], mode, settings))
             nov_guard = mood_engine.novelty_guard_prompt(recent_assistant_messages(cid, 3))
             autonomy.mark_user_engaged(db)
+            try:
+                world_sim.push_event(db, "isaac_chat", str(text)[:160], 0)
+            except Exception:
+                pass
             engine = "turbo" if mode != "nsfw" and turbo_ready(settings) else "local"
             somatic_blk = ("\n\n" + autonomy.somatic_briefing(db, vitals_fn=get_pi_vitals)) if mode != "nsfw" else ""
             mind_blk = ""
@@ -3191,6 +3209,10 @@ def respond(text, conversation_id=None, attachments=None):
     except GeneratorExit:
         raise
     except Exception as e:  # noqa: BLE001
+        try:
+            error_log.log_error(db, "chat", e, context="chat stream failed", sensitive=[text])
+        except Exception:  # noqa: BLE001
+            pass
         msg = ("\n\n" if answer else "") + "_My local brain (Ollama) didn't answer: %s_" % str(e)[:200]
         answer += msg
         yield {"type": "delta", "text": msg}
@@ -3420,7 +3442,8 @@ def turbo_round(messages, settings, use_tools=True, num_predict=None, tools=None
         resp = _turbo_request(settings, payload, True)
     except TurboError as _te:
         _msg = str(_te).lower()
-        if used_model != "gemini-flash-lite-latest" and any(k in _msg for k in ("429", "quota", "rate", "503", "500", "overload", "limit", "unavailable", "exhausted")):
+        if (_is_gemini(settings) and used_model != "gemini-flash-lite-latest"
+                and any(k in _msg for k in ("429", "quota", "rate", "503", "500", "overload", "limit", "unavailable", "exhausted"))):
             used_model = "gemini-flash-lite-latest"
             payload["model"] = used_model
             resp = _turbo_request(settings, payload, True)
@@ -3797,30 +3820,27 @@ def routine_ai_prompt(r):
 
 def routine_shift_brief(_r):
     """Proactive Gracie morning brief: reads today's shift + overlapping coworkers from work_schedules."""
-    today = now_local().strftime("%Y-%m-%d")
-    day_name = now_local().strftime("%A")
-    with db() as c:
-        rows = c.execute("SELECT * FROM work_schedules ORDER BY week_start DESC, id DESC LIMIT 4").fetchall()
-    for row in rows:
-        try:
-            shifts = json.loads(row["shifts_json"] or "[]")
-            roster = json.loads(row["roster_json"] or "[]")
-        except ValueError:
+    now_d = now_local()
+    today = now_d.strftime("%Y-%m-%d")
+    day_name = now_d.strftime("%A")
+    dow = SCHEDULE_DAYS[now_d.weekday()]
+    for sc in list_work_schedules()[:4]:
+        shifts = sc.get("shifts") or []
+        match = next((sh for sh in shifts if sh.get("date") == today), None) or \
+            next((sh for sh in shifts if not sh.get("date") and sh.get("day_of_week") == dow), None)
+        if not match:
             continue
-        match = next((sh for sh in shifts if sh.get("date") == today), None)
-        if match:
-            if match.get("is_off") or not match.get("start"):
-                return "ok", f"Good morning! No shift on the board today ({day_name}) — enjoy your day off and take it easy."
-            st, en = match.get("start", ""), match.get("end", "")
-            coworkers = []
-            for emp in roster:
-                if (emp.get("name") or "").strip().lower() == (row["employee_name"] or "").strip().lower():
-                    continue
-                for esh in emp.get("shifts") or []:
-                    if esh.get("date") == today and not esh.get("is_off") and esh.get("start"):
-                        coworkers.append(f"{emp.get('name')} ({esh.get('start')}–{esh.get('end','')})")
-            cw_line = (" Working with: " + ", ".join(coworkers[:6]) + ".") if coworkers else ""
-            return "ok", f"Morning! You're on today ({day_name}) {st}–{en}.{cw_line} Go crush it."
+        status = str(match.get("status") or "").lower()
+        if status == "off":
+            return "ok", f"Good morning! No shift on the board today ({day_name}) — enjoy your day off and take it easy."
+        if status != "scheduled" or not match.get("start_time"):
+            return "quiet", f"Today's shift ({day_name}) isn't clear on the saved schedule yet — check the Work tab."
+        st, en = _fmt_12h(match.get("start_time")), _fmt_12h(match.get("end_time") or "")
+        cws = [c for c in (match.get("coworkers") or []) if c.get("name")]
+        pick = [c for c in cws if c.get("overlaps")] or cws
+        coworkers = [f"{c.get('name')} ({_fmt_12h(c.get('start_time'))}–{_fmt_12h(c.get('end_time') or '')})" for c in pick[:6]]
+        cw_line = (" Working with: " + ", ".join(coworkers) + ".") if coworkers else ""
+        return "ok", f"Morning! You're on today ({day_name}) {st}–{en}.{cw_line} Go crush it."
     return "quiet", f"No saved shift found for {today} ({day_name})."
 
 
@@ -3829,8 +3849,8 @@ def routine_app_watchdog(_r):
     apps_data = get_apps()
     apps = apps_data.get("apps") or []
     maid = get_maid_bot_status()
-    cur = {a.get("name", "app"): ("up" if a.get("ok") else "down") for a in apps}
-    cur["Maid Bot"] = "up" if maid.get("active") else "down"
+    cur = {a.get("name", "app"): ("up" if a.get("healthy") else "down") for a in apps}
+    cur["Maid Bot"] = "up" if str(maid.get("active") or "").strip().lower() == "active" else "down"
     with db() as c:
         row = c.execute("SELECT value FROM settings WHERE key='_watchdog_state'").fetchone()
         prev = json.loads(row["value"]) if row else {}
@@ -6179,7 +6199,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
     def log_message(self, fmt, *args):
-        # one compact access line per request (journalctl -u gabriel); Tailscale Serve adds the device/user headers
+        # one compact access line per request (journalctl -u gracie); Tailscale Serve adds the device/user headers
         try:
             ua = (self.headers.get("User-Agent") or "-")[:60] if self.headers else "-"
             who = (self.headers.get("Tailscale-User-Login") or "-") if self.headers else "-"
@@ -6290,7 +6310,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(abilities.inspect_my_ui(static_dir=STATIC, settings=get_settings()))
                 if p == "/api/world":
                     st_all = autonomy.get_state_all(db)
-                    return self._json(world_sim.get_world_snapshot(db, mood=get_settings().get("mood") or "content", current_activity=st_all.get("current_activity") or "Chilling", latest_update=LATEST_UPDATE))
+                    return self._json(world_sim.get_world_snapshot(db, mood=current_world_mood(), current_activity=st_all.get("current_activity") or "Chilling", latest_update=LATEST_UPDATE))
                 if p == "/api/soul":
                     return self._json(memory_mind.soul_snapshot(db))
                 if p == "/api/mind":
@@ -6303,12 +6323,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(abilities.manage_reminders(db, "list"))
                 if p == "/api/lists":
                     return self._json(abilities.manage_lists(db, "list", list_name=(q.get("name") or [""])[0]))
+                if p == "/api/errors":
+                    return self._json(error_log.errors_snapshot(db, limit=q.get("limit", ["50"])[0], settings=get_settings()))
                 if p == "/api/health":
                     return self._json(health())
                 if p == "/api/vitals":
                     return self._json(ttl_cached("vitals", 4, lambda: {"vitals": get_pi_vitals(), "services": check_services()}))
                 if p == "/api/containers":
-                    return self._json({"containers": get_containers()})
+                    try:
+                        return self._json({"containers": get_containers()})
+                    except Exception as e:  # noqa: BLE001
+                        return self._json({"containers": [], "error": "Docker is not available: " + str(e)[:160]}, 503)
                 m = re.match(r"^/api/containers/([^/]+)/logs$", p)
                 if m:
                     return self._json(get_container_logs(unquote(m.group(1)), int(q.get("lines", ["30"])[0])))
@@ -6387,7 +6412,10 @@ class Handler(BaseHTTPRequestHandler):
                 if m:
                     return self._json({"item": kb_get(m.group(1))})
                 if p == "/api/tailscale":
-                    return self._json(get_tailnet_status())
+                    try:
+                        return self._json(get_tailnet_status())
+                    except Exception as e:  # noqa: BLE001
+                        return self._json({"error": "Tailscale is not available: " + str(e)[:160]}, 503)
                 if p == "/api/files":
                     return self._json(list_files(q.get("root", ["usb-files"])[0], q.get("path", [""])[0]))
                 if p == "/api/files/download":
@@ -6553,7 +6581,7 @@ class Handler(BaseHTTPRequestHandler):
                     tr = ("" if b.get("trait") is None else str(b.get("trait"))).strip()
                     if not tr:
                         return self._json({"error": "trait is required"}, 400)
-                    return self._json({"ok": True, "trait": memory_mind.add_gracie_trait(db, tr, b.get("category", "personality"))})
+                    return self._json({"ok": True, "trait": memory_mind.add_gracie_trait(db, tr, b.get("category", "personality"), reason=(b.get("reason") or ""))})
                 if p == "/api/open-loops":
                     b = self._body()
                     act = (b.get("action") or "add").lower()
@@ -6589,15 +6617,22 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"ok": False, "error": "JSON object required"}, 400)
                     act_name = str(b.get("action") or "").strip().lower()
                     res, code = world_sim.interact(db, act_name, b, actor="isaac")
+                    if isinstance(res, dict) and code == 200:
+                        res["mood"] = current_world_mood()
                     if code == 200 and act_name in ("visit_toggle", "hangout") and int((res.get("state") or {}).get("isaac_present") or 0) == 1:
                         now_ts = time.time()
                         if now_ts - float(getattr(world_sim, "_last_hangout_ping", 0) or 0) >= 60:
                             world_sim._last_hangout_ping = now_ts
                             _r = f"hangout_{b.get('activity') or 'enter'}"
-                            threading.Thread(
-                                target=lambda: autonomy.run_proactive_checkin(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, reason=_r, force=True),
-                                daemon=True,
-                            ).start()
+                            def _hangout_ping(_reason=_r):
+                                try:
+                                    autonomy.run_proactive_checkin(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, reason=_reason, force=True)
+                                except Exception as _e:
+                                    try:
+                                        autonomy.log_autonomy(db, "proactive", "ERROR", f"hangout ping: {str(_e)[:140]}")
+                                    except Exception:
+                                        pass
+                            threading.Thread(target=_hangout_ping, daemon=True).start()
                     return self._json(res, code)
                 if p == "/api/autonomy/pulse":
                     b = self._body()
@@ -6612,9 +6647,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json(autonomy.run_agent_turn(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, trigger="manual_pulse"))
                     if act == "dream":
                         return self._json(autonomy.run_dream_cycle(db, get_settings(), api_key=turbo_key()))
-                    if act == "checkin":
+                    if act in ("proactive", "checkin"):
                         return self._json(autonomy.run_proactive_checkin(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, reason="manual_pulse", force=bool(b.get("force"))))
-                    return self._json(autonomy.run_heartbeat_tick(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy))
+                    return self._json(autonomy.run_heartbeat_tick(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, version=VERSION))
                 if p == "/api/mcp":
                     b = self._body()
                     s_cur = get_settings()
@@ -6805,6 +6840,10 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return None
         except Exception as e:  # noqa: BLE001
+            try:
+                error_log.log_error(db, "http", e, context="%s %s" % (method, p))
+            except Exception:  # noqa: BLE001
+                pass
             return self._json({"error": str(e)[:300]}, 500)
 
     def _upload_chunk(self):
@@ -6980,7 +7019,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init_db()
-    autonomy.start_heartbeat_daemon(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, interval_sec=60)
+    autonomy.start_heartbeat_daemon(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, interval_sec=60, version=VERSION)
     media_dl.init(db, _vet_url)
     init_v21()
     init_v22()
@@ -6993,7 +7032,12 @@ def main():
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     srv.daemon_threads = True
     print("Gracie %s listening on http://%s:%d" % (VERSION, HOST, PORT), flush=True)
-    threading.Thread(target=lambda: warm_model(), daemon=True).start()
+    def _warm_model():
+        try:
+            warm_model()
+        except Exception as e:
+            print("warm_model skipped: %s" % str(e)[:160], flush=True)
+    threading.Thread(target=_warm_model, daemon=True).start()
     threading.Thread(target=scheduler_loop, name="routines", daemon=True).start()
     srv.serve_forever()
 

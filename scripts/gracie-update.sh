@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Gracie auto-update (Raspberry Pi).
+# Pulls the latest main branch from GitHub, runs the test suite, backs up the
+# SQLite database, restarts gracie.service, and rolls back if anything fails.
+#
+# Installed and scheduled by scripts/setup-gracie-update.sh. Runs as the repo
+# owner. Needs sudo only for:
+#   systemctl restart gracie
+#   systemctl is-active gracie
+set -uo pipefail
+
+REPO_DIR="${GRACIE_REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+SERVICE="${GRACIE_SERVICE:-gracie}"
+BRANCH="${GRACIE_BRANCH:-main}"
+RUN_TESTS="${GRACIE_UPDATE_TESTS:-1}"
+BACKUP_KEEP="${GRACIE_BACKUP_KEEP:-5}"
+LOCK_FILE="/run/lock/gracie-update.lock"
+[ -d /run/lock ] && [ -w /run/lock ] || LOCK_FILE="${TMPDIR:-/tmp}/gracie-update.lock"
+
+log() { echo "[gracie-update] $(date '+%F %T') $*"; }
+
+# Record an update failure in Gracie's central error_log (if the module and DB exist).
+REPORTED_ERROR=0
+report_error() {
+  [ "$REPORTED_ERROR" = "1" ] && return 0
+  REPORTED_ERROR=1
+  local db=""
+  if declare -F env_value >/dev/null 2>&1; then
+    db="$(env_value GRACIE_DB_PATH GABRIEL_DB_PATH)"
+  fi
+  if [ -z "$db" ]; then
+    if [ -f "$REPO_DIR/gabriel.db" ]; then db="$REPO_DIR/gabriel.db"; else db="$REPO_DIR/gracie.db"; fi
+  fi
+  [ -f "$REPO_DIR/error_log.py" ] && [ -f "$db" ] && command -v python3 >/dev/null 2>&1 || return 0
+  (cd "$REPO_DIR" && timeout 10 python3 error_log.py --db "$db" --source auto-update --message "$1" --context "update in $REPO_DIR" >/dev/null 2>&1) || true
+}
+fail() { echo "[gracie-update] ERROR: $*" >&2; report_error "$*"; exit 1; }
+
+command -v git >/dev/null 2>&1 || fail "git is not installed"
+command -v python3 >/dev/null 2>&1 || fail "python3 is not installed"
+SYSTEMCTL="$(command -v systemctl || echo /usr/bin/systemctl)"
+
+exec 9>"$LOCK_FILE" || fail "cannot open lock file: $LOCK_FILE"
+flock -n 9 || { log "another update is already running; skip"; exit 0; }
+
+cd "$REPO_DIR" || fail "repo folder not found: $REPO_DIR"
+
+# Read one key from .env (last match wins, like systemd EnvironmentFile).
+env_value() {
+  [ -f "$REPO_DIR/.env" ] || return 0
+  local key line out
+  for key in "$@"; do
+    line="$(grep -E "^${key}=" "$REPO_DIR/.env" | tail -n 1 || true)"
+    if [ -n "$line" ]; then
+      out="${line#*=}"
+      out="${out%\"}"; out="${out#\"}"; out="${out%\'}"; out="${out#\'}"
+      if [ -n "$out" ]; then
+        printf '%s' "$out"
+        return 0
+      fi
+    fi
+  done
+}
+
+PORT="$(env_value GRACIE_PORT GABRIEL_PORT)"; PORT="${PORT:-8888}"
+HOST="$(env_value GRACIE_HOST GABRIEL_HOST)"; HOST="${HOST:-127.0.0.1}"
+if [ "$HOST" = "0.0.0.0" ] || [ "$HOST" = "::" ] || [ "$HOST" = "localhost" ]; then
+  HOST="127.0.0.1"
+fi
+HEALTH_URL="http://${HOST}:${PORT}/api/health"
+
+as_root() {
+  if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi
+}
+restart_service() { as_root "$SYSTEMCTL" restart "$SERVICE"; }
+service_active() { as_root "$SYSTEMCTL" is-active --quiet "$SERVICE"; }
+
+# Wait until the service is active and /api/health answers HTTP 200.
+healthy() {
+  local tries="${1:-15}" i=0
+  while [ "$i" -lt "$tries" ]; do
+    if service_active && python3 - "$HEALTH_URL" <<'PY'
+import sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=2) as r:
+        sys.exit(0 if r.status == 200 else 1)
+except Exception:
+    sys.exit(1)
+PY
+    then
+      return 0
+    fi
+    sleep 2
+    i=$((i + 1))
+  done
+  return 1
+}
+
+rollback() {
+  log "rolling back code to $(git rev-parse --short "$1")"
+  git reset --hard --quiet "$1" || log "rollback failed; check $REPO_DIR"
+}
+
+# Back up the live SQLite database with the online backup API (WAL-safe).
+backup_db() {
+  local db dest name out
+  db="$(env_value GRACIE_DB_PATH GABRIEL_DB_PATH)"
+  if [ -z "$db" ]; then
+    if [ -f "$REPO_DIR/gabriel.db" ]; then db="$REPO_DIR/gabriel.db"; else db="$REPO_DIR/gracie.db"; fi
+  fi
+  [ -f "$db" ] || { log "no database at $db yet; skip backup"; return 0; }
+  dest="$REPO_DIR/../gracie-db-backups"
+  mkdir -p "$dest" || return 1
+  name="$(basename "$db" .db)"
+  out="$dest/${name}-$(date +%Y%m%d-%H%M%S).db"
+  python3 - "$db" "$out" <<'PY' || return 1
+import sqlite3, sys
+src = sqlite3.connect(sys.argv[1], timeout=15)
+dst = sqlite3.connect(sys.argv[2])
+try:
+    src.backup(dst)
+finally:
+    dst.close()
+    src.close()
+PY
+  chmod 600 "$out" || true
+  ls -1t "$dest"/*.db 2>/dev/null | tail -n +"$((BACKUP_KEEP + 1))" | xargs -r rm -f -- || true
+  log "database backup: $out"
+}
+
+# 1) Never overwrite local edits.
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  fail "local changes in $REPO_DIR; commit or discard them first"
+fi
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+[ "$CURRENT_BRANCH" = "$BRANCH" ] || fail "on branch '$CURRENT_BRANCH', expected '$BRANCH'"
+
+BEFORE="$(git rev-parse HEAD 2>/dev/null)" || fail "cannot read HEAD"
+git fetch --quiet --prune origin "$BRANCH" || fail "git fetch failed (no network?)"
+REMOTE="$(git rev-parse "origin/$BRANCH" 2>/dev/null)" || fail "cannot read origin/$BRANCH"
+if [ "$BEFORE" = "$REMOTE" ]; then
+  log "already up to date ($(git rev-parse --short "$BEFORE"))"
+  exit 0
+fi
+
+log "update found: $(git rev-parse --short "$BEFORE") -> $(git rev-parse --short "$REMOTE")"
+if ! git merge --ff-only --quiet "$REMOTE"; then
+  fail "cannot fast-forward to origin/$BRANCH (local commits on this branch?)"
+fi
+
+# 2) Check the new code before it can touch the running app.
+if [ "$RUN_TESTS" = "1" ]; then
+  TEST_LOG="$(mktemp)"
+  if ! python3 -W error::ResourceWarning tests/test_gracie.py >"$TEST_LOG" 2>&1; then
+    tail -n 25 "$TEST_LOG" >&2 || true
+    report_error "tests failed on update: $(tail -n 3 "$TEST_LOG" | tr '\n' ' ' | cut -c1-300)"
+    rm -f "$TEST_LOG"
+    rollback "$BEFORE"
+    fail "tests failed; rolled back"
+  fi
+  rm -f "$TEST_LOG"
+  log "tests passed"
+fi
+
+# 3) Database backup.
+if ! backup_db; then
+  rollback "$BEFORE"
+  fail "database backup failed; rolled back and did not restart"
+fi
+
+# 4) Restart and confirm the app answers. Roll back on failure.
+if ! restart_service; then
+  rollback "$BEFORE"
+  fail "could not restart $SERVICE (is the sudo rule installed?)"
+fi
+if ! healthy 15; then
+  log "$SERVICE is not healthy after restart"
+  report_error "new version did not start: $SERVICE not healthy after restart"
+  rollback "$BEFORE"
+  restart_service || true
+  healthy 10 || log "service is still unhealthy after rollback; check: journalctl -u $SERVICE -n 80"
+  fail "new version did not start; rolled back"
+fi
+
+log "updated to $(git rev-parse --short HEAD); $SERVICE is active"

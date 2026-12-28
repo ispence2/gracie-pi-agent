@@ -316,6 +316,7 @@ def rank_candidates(query, kind="audio", artist_hint="", n=10):
     out.sort(key=lambda x: (-x[0], x[1]))
     res = []
     for pos, (sc, i, c, why, flags, sig) in enumerate(out):
+        t_norm_c = _norm(c.get("title") or "")
         official = (sig["topic"] or sig["vevo"] or sig["name_match"]) and not flags
         if official:
             badge = "Official" if kind == "audio" else "Original creator (OP)"
@@ -324,7 +325,6 @@ def rank_candidates(query, kind="audio", artist_hint="", n=10):
         else:
             badge = "Re-upload / unofficial" if flags or not sig["verified"] else "Unconfirmed"
         channel = c.get("channel") or c.get("uploader") or ""
-        t_norm_c = _norm(c.get("title") or "")
         vid = c.get("id")
         url = c.get("url") or c.get("webpage_url") or ""
         if vid and (not url.startswith("http") or "youtube" not in url):

@@ -1,23 +1,86 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> A fast, private, modular AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: unified personality across local and cloud models, 16 emotion-reactive UI moods, offline Piper voice, Google AI Mode web search, a headless CLI browser, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
+> **v6.4.0 — Faster, simpler UI.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a living 2D Loft apartment, autonomous background agent turns, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
 
-![Python](https://img.shields.io/badge/Python-3.13%20stdlib-3776AB?logo=python&logoColor=white)
+![Version](https://img.shields.io/badge/Version-6.4.0-7C3AED)
+![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-28%2F28%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-86%2F86%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
 
 ## Why Gracie?
 
-- **Tiny, modular footprint:** ~64 MB RSS on a Raspberry Pi 5, built on Python 3.13's standard library (`ThreadingHTTPServer`, `sqlite3`, `urllib`) with zero heavy web frameworks.
-- **On-demand RAM discipline:** Ollama loads local models only when called and auto-unloads after `5m` idle (`OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_FLASH_ATTENTION=1`), keeping **5+ GiB RAM free at rest** on an 8 GB Pi 5.
-- **Unified soul & 16 live moods:** Smooth `700ms` full-UI mood palettes, emotional inertia/cooldowns, rolling zero-leak stream scrubbing, and a runtime Novelty Guard across `Default`, `Turbo`, and `NSFW` modes.
-- **Real abilities (zero idle RAM):** Google Search + Google AI Mode (with automatic DuckDuckGo fallback), fast CLI browser (`/usr/bin/lynx` + BeautifulSoup4), path-jailed USB file studio, sandboxed Python runner, SQLite reminders/lists, Piper TTS voice (`Listen` / `Auto-Speak`), Docker/network diagnostics, and optional Home Assistant, Jellyfin, AdGuard Home, `ntfy`, and iPhone Shortcuts hooks.
-- **Private & secure by default:** Binds to `127.0.0.1` only (exposed strictly to your tailnet via Tailscale Serve HTTPS), SQLite files locked to `0600`, path-jailed file access, SSRF-blocked browsing, fail-closed `401` Shortcuts endpoint, and a SQLite tool audit log.
+- **Tiny, modular footprint:** about 64 MB RSS at rest on a Raspberry Pi 5. Built on the Python standard library (`ThreadingHTTPServer`, `sqlite3`, `urllib`) with no web framework.
+- **On-demand RAM discipline:** Ollama loads local models only when called and unloads them after `5m` idle (`OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_FLASH_ATTENTION=1`). This keeps most of the 8 GB Pi 5 free at rest.
+- **Unified soul and 16 live moods:** smooth full-UI mood palettes, emotional inertia, cooldowns, stream scrubbing, and a Novelty Guard across `Default`, `Turbo`, and `NSFW` modes. The Loft UI follows the latest chat mood.
+- **A life of her own:** a 60-second heartbeat that carries one chosen intention (with her own reason), a cloud-first wake about every 10 minutes (30 minutes on local fallback) plus event wakes, 90-minute free-time sessions, proactive check-ins, nightly dreaming, quiet hours (`10 PM–8 AM`), and a live 2D apartment where she moves, uses devices, crafts items, and hangs out with you.
+- **Real abilities (zero idle RAM):** 21 on-demand tools with tiered safety, path jails, SSRF-blocked browsing (DNS and IP checks on every hop), and a SQLite audit log.
+- **Private and secure by default:** binds to `127.0.0.1` only and is exposed to your tailnet through Tailscale Serve HTTPS. SQLite files are locked to `0600`. The Shortcuts and MCP endpoints fail closed with `401`.
+
+---
+
+## Feature Overview
+
+### Chat and Mind
+- **Three brain modes:** `Default` (local Ollama), `Turbo` (cloud Gemini or any OpenAI-compatible provider, with automatic `gemini-flash-lite-latest` fallback for Gemini quota errors), and `NSFW` (local uncensored model).
+- **Streaming chat** over Server-Sent Events, file and photo attachments, conversation search, export, and edit/retry controls.
+- **Mood engine:** 16 moods, time decay, per-conversation mood state, and a live mood halo/theme in the UI. Supports `auto` and `pinned` theme modes.
+- **Local-model guardrails:** script-first intent router, JSON repair, prompt budgeting, `<think>` tag stripping, and output cleaning for small 3B/4B models.
+- **Emotional continuity:** replies stay in character, and streamed text is scrubbed so internal tags never reach the UI.
+
+### Memory, Soul, and Knowledge
+- **Episodic and semantic memory:** hybrid recall with a local hashed-vector index plus optional Gemini embeddings, importance scoring, recency, recall counts, and dedup.
+- **Open loops:** unresolved topics and follow-ups with due dates, which autonomy can revisit.
+- **Soul and Journal:** private journal entries (about herself, you, or life), the Soul Matrix of evolving traits, and a daily soul snapshot.
+- **Earned traits:** a trait carries the reason it became hers (a moment, a reflection, or a discovery). The seven pillars (`values`, `likes`, `dislikes`, `music_books`, `quirks`, `contradictions`, `dreams_goals`) are territory, not a checklist. A few signature traits can be pinned (`★`) so they sit first in her context and shape her choices.
+- **Builder queue:** Gracie can file app upgrade ideas and bug reports from chat or self-diagnosis.
+- **Knowledge base:** chunked full-text search, Auto-RAG context, USB and Google Drive document indexing (`.txt`, `.md`, `.pdf`, `.docx`, `.csv`, `.json`), and note saving from chat.
+
+### Autonomous Companion Life
+- **60-second heartbeat:** senses Pi vitals, checks reminders and schedules, and carries out her current intention.
+- **Chosen intentions:** at each wake she picks one small intention with a real reason (a need, a memory, an open loop, a trait, or an event), or keeps/drops the one she has. The 60-second tick moves her to the room, shows progress, and finishes it after a real length of time (brew 3 min, read 12 min, vinyl side 15 min, craft 15 min, work 10 min, rest 10 min). A rest is a real choice.
+- **Wake rhythm (cloud first):** with a cloud brain ready (Gemini Flash or another Turbo endpoint) she wakes about every 10 minutes, plus at once when something important happens: a container goes down, the Pi runs hot, or Isaac enters the loft, leaves a note, or starts a hangout. A daily cap (`agent_turn_daily_max`, default 150) limits calls. On local fallback the wake pace stays at 30 minutes.
+- **Events and needs:** Isaac's loft actions, alerts, and finished intentions go into an event queue that becomes "what changed since your last wake". Energy, cafecito, curiosity, and time since your last chat are shown as pressure; the tick does not fix them for her.
+- **Memory from moments:** a finished intention worth 10 minutes or more (or a read, vinyl, craft, or work action) becomes a permanent memory with the reason she gave. Small routines stay in the loft log.
+- **90-minute free-time session:** explores the web with follow-up rabbit holes, writes journals, evolves her soul, or crafts at the Workbench.
+- **Proactive check-in every ~2 hours:** sends a chat message and optional push notification. It never pushes when there is no chat thread to post into.
+- **3:00 AM dream consolidation:** turns recent memories into a diary entry, a goal, new memories, and open loops.
+- **Quiet hours and pause control:** configurable in Settings and through `/api/autonomy/config`.
+
+### The Loft (living 2D apartment)
+- **Five rooms:** Terminal and Workbench, Cafecito Kitchenette, Synth and Vinyl Corner, Chill Lounge, and Neon Balcony.
+- **Live state:** lighting, music, TV channel, book and page, computer app, energy, vibe, curiosity, cafecito, Sparks, and the active intention with its progress. State follows real time and live weather.
+- **Objects and economy:** Loft Catalog, Workbench recipes, custom freeform crafts, owned items, rearranging, and Spark rewards for chosen actions (journaling, crafting, reading, exploring, self-diagnosis). Random purchases, random crafts, auto-brew, and the old +2 Sparks drip are gone: Sparks come from what she chooses to do.
+- **Co-op hangout:** you can visit the Loft and start a hangout (TV, cafecito, music, arcade, balcony). A hangout adds Sparks and can trigger an in-character greeting in chat.
+
+### Abilities (21 on-demand tools)
+- **Web:** `web_search` (Google AI Mode with DuckDuckGo and Wikipedia fallback) and `cli_browse` (Lynx plus BeautifulSoup with `read`, `links`, and `tables` modes).
+- **Files and code:** path-jailed USB file read/write studio and a sandboxed `run_python` runner.
+- **Daily life:** reminders and lists stored in SQLite.
+- **Homelab:** Docker stats, container logs and restarts, network diagnostics, system updates, Home Assistant, Jellyfin search and power control, and AdGuard Home control.
+- **Self-awareness:** UI self-inspection, read-only GitHub self-inspection, Diagnostic PDT self-diagnosis that scans service logs and failed tool calls, trait evolution, journal writing, and Loft interaction.
+
+### Homelab and System
+- **Pi vitals:** CPU temperature, throttling, load, RAM, swap, SD and USB space, uptime, and network addresses.
+- **Five apps health:** Immich, Jellyfin, Vaultwarden, Home Assistant, and AdGuard Home, with per-container backing health.
+- **System view:** container logs and restarts, Tailscale devices and Taildrop queue, service state, and Maid Bot status.
+- **Schedules:** save work schedules, run OCR on screenshots, see normalized shifts, calculated hours, warnings, overlapping coworkers, and store number.
+- **Routines:** system health check, nightly backup, knowledge re-index, lore sync, AI prompt, morning shift brief, app watchdog, and scheduled tasks.
+- **Maid Bot:** live sorting status, hoppers (downloads, Inbox, Taildrop), and recently sorted files.
+- **Media downloads:** official-upload-first YouTube audio and video search and download with MusicBrainz tagging for Jellyfin.
+- **Error reporting:** server, chat, heartbeat, and update failures go to one redacted error table (`/api/errors`). With a GitHub token, the heartbeat opens one issue per bug fingerprint (max 3 a day). Without a token, nothing leaves the Pi.
+
+### Voice, Integrations, and PWA
+- **Voice:** offline Piper TTS with English and Spanish voices, a **Listen** button on replies, **Auto-Speak**, and byte-range WAV streaming.
+- **Push:** ntfy notifications through your server and topic. The push master switch is respected everywhere.
+- **iPhone Shortcuts and MCP:** `POST /api/shortcut` and `POST /api/mcp` with a bearer token for Action Button, Siri, or MCP clients.
+- **PWA:** installable app with eight tabs (Chat, World, Mind, Files, Schedule, System, and Settings), a network-first service worker that never caches `/api/*`, and an auto-update banner. The **Mind** tab holds memories, knowledge, skills, soul traits, and her journal in one place.
+- **Fast UI:** chat streams markdown at about 10 paints a second with one final paint, the 2D Loft renders at about 30 fps and only rewrites cards that changed, and the fixed bars use solid colors with no backdrop blur.
+- **Compact panels:** Settings and System sections fold into tappable rows. The World tab shows three primary actions, with the rest in labeled groups behind **More actions**. Every feature stays in the UI.
 
 ---
 
@@ -25,16 +88,22 @@
 
 | Module | Responsibility |
 | --- | --- |
-| `server.py` | HTTP/SSE server, chat router, schedule OCR, routines, and Settings API |
-| `db_layer.py` | Auto-closing SQLite persistence (`WAL`, `foreign_keys=ON`, FTS5, `0600` perms) |
-| `pi_metrics.py` | Thread-safe Pi 5 hardware telemetry (CPU, temp, RAM, disk, Tailscale/LAN IPs) |
-| `mood_engine.py` | Unified Gracie persona, 16 mood palettes, stream scrubber, inertia & Novelty Guard |
-| `voice_tts.py` | Offline Piper TTS (English & Spanish voices) with `HTTP 206` byte-range WAV streaming |
-| `autonomy.py` | Always-on 60s Heartbeat, somatic self-model, 2h Proactive Arbiter (`10 PM–8 AM` Quiet Hours), 3 AM Nightly Dreaming |
-| `abilities.py` | Modular tool plugins (Google AI Mode search, CLI browser, USB studio, Python sandbox, reminders/lists, homelab/smart-home, audit log) |
-| `media_dl.py` | Official-upload YouTube audio/video downloader (`yt-dlp` + MusicBrainz tagging for Jellyfin) |
-| `static/` | iPhone-first PWA (`index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`) |
-| `tests/test_gracie.py` | 19-test strict regression suite (`python3 -W error::ResourceWarning`) |
+| `server.py` | HTTP and SSE server, routing, chat brain and tool loop, settings, system views, knowledge base, work schedules, routines, and all REST endpoints |
+| `autonomy.py` | 60s heartbeat daemon, somatic self-model, needs briefing, chosen-intention wakes, event wakes, proactive check-ins, free-time sessions, nightly dream cycle, and autonomy state/log |
+| `world_sim.py` | Living 2D Loft simulation: chosen intentions carried by the tick, event queue, rooms, devices, appliances, items, catalog, crafting recipes, Sparks, hangout mode, and world context for prompts |
+| `abilities.py` | 21 tool plugins, ability tiers and schemas, path jails, SSRF-checked browsing, reminders/lists, homelab integrations, and tool audit log |
+| `media_dl.py` | Official-source YouTube audio/video search, ranking, download queue, and MusicBrainz/Jellyfin tagging (`yt-dlp`) |
+| `memory_mind.py` | Episodic/semantic memories, open loops, reflections/journal, Soul traits, and builder requests |
+| `mood_engine.py` | Persona core, 16 mood palettes, stream scrubber, emotional inertia, and Novelty Guard |
+| `local_guard.py` | Small-model helpers: intent pre-router, JSON repair, context budgeter, and output sanitizer |
+| `voice_tts.py` | Offline Piper TTS synthesis, voice selection, text cleanup, and WAV cache/range handling |
+| `pi_metrics.py` | Pi 5 telemetry: CPU, temperature, RAM, swap, disk, uptime, and network info |
+| `db_layer.py` | SQLite persistence layer: WAL, pragmas, auto-closing connections, and `0600` permissions |
+| `error_log.py` | Central error table, token and chat-text redaction, noise filter, GitHub issue reporter, `/api/errors` snapshot, and update-script CLI |
+| `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
+| `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
+| `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
+| `tests/test_gracie.py` | Strict regression suite: 86 tests |
 
 ---
 
@@ -49,7 +118,7 @@
 sudo apt update && sudo apt install -y git curl lynx python3-bs4 ffmpeg
 ```
 
-### 2. Clone & Configure
+### 2. Clone and Configure
 ```bash
 mkdir -p ~/homelab
 git clone https://github.com/ispence2/gracie-pi-agent.git ~/homelab/gracie
@@ -78,16 +147,102 @@ sudo tailscale serve --bg http://127.0.0.1:8888
 ```
 Open your `https://<your-pi>.<your-tailnet>.ts.net` URL on your iPhone (Chrome or Safari) and tap **Add to Home Screen**.
 
+### 6. Auto-Update from GitHub (Optional)
+```bash
+cd ~/homelab/gracie
+bash scripts/setup-gracie-update.sh
+```
+
+This one-time setup installs `gracie-update.timer` and one narrow sudo rule. Every 3 minutes the Pi runs `scripts/gracie-update.sh`:
+
+1. `git fetch` from `origin/main`. If nothing changed, it stops.
+2. Refuses to run when the repo has local edits or local commits. It only uses `git merge --ff-only`.
+3. Runs the test suite on the new code. If a test fails, it rolls the code back.
+4. Backs up the SQLite database to `~/homelab/gracie-db-backups/` (last 5 copies).
+5. Restarts `gracie.service`, checks `systemctl is-active` and `/api/health`. If the new code does not start, it rolls back and restarts the old version.
+
+Check it with `systemctl list-timers gracie-update.timer` and `journalctl -u gracie-update.service -n 50`.
+
+**Release flow:** run `python3 scripts/bump_version.py 6.3.0` (and edit the `LATEST_UPDATE` text in `server.py` if you want a new banner line), commit, merge to `main`. The Pi updates within about 3 minutes. On the next health poll the iPhone PWA compares its version with the server and shows **"Gracie vX is live — tap to refresh"**. All four places (`server.py`, `static/index.html`, `static/sw.js`, `static/app.js`) must carry the same version, because the PWA keeps `?v=` assets for a day; `scripts/bump_version.py --check` verifies this and one test enforces it.
+
+If a release changes `deploy/gracie.service` itself, copy the unit again by hand: the auto-update never overwrites files in `/etc/systemd/system`.
+
+### 7. Error Reporting to GitHub (Optional)
+Gracie keeps a central `error_log` table in her SQLite database. These errors are recorded there:
+
+- An HTTP route that raises an error (`source` `http`, the 500 path).
+- The chat stream failing (`source` `chat`, with the user's message text stripped).
+- A wake step, heartbeat loop failure, or free-time job (`source` `agent_turn`, `heartbeat`, `free_time`).
+- An auto-update failure, including a failed test run or a bad restart (`source` `auto-update`).
+
+Before an error is saved, the log removes tokens, API keys, passwords, bearer headers, URL credentials, and chat text (both the current message and JSON fields like `content`, `prompt`, or `user:` lines). Network states and LLM-offline errors (connection refused, timeouts, HTTP 429/5xx, rate limits, Ollama down) are ignored as noise. Repeats of the same error (same fingerprint) increase a counter instead of making new rows.
+
+**Turn on GitHub issues:** create a fine-grained GitHub token for `ispence2/gracie-pi-agent` with only **Issues: Read and write**, then add it to `/home/pi/homelab/gracie/.env`:
+
+```bash
+GRACIE_GITHUB_ERROR_TOKEN=github_pat_...
+```
+
+Restart with `sudo systemctl restart gracie`. The heartbeat (every 60 s) then posts one GitHub issue with label `auto-report` for each new unreported error. Each issue has the version, source, context, redacted traceback, and fingerprint. Limits: 3 issues per day, 3 tries per error with a 15-minute backoff, and one issue per fingerprint (a closed issue is not reopened).
+
+**Check locally:** `GET /api/errors` returns the reporter state (enabled, repo, never the token), counts, and the latest rows. Without a token the reporter stays off and errors stay on the Pi. Set `GRACIE_ERROR_REPORT=off` to pause reporting while keeping the token.
+
+**The loop:** an issue appears on GitHub. Open a chat with the builder and say "check Gracie's auto-reported issues". The builder reads the issue, fixes the code, runs tests, and pushes. The Pi's `gracie-update.timer` pulls the fix within about 3 minutes, tests it, restarts, and rolls back if it fails.
+
 ---
 
-## Optional Superpowers
+## Environment Variables
 
-Configure any of these in **Settings** (or `.env`) — nothing runs in the background until enabled:
+Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*` name also accepts the legacy `GABRIEL_*` prefix. For integration keys, a value saved in the Settings UI takes priority over the environment variable.
 
-- **Turbo Mode & Google AI Mode Search:** Add a Gemini API key in Settings to unlock cloud Turbo replies and live Google Search with Google AI Mode synthesis (automatically falls back to DuckDuckGo if rate-limited or unset).
-- **Local Voice (Piper TTS):** Install `piper-tts` into `~/homelab/piper-venv` and place ONNX voice models in `/mnt/usbdata/piper-voices/` for instant **Listen** buttons and **Auto-Speak**.
-- **Smart Home, Media & DNS:** Add optional tokens for **Home Assistant** (`ha_token`), **Jellyfin** (`jellyfin_key`), **AdGuard Home** (`adguard_auth`), and **ntfy** (`ntfy_topic`).
-- **iPhone Action Button / Siri (`POST /api/shortcut`):** Set `shortcut_token` in Settings, then call `POST /api/shortcut` with `Authorization: Bearer <token>` and `{"ability": "...", "args": {...}}`.
+### Core
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GRACIE_DB_PATH` | `gracie.db` in the app folder (`gabriel.db` if that file already exists) | SQLite database path |
+| `GRACIE_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server URL |
+| `GRACIE_HOST` | `127.0.0.1` | Listen address (keep it on localhost and use Tailscale Serve) |
+| `GRACIE_PORT` | `8888` | Listen port |
+| `GRACIE_OWNER` | `Owner` | Your display name |
+| `GRACIE_DEVICE_NAME` | `BlackPi2` | Pi host label shown in the UI |
+| `GRACIE_USB_DIR` | `/mnt/usbdata` | USB drive root (files, media, Piper voices, schedules) |
+| `GRACIE_TS_BASE` | `https://your-pi.your-tailnet.ts.net` | Public HTTPS URL used for links |
+| `GRACIE_EXTRA_ROOT` | `~/lore-bibles` | Extra folder indexed into the knowledge base |
+| `GRACIE_BACKUP_DIR` | `~/homelab/backups/nightly` | Nightly backup output folder |
+| `GRACIE_LORE_SYNC` | `~/homelab/scripts/sync_lore_rclone.sh` | Script used by the lore sync routine |
+| `GRACIE_KB_DIR` | `$GRACIE_USB_DIR/files/GracieKB` | Knowledge base upload folder |
+| `GRACIE_SCHEDULES_DIR` | `$GRACIE_USB_DIR/files/Work/schedules` | Saved schedule images |
+| `GRACIE_UPLOAD_TMP` | `$GRACIE_USB_DIR/.upload-tmp` | Temporary folder for chunked uploads |
+
+### Media Downloads
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GRACIE_MUSIC_DIR` | `/mnt/usbdata/media/music` | Music destination |
+| `GRACIE_VIDEO_DIR` | `/mnt/usbdata/media/movies` | Video destination |
+| `GRACIE_DL_WORK` | `~/homelab/gracie/.downloads` | Download work folder |
+| `GRACIE_YTDLP` | `~/.local/bin/yt-dlp` or `yt-dlp` on `PATH` | `yt-dlp` binary path |
+| `GRACIE_DENO` | `~/.local/bin/deno` or `deno` on `PATH` | `deno` binary path for YouTube JS challenges |
+
+### Voice
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GRACIE_PIPER_BIN` | `~/homelab/piper-venv/bin/piper` | Piper TTS binary |
+| `GRACIE_VOICE_DIR` | `/mnt/usbdata/piper-voices` | Piper ONNX voice models |
+| `GRACIE_TTS_CACHE` | `/tmp/gracie-tts` | Cached WAV files |
+
+### Optional Integrations
+| Variable | Purpose |
+| --- | --- |
+| `GEMINI_API_KEY` | Gemini key for Turbo mode, Google AI Mode search, and memory embeddings (also `turbo_api_key` in Settings) |
+| `HA_TOKEN` | Home Assistant long-lived token (also `ha_token` in Settings) |
+| `JELLYFIN_API_KEY` | Jellyfin API key (also `jellyfin_key` in Settings) |
+| `ADGUARD_AUTH` | AdGuard Home `user:pass` (also `adguard_auth` in Settings) |
+| `NTFY_TOPIC` | ntfy topic for push alerts (also `ntfy_topic` in Settings) |
+| `GRACIE_SHORTCUT_TOKEN` | Bearer token for `/api/shortcut` and `/api/mcp` (also `shortcut_token` in Settings) |
+| `GITHUB_TOKEN` | Optional token for read-only GitHub self-inspection (higher rate limit) |
+| `GRACIE_GITHUB_ERROR_TOKEN` | Fine-grained token (Issues: read and write) for automatic GitHub issues. Empty = reporter off |
+| `GRACIE_GITHUB_ERROR_REPO` | Repo for automatic issues (default `ispence2/gracie-pi-agent`) |
+| `GRACIE_ERROR_REPORT` | Set `off` to pause GitHub error reporting while keeping the token |
+| `GDRIVE_DIR` | Google Drive sync folder (default `$GRACIE_USB_DIR/files/GoogleDrive`) |
 
 ---
 
@@ -97,7 +252,11 @@ Configure any of these in **Settings** (or `.env`) — nothing runs in the backg
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-All 28 tests run against an isolated temporary SQLite database in ~2 seconds with zero `ResourceWarning`s.
+- **86 tests** run in about 10 seconds against a temporary SQLite database.
+- The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
+- The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
+- Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.
+- Optional deploy script syntax check: `bash -n scripts/gracie-update.sh scripts/setup-gracie-update.sh`.
 
 ---
 

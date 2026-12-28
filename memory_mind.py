@@ -80,6 +80,27 @@ def init_mind_db(db_fn):
             category TEXT NOT NULL DEFAULT 'personality',
             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
         )""")
+        # v6.3.0: a trait now carries where it came from, and a few can be pinned as "most like me today".
+        tr_cols = {r[1] for r in c.execute("PRAGMA table_info(gracie_traits)").fetchall()}
+        if "reason" not in tr_cols:
+            c.execute("ALTER TABLE gracie_traits ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
+        if "pinned" not in tr_cols:
+            c.execute("ALTER TABLE gracie_traits ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+
+
+SOUL_PILLARS = ("values", "likes", "dislikes", "music_books", "quirks", "contradictions", "dreams_goals")
+_TRAIT_ALIASES = {
+    "music": "music_books", "books": "music_books", "books_media": "music_books",
+    "music & books_media": "music_books", "music_books": "music_books",
+    "dreams": "dreams_goals", "goals": "dreams_goals", "dreams_goals": "dreams_goals",
+    "values": "values", "likes": "likes", "dislikes": "dislikes", "quirks": "quirks", "contradictions": "contradictions",
+}
+
+
+def normalize_trait_category(category):
+    """Map common category names onto the seven Soul pillars; unknown names stay free-form."""
+    cat = str(category or "").strip().lower()[:32]
+    return _TRAIT_ALIASES.get(cat, cat or "quirks")
 
 
 def infer_emotion(text):
@@ -343,7 +364,12 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
         parts.append("Recent journal & rabbit-hole discoveries (mention these naturally if asked what you checked out):\n" + "\n".join(rlines))
     traits = list_gracie_traits(db_fn, limit=22 if not compact else 8)
     if traits:
-        parts.append("Your self-built identity (traits, likes, dislikes & quirks):\n" + "\n".join(f"- [{tr.get('category') or 'personality'}] {tr['trait']}" for tr in traits))
+        tlines = []
+        for tr in traits:
+            star = "★ " if tr.get("pinned") else ""
+            why_t = f" (because {(tr.get('reason') or '')[:120]})" if tr.get("reason") else ""
+            tlines.append(f"- [{star}{tr.get('category') or 'personality'}] {tr['trait']}{why_t}")
+        parts.append("Your self-built identity (only what you earned through real moments; ★ = most like you today):\n" + "\n".join(tlines))
     if not compact:
         try:
             import world_sim as _ws
@@ -412,22 +438,25 @@ def update_builder_request(db_fn, req_id, status=None, builder_reply=None):
         return dict(c.execute("SELECT * FROM builder_requests WHERE id=?", (int(req_id),)).fetchone())
 
 
-def add_gracie_trait(db_fn, trait, category="personality"):
+def add_gracie_trait(db_fn, trait, category="personality", reason=""):
     t = ("" if trait is None else str(trait)).strip()[:240]
     if not t:
         raise ValueError("trait is required")
     cat = ("" if category is None else str(category)).strip().lower()[:32] or "personality"
+    why = ("" if reason is None else str(reason)).strip()[:280]
     with db_fn() as c:
-        existing = c.execute("SELECT id FROM gracie_traits WHERE lower(trim(trait)) = lower(?)", (t,)).fetchone()
+        existing = c.execute("SELECT id, reason FROM gracie_traits WHERE lower(trim(trait)) = lower(?)", (t,)).fetchone()
         if existing:
-            return dict(c.execute("SELECT * FROM gracie_traits WHERE id=?", (existing[0],)).fetchone())
-        cur = c.execute("INSERT INTO gracie_traits(trait, category) VALUES(?, ?)", (t, cat))
+            if why and not (existing["reason"] or ""):
+                c.execute("UPDATE gracie_traits SET reason=? WHERE id=?", (why, existing["id"]))
+            return dict(c.execute("SELECT * FROM gracie_traits WHERE id=?", (existing["id"],)).fetchone())
+        cur = c.execute("INSERT INTO gracie_traits(trait, category, reason) VALUES(?, ?, ?)", (t, cat, why))
         return dict(c.execute("SELECT * FROM gracie_traits WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
 def list_gracie_traits(db_fn, limit=15):
     with db_fn() as c:
-        return [dict(r) for r in c.execute("SELECT * FROM gracie_traits ORDER BY id DESC LIMIT ?", (max(1, min(200, int(limit or 50))),)).fetchall()]
+        return [dict(r) for r in c.execute("SELECT * FROM gracie_traits ORDER BY pinned DESC, id DESC LIMIT ?", (max(1, min(200, int(limit or 50))),)).fetchall()]
 
 
 def remove_gracie_trait(db_fn, trait_id):
@@ -436,7 +465,7 @@ def remove_gracie_trait(db_fn, trait_id):
         return {"ok": cur.rowcount > 0, "deleted_id": int(trait_id)}
 
 
-def update_gracie_trait(db_fn, trait_id, trait, category=None):
+def update_gracie_trait(db_fn, trait_id, trait, category=None, reason=None, pinned=None):
     t = ("" if trait is None else str(trait)).strip()[:240]
     if not t:
         raise ValueError("trait is required")
@@ -445,7 +474,9 @@ def update_gracie_trait(db_fn, trait_id, trait, category=None):
         if not row:
             raise KeyError("trait not found")
         cat = row["category"] if not category else str(category).strip().lower()[:32]
-        c.execute("UPDATE gracie_traits SET trait=?, category=? WHERE id=?", (t, cat, int(trait_id)))
+        why = row["reason"] if reason is None else str(reason).strip()[:280]
+        pin = row["pinned"] if pinned is None else (1 if pinned else 0)
+        c.execute("UPDATE gracie_traits SET trait=?, category=?, reason=?, pinned=? WHERE id=?", (t, cat, why, pin, int(trait_id)))
         return dict(c.execute("SELECT * FROM gracie_traits WHERE id=?", (int(trait_id),)).fetchone())
 
 
