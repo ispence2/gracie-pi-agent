@@ -1468,6 +1468,45 @@ class TestGracieBugfixes(unittest.TestCase):
                 list(server.turbo_round([{"role": "user", "content": "hi"}], base, use_tools=False))
         self.assertEqual(calls, ["llama-3.3-70b-versatile"])
 
+    def test_version_strings_in_sync(self):
+        import re, subprocess
+        v = server.VERSION
+        self.assertRegex(v, r"^\d+\.\d+\.\d+$")
+        app = _src(ROOT, "static", "app.js")
+        sw = _src(ROOT, "static", "sw.js")
+        html = _src(ROOT, "static", "index.html")
+        self.assertIn('var APP_VERSION = "%s";' % v, app)
+        self.assertIn('const CACHE = "gracie-shell-v%s";' % v, sw)
+        self.assertIn('LATEST_UPDATE = "v%s' % v, _src(ROOT, "server.py"))
+        queried = re.findall(r"\?v=([0-9]+\.[0-9]+\.[0-9]+)", html)
+        self.assertTrue(queried)
+        for q in queried:
+            self.assertEqual(q, v)
+        self.assertIn('ver-pill">v%s<' % v, html)
+        self.assertIn("Gracie v%s runs on the Pi" % v, html)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "bump_version.py"), "--check"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_deploy_scripts_have_guardrails(self):
+        import shutil, subprocess
+        upd = _src(ROOT, "scripts", "gracie-update.sh")
+        setup = _src(ROOT, "scripts", "setup-gracie-update.sh")
+        unit = _src(ROOT, "deploy", "gracie-update.service")
+        timer = _src(ROOT, "deploy", "gracie-update.timer")
+        # Clean tree only, fast-forward only, tests first, rollback, DB backup, health check.
+        for needle in ("git status --porcelain", "merge --ff-only", "test_gracie.py", "git reset --hard",
+                       "src.backup(dst)", "api/health"):
+            self.assertIn(needle, upd)
+        self.assertIn("visudo -cf", setup)
+        self.assertIn("gracie-update.timer", setup)
+        self.assertIn("ExecStart=/bin/bash", unit)
+        self.assertIn("OnUnitInactiveSec", timer)
+        if shutil.which("bash"):
+            for rel in ("scripts/gracie-update.sh", "scripts/setup-gracie-update.sh"):
+                r = subprocess.run(["bash", "-n", os.path.join(ROOT, rel)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, rel + ": " + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

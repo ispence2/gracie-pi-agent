@@ -7,7 +7,7 @@
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-72%2F72%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-74%2F74%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -93,9 +93,9 @@
 | `pi_metrics.py` | Pi 5 telemetry: CPU, temperature, RAM, swap, disk, uptime, and network info |
 | `db_layer.py` | SQLite persistence layer: WAL, pragmas, auto-closing connections, and `0600` permissions |
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
-| `deploy/gracie.service` | Systemd unit for the app (runs `server.py`, loads `.env`, memory limits) |
-| `scripts/` | `import_fabric_skills.py` (starter skill pack) and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 72 tests |
+| `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
+| `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
+| `tests/test_gracie.py` | Strict regression suite: 74 tests |
 
 ---
 
@@ -138,6 +138,26 @@ sudo systemctl enable --now gracie
 sudo tailscale serve --bg http://127.0.0.1:8888
 ```
 Open your `https://<your-pi>.<your-tailnet>.ts.net` URL on your iPhone (Chrome or Safari) and tap **Add to Home Screen**.
+
+### 6. Auto-Update from GitHub (Optional)
+```bash
+cd ~/homelab/gracie
+bash scripts/setup-gracie-update.sh
+```
+
+This one-time setup installs `gracie-update.timer` and one narrow sudo rule. Every 3 minutes the Pi runs `scripts/gracie-update.sh`:
+
+1. `git fetch` from `origin/main`. If nothing changed, it stops.
+2. Refuses to run when the repo has local edits or local commits. It only uses `git merge --ff-only`.
+3. Runs the test suite on the new code. If a test fails, it rolls the code back.
+4. Backs up the SQLite database to `~/homelab/gracie-db-backups/` (last 5 copies).
+5. Restarts `gracie.service`, checks `systemctl is-active` and `/api/health`. If the new code does not start, it rolls back and restarts the old version.
+
+Check it with `systemctl list-timers gracie-update.timer` and `journalctl -u gracie-update.service -n 50`.
+
+**Release flow:** run `python3 scripts/bump_version.py 6.3.0` (and edit the `LATEST_UPDATE` text in `server.py` if you want a new banner line), commit, merge to `main`. The Pi updates within about 3 minutes. On the next health poll the iPhone PWA compares its version with the server and shows **"Gracie vX is live — tap to refresh"**. All four places (`server.py`, `static/index.html`, `static/sw.js`, `static/app.js`) must carry the same version, because the PWA keeps `?v=` assets for a day; `scripts/bump_version.py --check` verifies this and one test enforces it.
+
+If a release changes `deploy/gracie.service` itself, copy the unit again by hand: the auto-update never overwrites files in `/etc/systemd/system`.
 
 ---
 
@@ -199,10 +219,11 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-- **72 tests** run in about 10 seconds against a temporary SQLite database.
+- **74 tests** run in about 10 seconds against a temporary SQLite database.
 - The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
 - The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
 - Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.
+- Optional deploy script syntax check: `bash -n scripts/gracie-update.sh scripts/setup-gracie-update.sh`.
 
 ---
 
