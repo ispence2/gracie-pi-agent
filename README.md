@@ -1,8 +1,8 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> **v6.3.0 — Faster UI + Mind tab.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a living 2D Loft apartment, autonomous background agent turns, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
+> **v6.4.0 — Faster, simpler UI.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a living 2D Loft apartment, autonomous background agent turns, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
 
-![Version](https://img.shields.io/badge/Version-6.3.0-7C3AED)
+![Version](https://img.shields.io/badge/Version-6.4.0-7C3AED)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
@@ -80,6 +80,7 @@
 - **iPhone Shortcuts and MCP:** `POST /api/shortcut` and `POST /api/mcp` with a bearer token for Action Button, Siri, or MCP clients.
 - **PWA:** installable app with eight tabs (Chat, World, Mind, Files, Schedule, System, and Settings), a network-first service worker that never caches `/api/*`, and an auto-update banner. The **Mind** tab holds memories, knowledge, skills, soul traits, and her journal in one place.
 - **Fast UI:** chat streams markdown at about 10 paints a second with one final paint, the 2D Loft renders at about 30 fps and only rewrites cards that changed, and the fixed bars use solid colors with no backdrop blur.
+- **Compact panels:** Settings and System sections fold into tappable rows. The World tab shows three primary actions, with the rest in labeled groups behind **More actions**. Every feature stays in the UI.
 
 ---
 

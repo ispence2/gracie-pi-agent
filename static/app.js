@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.3.0";
+  var APP_VERSION = "6.4.0";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -1703,7 +1703,11 @@
   }
   function openTurboSettings() {
     if (state.tab !== "settings") setTab("settings");
-    setTimeout(function () { var t = $("#turboSection"); if (t) t.scrollIntoView({ block: "start", behavior: "smooth" }); }, 300);
+    setTimeout(function () {
+      var t = $("#turboSection"); if (!t) return;
+      var f = t.closest("details"); if (f) f.open = true;
+      t.scrollIntoView({ block: "start", behavior: "smooth" });
+    }, 300);
   }
   // v2.3.7: the pill opens a Default / Turbo / NSFW menu right from Chat
   $("#enginePill").addEventListener("click", function (e) {
@@ -3663,6 +3667,12 @@
         else worldInteract("move_to", { x: Math.round(px), y: Math.round(py) });
       });
     }
+    var bMore = $("#wBtnMore"), morePan = $("#worldMore");
+    if (bMore && morePan) bMore.addEventListener("click", function () {
+      var open = !morePan.classList.toggle("hidden");
+      bMore.setAttribute("aria-expanded", open ? "true" : "false");
+      bMore.textContent = open ? "▾ Fewer actions" : "⋯ More actions";
+    });
     var bCaf = $("#wBtnCafecito"), bMus = $("#wBtnMusic"), bLit = $("#wBtnLight"), bGft = $("#wBtnGift"), bNot = $("#wBtnNote");
     var gPan = $("#worldGiftPanel"), nPan = $("#worldNotePanel");
     if (bCaf) bCaf.addEventListener("click", function () { worldInteract("brew_cafecito", {}, "Brewed cafecito ☕"); });

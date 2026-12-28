@@ -2175,3 +2175,31 @@ body[data-mood="passionate"] .topbar{
 @media (prefers-reduced-motion:reduce){
   .topbar{animation:none!important}
 }
+
+/* ======================= v6.4.0: compact fold panels + grouped World actions ======================= */
+.panel.fold{margin:0 0 10px}
+.panel.fold>summary.section-h{
+  list-style:none;cursor:pointer;align-items:center;justify-content:flex-start;gap:6px;
+  margin:0;padding:11px 14px;min-height:44px;border:1px solid var(--line);border-radius:14px;
+  background:var(--surface);font-size:12px;letter-spacing:.06em;
+  transition:border-color .18s var(--ease),background .18s var(--ease);
+}
+.panel.fold>summary.section-h::-webkit-details-marker{display:none}
+.panel.fold>summary.section-h>span:first-child{min-width:0}
+.panel.fold>summary.section-h .small{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:500}
+.panel.fold>summary.section-h .fold-chev{width:16px;height:16px;margin-left:auto;color:var(--muted);transition:transform .18s var(--ease)}
+.panel.fold>summary.section-h .small+.fold-chev{margin-left:6px}
+.panel.fold>summary.section-h:active{background:var(--surface2)}
+.panel.fold[open]>summary.section-h{color:var(--text);border-color:var(--glass-border);background:var(--surface2)}
+.panel.fold[open]>summary.section-h .fold-chev{transform:rotate(90deg)}
+.panel.fold>summary.section-h+.card,.panel.fold>summary.section-h+.tiles{margin-top:8px}
+.panel.fold>summary.section-h+#tailnetBox{margin-top:8px}
+
+/* World: three primary actions first; everything else lives in labelled groups behind More actions */
+.world-actions .world-primary{display:flex;flex-wrap:wrap;gap:8px}
+.world-actions .world-primary .btn{flex:1 1 auto}
+.world-more-btn{color:var(--amber)!important;border-color:var(--amber-line)!important}
+.world-more{margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)}
+.world-group+.world-group{margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,.06)}
+.world-group-h{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 2px 7px;font-weight:650}
+.world-chips{display:flex;flex-wrap:wrap;gap:6px}

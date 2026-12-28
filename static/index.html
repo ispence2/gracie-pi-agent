@@ -11,11 +11,11 @@
 <meta name="color-scheme" content="dark">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="apple-touch-icon" href="/icon-180.png?v=6.3.0">
-<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=6.3.0">
-<link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png?v=6.3.0">
+<link rel="apple-touch-icon" href="/icon-180.png?v=6.4.0">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=6.4.0">
+<link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png?v=6.4.0">
 <meta name="application-name" content="Gracie">
-<link rel="stylesheet" href="/app.css?v=6.3.0">
+<link rel="stylesheet" href="/app.css?v=6.4.0">
 <title>Gracie</title>
 </head>
 <body>
@@ -24,7 +24,7 @@
   <div class="drawer-backdrop hidden" id="drawerBackdrop" aria-hidden="true"></div>
   <aside class="drawer" id="drawer" aria-label="Navigation menu">
     <div class="drawer-head">
-      <div class="drawer-brand"><img src="/icon-192.png?v=6.3.0" alt=""><span>Gracie</span><small class="ver-pill">v6.3.0</small></div>
+      <div class="drawer-brand"><img src="/icon-192.png?v=6.4.0" alt=""><span>Gracie</span><small class="ver-pill">v6.4.0</small></div>
       <button type="button" class="icon-btn drawer-close" id="drawerClose" aria-label="Close menu"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <button type="button" class="drawer-new" id="drawerNewChat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>New Chat</span></button>
@@ -72,7 +72,7 @@
         <div id="messages"></div>
         <div class="empty hidden" id="chatEmpty">
           <div class="e-gab">
-          <img src="/icon-192.png?v=6.3.0" alt="">
+          <img src="/icon-192.png?v=6.4.0" alt="">
           <h2 id="greet">Hey there.</h2>
           <p>I'm Gracie, right here on BlackPi2. Ask me anything, or tap a quick action below.</p>
           </div>
@@ -156,25 +156,25 @@
       <div class="pad">
        <div id="sys-status">
 <div class="panels">
-<div class="panel">
-        <div class="section-h"><span>Pi 5 Hardware</span><span class="muted small" id="vitalsTime"></span></div>
+<details class="panel fold" open>
+        <summary class="section-h"><span>Pi 5 Hardware</span><span class="muted small" id="vitalsTime"></span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="tiles" id="tiles"></div>
         <div class="card" id="mindCard"><div class="row"><span class="muted">Loading Gracie&#39;s Mind &amp; Pulse…</span></div></div>
         <div class="card" id="bars"></div>
-</div>
-<div class="panel">
-        <div class="section-h"><span>Your Apps</span><span class="muted small" id="appsCount"></span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h"><span>Your Apps</span><span class="muted small" id="appsCount"></span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list" id="appsList"><div class="row"><span class="muted">Checking your apps…</span></div></div>
-</div>
-<div class="panel">
-        <div class="section-h"><span>Tailnet</span><span class="muted small" id="tailnetName"></span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h"><span>Tailnet</span><span class="muted small" id="tailnetName"></span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div id="tailnetBox"><div class="foot-note">Reading your tailnet…</div></div>
-</div>
-<div class="panel">
-        <div class="section-h"><span>Core Services</span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h"><span>Core Services</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list" id="servicesCard"></div>
         <div class="foot-note">Auto-refreshes every 15 seconds while open.</div>
-</div>
+</details>
 </div>
 
        </div>
@@ -202,7 +202,52 @@
     </section>
 
     <!-- WORLD -->
-    <section class="view scroll" id="view-world" aria-label="Gracie's Live 2D World"><div class="pad" id="worldWrap"><div class="card" style="padding:10px;border-color:rgba(139,92,246,.36);margin-bottom:12px"><div class="row" style="margin-bottom:8px"><strong id="worldRoomTitle">Gracie&#39;s Loft</strong><span class="mind-pill" id="worldSkyPill">LIVE 2D SIM</span></div><canvas id="worldCanvas" width="720" height="460" style="width:100%;height:auto;border-radius:14px;display:block;background:#08070f;touch-action:manipulation;cursor:pointer"></canvas><div class="muted" id="worldHint" style="font-size:11.5px;margin-top:6px;text-align:center">Tap Gracie, any room, or an item to interact live — no chat needed</div></div><div class="card" id="worldStatsCard" style="margin-bottom:12px"></div><div class="card" style="margin-bottom:12px"><div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn sm" id="wBtnCafecito">☕ Brew Cafecito</button><button type="button" class="btn sm" id="wBtnMusic">🎵 Synth</button><button type="button" class="btn sm" id="wBtnLight">💡 Lights</button><button type="button" class="btn sm" id="wBtnGift">🎁 Drop Gift</button><button type="button" class="btn sm" id="wBtnNote">📝 Sticky Note</button><button type="button" class="btn sm" id="wBtnCatalog">🛍️ Catalog</button><button type="button" class="btn sm" id="wBtnCraft">🔧 Workbench</button><button type="button" class="btn sm" id="wBtnTv">📺 TV</button><button type="button" class="btn sm" id="wBtnTrack">💿 Next Song</button><button type="button" class="btn sm" id="wBtnBook">📖 Read</button><button type="button" class="btn sm" id="wBtnAudio">🔇 Audio</button></div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)"><button type="button" class="btn sm primary" id="wBtnVisit">🚪 Come Over</button><button type="button" class="btn sm" id="wBtnHangTv">🛋️ Watch TV</button><button type="button" class="btn sm" id="wBtnHangCafe">☕ Share Cafecito</button><button type="button" class="btn sm" id="wBtnHangMusic">💿 Jam Together</button><button type="button" class="btn sm" id="wBtnHangArcade">🕹️ Arcade</button></div><div id="worldGiftPanel" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)"><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"><button type="button" class="btn sm w-qgift" data-icon="☕" data-name="Iced Cafecito" data-room="cafecito">☕ Iced Cafecito</button><button type="button" class="btn sm w-qgift" data-icon="🪴" data-name="Neon Bonsai" data-room="desk">🪴 Neon Bonsai</button><button type="button" class="btn sm w-qgift" data-icon="💿" data-name="Dark Synth Vinyl" data-room="synth">💿 Vinyl</button><button type="button" class="btn sm w-qgift" data-icon="🍓" data-name="Chocolate Strawberries" data-room="couch">🍓 Strawberries</button><button type="button" class="btn sm w-qgift" data-icon="🧸" data-name="Cyber Plushie" data-room="couch">🧸 Plushie</button></div><div style="display:flex;gap:6px;flex-wrap:wrap"><input id="wGiftName" class="inp" placeholder="Custom gift name…" style="flex:1;min-width:130px"><input id="wGiftNote" class="inp" placeholder="Little note (optional)" style="flex:1;min-width:130px"><button type="button" class="btn sm primary" id="wGiftSend">Drop 🎁</button></div></div><div id="worldNotePanel" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)"><div style="display:flex;gap:6px"><input id="wNoteText" class="inp" placeholder="Write a sticky note for Gracie&#39;s desk…" style="flex:1"><button type="button" class="btn sm primary" id="wNoteSend">Pin 📝</button></div></div><div id="worldCatalogPanel" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08);max-height:220px;overflow-y:auto;-webkit-overflow-scrolling:touch"></div><div id="worldCraftPanel" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)"><div id="worldRecipesBox" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;max-height:170px;overflow-y:auto;-webkit-overflow-scrolling:touch"></div><div style="display:flex;gap:6px;flex-wrap:wrap"><input id="wCraftName" class="inp" placeholder="Craft custom invention…" style="flex:1;min-width:130px"><button type="button" class="btn sm primary" id="wCraftSend">Build 🔧</button></div></div></div><div id="worldItemsBox" style="margin-bottom:12px"></div><div id="worldLogBox"></div></div></section>
+    <section class="view scroll" id="view-world" aria-label="Gracie's Live 2D World"><div class="pad" id="worldWrap"><div class="card" style="padding:10px;border-color:rgba(139,92,246,.36);margin-bottom:12px"><div class="row" style="margin-bottom:8px"><strong id="worldRoomTitle">Gracie&#39;s Loft</strong><span class="mind-pill" id="worldSkyPill">LIVE 2D SIM</span></div><canvas id="worldCanvas" width="720" height="460" style="width:100%;height:auto;border-radius:14px;display:block;background:#08070f;touch-action:manipulation;cursor:pointer"></canvas><div class="muted" id="worldHint" style="font-size:11.5px;margin-top:6px;text-align:center">Tap Gracie, any room, or an item to interact live — no chat needed</div></div><div class="card" id="worldStatsCard" style="margin-bottom:12px"></div><div class="card world-actions" id="worldActionsCard" style="margin-bottom:12px;padding:10px">
+<div class="world-primary">
+<button type="button" class="btn sm primary" id="wBtnVisit">🚪 Come Over</button>
+<button type="button" class="btn sm" id="wBtnHangTv">🛋️ Watch TV</button>
+<button type="button" class="btn sm world-more-btn" id="wBtnMore" aria-expanded="false" aria-controls="worldMore">⋯ More actions</button>
+</div>
+<div id="worldMore" class="world-more hidden">
+<div class="world-group">
+<div class="world-group-h">Hang out together</div>
+<div class="world-chips">
+<button type="button" class="btn sm" id="wBtnHangCafe">☕ Share Cafecito</button>
+<button type="button" class="btn sm" id="wBtnHangMusic">💿 Jam Together</button>
+<button type="button" class="btn sm" id="wBtnHangArcade">🕹️ Arcade</button>
+</div>
+</div>
+<div class="world-group">
+<div class="world-group-h">Loft controls</div>
+<div class="world-chips">
+<button type="button" class="btn sm" id="wBtnCafecito">☕ Brew Cafecito</button>
+<button type="button" class="btn sm" id="wBtnMusic">🎵 Synth</button>
+<button type="button" class="btn sm" id="wBtnLight">💡 Lights</button>
+<button type="button" class="btn sm" id="wBtnTv">📺 TV</button>
+<button type="button" class="btn sm" id="wBtnTrack">💿 Next Song</button>
+<button type="button" class="btn sm" id="wBtnBook">📖 Read</button>
+<button type="button" class="btn sm" id="wBtnAudio">🔇 Audio</button>
+</div>
+</div>
+<div class="world-group">
+<div class="world-group-h">Gifts &amp; notes</div>
+<div class="world-chips">
+<button type="button" class="btn sm" id="wBtnGift">🎁 Drop Gift</button>
+<button type="button" class="btn sm" id="wBtnNote">📝 Sticky Note</button>
+</div>
+<div id="worldGiftPanel" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)"><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"><button type="button" class="btn sm w-qgift" data-icon="☕" data-name="Iced Cafecito" data-room="cafecito">☕ Iced Cafecito</button><button type="button" class="btn sm w-qgift" data-icon="🪴" data-name="Neon Bonsai" data-room="desk">🪴 Neon Bonsai</button><button type="button" class="btn sm w-qgift" data-icon="💿" data-name="Dark Synth Vinyl" data-room="synth">💿 Vinyl</button><button type="button" class="btn sm w-qgift" data-icon="🍓" data-name="Chocolate Strawberries" data-room="couch">🍓 Strawberries</button><button type="button" class="btn sm w-qgift" data-icon="🧸" data-name="Cyber Plushie" data-room="couch">🧸 Plushie</button></div><div style="display:flex;gap:6px;flex-wrap:wrap"><input id="wGiftName" class="inp" placeholder="Custom gift name…" style="flex:1;min-width:130px"><input id="wGiftNote" class="inp" placeholder="Little note (optional)" style="flex:1;min-width:130px"><button type="button" class="btn sm primary" id="wGiftSend">Drop 🎁</button></div></div><div id="worldNotePanel" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)"><div style="display:flex;gap:6px"><input id="wNoteText" class="inp" placeholder="Write a sticky note for Gracie&#39;s desk…" style="flex:1"><button type="button" class="btn sm primary" id="wNoteSend">Pin 📝</button></div></div>
+</div>
+<div class="world-group">
+<div class="world-group-h">Shop &amp; craft</div>
+<div class="world-chips">
+<button type="button" class="btn sm" id="wBtnCatalog">🛍️ Catalog</button>
+<button type="button" class="btn sm" id="wBtnCraft">🔧 Workbench</button>
+</div>
+<div id="worldCatalogPanel" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08);max-height:220px;overflow-y:auto;-webkit-overflow-scrolling:touch"></div><div id="worldCraftPanel" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)"><div id="worldRecipesBox" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;max-height:170px;overflow-y:auto;-webkit-overflow-scrolling:touch"></div><div style="display:flex;gap:6px;flex-wrap:wrap"><input id="wCraftName" class="inp" placeholder="Craft custom invention…" style="flex:1;min-width:130px"><button type="button" class="btn sm primary" id="wCraftSend">Build 🔧</button></div></div>
+</div>
+</div>
+</div>
+<div id="worldItemsBox" style="margin-bottom:12px"></div><div id="worldLogBox"></div></div></section>
     <!-- MIND: memories, knowledge, skills, soul & journal -->
     <section class="view scroll" id="view-memory" aria-label="Gracie's Mind">
       <div class="hub-top"><div class="seg seg4" id="memSeg" role="group" aria-label="Mind sections"><button data-sub="memories" class="on" aria-pressed="true">Memories</button><button data-sub="knowledge" aria-pressed="false">Knowledge</button><button data-sub="skills" aria-pressed="false">Skills</button><button data-sub="soul" aria-pressed="false">Soul</button></div></div>
@@ -264,8 +309,8 @@
     <section class="view scroll" id="view-settings">
       <div class="pad">
 <div class="panels masonry">
-<div class="panel">
-        <div class="section-h" id="brainSection"><span>Brain Mode</span></div>
+<details class="panel fold" open>
+        <summary class="section-h" id="brainSection"><span>Brain Mode</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list">
           <label class="row col"><span class="row-l">Mode</span>
             <select id="brainMode" class="select">
@@ -280,9 +325,9 @@
             <span class="hint" id="nsfwModelHint">Used only in NSFW mode. Loading it swaps it with the shared Gracie / Maid Bot model (about a minute from the USB drive).</span>
           </label>
         </div>
-</div>
-<div class="panel">
-        <div class="section-h" id="appearanceSection"><span>Appearance &amp; Mood</span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h" id="appearanceSection"><span>Appearance &amp; Mood</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list">
           <div class="row col">
             <div class="row-top"><span class="row-l">Color mode</span><span class="val" id="themeModeVal">Auto</span></div>
@@ -319,9 +364,9 @@
             <label class="switch"><input type="checkbox" id="autoSpeakSwitch" aria-label="Auto-speak Gracie replies"><span></span></label>
           </div>
         </div>
-</div>
-<div class="panel">
-        <div class="section-h"><span>Model &amp; Inference</span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h"><span>Model &amp; Inference</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list">
           <label class="row"><span class="row-l">Gracie local model</span><select id="setModel" class="select"></select></label>
           <div class="row col">
@@ -343,9 +388,9 @@
           <div class="row"><span class="row-l">Warm model</span><button class="btn small" id="warmBtn">Warm now</button></div>
           <div class="row col"><span class="row-l">Ollama runtime</span><div class="kv-wrap" id="runtimeKv"></div></div>
         </div>
-</div>
-<div class="panel">
-        <div class="section-h" id="personaSection"><span>Personalities</span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h" id="personaSection"><span>Personalities</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list">
           <div class="row col">
             <span class="row-l">Editing</span>
@@ -359,13 +404,13 @@
             <div class="row-end gap"><button class="btn ghost small" id="personaReset">Reset to default</button><button class="btn gold small" id="personaSave">Save</button></div>
           </div>
         </div>
-</div>
-<div class="panel">
-        <div class="section-h"><span>Tool Permissions</span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h"><span>Tool Permissions</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list" id="permList"></div>
-</div>
-<div class="panel">
-        <div class="section-h" id="ntfySection"><span>iPhone Push Alerts (ntfy)</span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h" id="ntfySection"><span>iPhone Push Alerts (ntfy)</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list">
           <label class="row"><div class="row-main"><div class="row-l">Push alerts</div><div class="row-sub">Routine results sent to your iPhone</div></div><span class="switch"><input type="checkbox" id="ntfyEnabled"><span></span></span></label>
           <div class="row col">
@@ -376,9 +421,9 @@
           <div class="row col"><span class="row-l">Server</span><div class="inline-form"><input class="text-in" id="ntfyServer" type="url" maxlength="200" autocapitalize="off" spellcheck="false"><button class="btn small" id="ntfyServerSave">Save</button></div></div>
           <div class="row"><span class="row-l">Check it</span><button class="btn small gold" id="ntfyTest">Send Test Push</button></div>
         </div>
-</div>
-<div class="panel">
-        <div class="section-h" id="turboSection"><span>Turbo (Optional Cloud API)</span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h" id="turboSection"><span>Turbo (Optional Cloud API)</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list">
           <div class="row"><div class="row-main"><div class="row-l">Status</div><div class="row-sub" id="turboSub">Off</div></div></div>
           <label class="row col"><span class="row-l">Provider</span><select id="turboPreset" class="select"></select></label>
@@ -395,17 +440,17 @@
             <div class="hint" id="turboStatus">Pick Turbo in Brain Mode to have a cloud model do Gracie's thinking while your tools still run on the Pi; if the cloud fails, Gracie answers locally. Your key stays on the Pi and is never shown again.</div>
           </div>
         </div>
-</div>
-<div class="panel">
-        <div class="section-h"><span>Data</span></div>
+</details>
+<details class="panel fold">
+        <summary class="section-h"><span>Data</span><svg class="fold-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
         <div class="card list">
           <a class="row link" href="/api/export" id="exportLink" download><span class="row-l">Export chat + memories</span><span class="muted">JSON</span></a>
           <button class="row link danger" id="clearHistBtn"><span class="row-l">Clear this chat</span></button>
         </div>
-</div>
+</details>
 </div>
 
-        <div class="foot-note" id="aboutNote">Gracie v6.3.0 runs on the Pi.</div>
+        <div class="foot-note" id="aboutNote">Gracie v6.4.0 runs on the Pi.</div>
         <div class="foot-note" id="displayNote"></div>
       </div>
     </section>
@@ -506,7 +551,7 @@
 </div>
 <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="Photo" tabindex="-1"><img id="lightboxImg" alt=""><button class="btn small" id="lightboxClose">Close</button></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=6.3.0"></script>
+<script src="/app.js?v=6.4.0"></script>
 </body>
 </html>
 
