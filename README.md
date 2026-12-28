@@ -102,7 +102,7 @@
 | `error_log.py` | Central error table, token and chat-text redaction, noise filter, GitHub issue reporter, `/api/errors` snapshot, and update-script CLI |
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
-| `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
+| `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `check-pi-sync.sh` (read-only folder, git and file check), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
 | `tests/test_gracie.py` | Strict regression suite: 86 tests |
 
 ---
@@ -162,6 +162,13 @@ This one-time setup installs `gracie-update.timer` and one narrow sudo rule. Eve
 5. Restarts `gracie.service`, checks `systemctl is-active` and `/api/health`. If the new code does not start, it rolls back and restarts the old version.
 
 Check it with `systemctl list-timers gracie-update.timer` and `journalctl -u gracie-update.service -n 50`.
+
+**Check before you link (read-only):** on the Pi, run:
+```bash
+curl -fsSL https://raw.githubusercontent.com/ispence2/gracie-pi-agent/main/scripts/check-pi-sync.sh -o /tmp/check-pi-sync.sh
+bash /tmp/check-pi-sync.sh
+```
+It prints the app folder (from the `gracie` service), whether that folder is its own git clone, the branch or detached HEAD, the local version, and the list of files that differ from GitHub `main`. It compares with a temporary clean copy in `/tmp` and removes it on exit. It does not edit the app folder, run sudo, or fetch into the app's git repo. Set `GRACIE_CHECK_REF=<branch>` to compare another branch, or pass the app folder as the first argument if detection fails.
 
 **Release flow:** run `python3 scripts/bump_version.py 6.3.0` (and edit the `LATEST_UPDATE` text in `server.py` if you want a new banner line), commit, merge to `main`. The Pi updates within about 3 minutes. On the next health poll the iPhone PWA compares its version with the server and shows **"Gracie vX is live — tap to refresh"**. All four places (`server.py`, `static/index.html`, `static/sw.js`, `static/app.js`) must carry the same version, because the PWA keeps `?v=` assets for a day; `scripts/bump_version.py --check` verifies this and one test enforces it.
 
