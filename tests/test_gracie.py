@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.2.0")
+        self.assertEqual(server.VERSION, "6.3.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.2.0")
+        self.assertEqual(res["ui_version"], "6.3.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -695,7 +695,8 @@ class TestGracieV280(unittest.TestCase):
             self.assertIn("evolve_my_traits", abilities.ABILITY_TIERS)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         css = _src(root, "static", "app.css")
-        self.assertIn("60fps iOS GPU-friendly OLED glass", css)
+        self.assertIn("solid chrome, no backdrop blur", css)
+        self.assertNotIn("backdrop-filter:saturate(140%) blur(10px)!important", css)
 
 
     def test_v441_emojis_and_tts_strip(self):
@@ -845,8 +846,10 @@ class TestGracieV280(unittest.TestCase):
             self.assertIn("write_journal_entry", abilities.ABILITY_TIERS)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         html = _src(root, "static", "index.html")
-        self.assertIn('id="view-soul"', html)
-        self.assertIn('data-tab="soul"', html)
+        self.assertIn('id="view-memory"', html)
+        self.assertIn('data-sub="soul"', html)
+        self.assertIn('id="mem-soul"', html)
+        self.assertNotIn('id="view-soul"', html)
 
 
     def test_v490_autonomous_free_time_loop(self):
@@ -938,7 +941,8 @@ class TestGracieV280(unittest.TestCase):
         with open(os.path.join(root, "static", "app.js")) as f:
             js = f.read()
             self.assertIn("Online · Gemini awake", js)
-            self.assertEqual(js.count("setInterval(loadHealth, 30000)"), 1)
+            self.assertEqual(js.count("setInterval(loadHealth, 30000)"), 0)
+            self.assertEqual(js.count("setInterval(function () { if (!document.hidden) loadHealth(); }, 30000)"), 1)
 
 
     def test_v500_live_2d_sim_world(self):

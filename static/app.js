@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.2.0";
+  var APP_VERSION = "6.3.0";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -272,7 +272,7 @@
   function focusDialog(el) { if (!el) return; requestAnimationFrame(function () { try { el.focus({ preventScroll: true }); } catch (e) {} }); }
 
   // ---------- navigation: 4 tabs + Settings gear (v1.2.0: one place per job)
-  var TITLES = { chat: "Gracie", world: "Gracie's World", soul: "Gracie's Soul", files: "Files", schedule: "Schedule", system: "System", memory: "Memory", settings: "Settings" };
+  var TITLES = { chat: "Gracie", world: "Gracie's World", files: "Files", schedule: "Schedule", system: "System", memory: "Mind", settings: "Settings" };
   var MOOD_KEYS = ["content", "caring", "playful", "excited", "thoughtful", "calm", "focused", "proud", "annoyed", "pissed", "hurt", "flirty", "teasing", "seductive", "passionate", "afterglow"];
   var MOOD_LABELS = {
     content: "Content", caring: "Caring", playful: "Playful", excited: "Excited",
@@ -332,6 +332,7 @@
     applyMood(tm === "pinned" ? pm : activeMood, true);
   }
   function setTab(t) {
+    if (t === "soul") { if (mx) mx.sub = "soul"; t = "memory"; }   // v6.3.0: Soul & Journal lives inside Mind
     if (!TITLES[t]) t = "chat";
     if (t !== "settings") state.prevTab = t;
     var prevT = state.tab;
@@ -344,10 +345,12 @@
     });
     $$(".view").forEach(function (v) { v.classList.toggle("active", v.id === "view-" + t); });
     var av = $("#view-" + t);
-    if (av && prevT !== t) { av.classList.remove("enter"); void av.offsetWidth; av.classList.add("enter"); }
+    if (av && prevT !== t) {
+      av.classList.remove("enter");
+      requestAnimationFrame(function () { if (state.tab === t) av.classList.add("enter"); });
+    }
     $("#viewTitle").textContent = TITLES[t];
     if (t === "system") loadMindCard();
-    if (t === "soul") loadSoulTab();
     if (t === "world") startWorldSim(); else stopWorldSim();
     $("#newChatBtn").classList.toggle("hidden", t !== "chat");
     $("#refreshBtn").classList.toggle("hidden", t !== "system" && t !== "files" && t !== "schedule");
@@ -586,6 +589,13 @@
       if (seq !== histSeq) return;
       if (j.conversation) { state.conv = j.conversation.id; state.convTitle = j.conversation.title; state.convMode = j.conversation.mode === "nsfw" ? "nsfw" : "gabriel"; state.convCount = j.conversation.message_count || 0; } if (j.conversation && j.conversation.mood && themeMode() === "auto") applyMood(j.conversation.mood, false, j.conversation.mood_level || 1);
       try { if (state.conv) localStorage.setItem("gabriel.conv", String(state.conv)); } catch (e) {}
+      if (opts.ifChanged && !state.busy) {
+        // v6.3.0: skip the full DOM rebuild when a background refresh has no new messages
+        var lastM = j.messages[j.messages.length - 1], lastRow = msgs.lastElementChild;
+        var sameCount = msgs.children.length === j.messages.length;
+        var sameLast = !lastM || (lastRow && String(lastRow.dataset.id || "") === String(lastM.id));
+        if (sameCount && sameLast) { updateThreadLabel(); return; }
+      }
       var sc = $("#chatScroll"), keepTop = opts.keepScroll ? sc.scrollTop : null;
       msgs.innerHTML = "";
       state.bulk = true;
@@ -677,9 +687,29 @@
     body.innerHTML = '<div class="typing"><i></i><i></i><i></i></div>';
     scrollChat(true);
     setBusy(true);
-    var acc = "", pending = false, finished = false, toolCount = 0, pill = null, running = {}, forked = false;
-    function render() { pending = false; row._raw = acc; body.innerHTML = md(acc) || (finished ? "" : '<div class="typing"><i></i><i></i><i></i></div>'); scrollChat(); }
-    function queue() { if (!pending) { pending = true; requestAnimationFrame(render); } }
+    var acc = "", finished = false, toolCount = 0, pill = null, running = {}, forked = false;
+    var paintTimer = 0, paintRaf = 0, lastPaint = 0;
+    // v6.3.0: paint the stream at ~10 fps instead of every frame; the final paint is immediate.
+    function render() {
+      row._raw = acc;
+      body.innerHTML = md(acc) || (finished ? "" : '<div class="typing"><i></i><i></i><i></i></div>');
+      lastPaint = performance.now();
+      scrollChat();
+    }
+    function queue() {
+      if (finished || paintTimer || paintRaf) return;
+      var wait = Math.max(0, 100 - (performance.now() - lastPaint));
+      paintTimer = setTimeout(function () {
+        paintTimer = 0;
+        paintRaf = requestAnimationFrame(function () { paintRaf = 0; if (!finished) render(); });
+      }, wait);
+    }
+    function flushRender() {
+      finished = true;
+      clearTimeout(paintTimer); paintTimer = 0;
+      if (paintRaf) { cancelAnimationFrame(paintRaf); paintRaf = 0; }
+      render();
+    }
     var ctrl = new AbortController(); state.ctrl = ctrl;
     fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, conversation_id: state.conv, attachments: atts.map(function (a) { return a.id; }) }), signal: ctrl.signal })
       .then(function (r) {
@@ -738,8 +768,7 @@
         }
       })
       .then(function () {
-        finished = true;
-        render(); setBusy(false); state.ctrl = null;
+        flushRender(); setBusy(false); state.ctrl = null;
         row.classList.remove("streaming");
         if (forked && state.conv) setTimeout(function () { loadHistory(state.conv); }, 400);   // v2.3.7: show only the new, separate chat
         if (!acc.trim() && !head.children.length) row.remove();
@@ -951,18 +980,20 @@
   });
 
 
-  // ---------- MEMORY tab: Memories | Knowledge (v2.0)
+  // ---------- MIND tab: Memories | Knowledge | Skills | Soul (Soul & Journal merged in v6.3.0)
   var mx = { sub: "memories", kb: [], kbTimer: null };
   function setMemSub(sub) {
+    if (sub !== "knowledge" && sub !== "skills" && sub !== "soul") sub = "memories";
     mx.sub = sub;
-    $$("#memSeg button").forEach(function (b) { b.classList.toggle("on", b.dataset.sub === sub); });
+    $$("#memSeg button").forEach(function (b) { var on = b.dataset.sub === sub; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
     $("#mem-memories").classList.toggle("hidden", sub !== "memories");
     $("#mem-knowledge").classList.toggle("hidden", sub !== "knowledge");
     $("#mem-skills").classList.toggle("hidden", sub !== "skills");
+    var sole = $("#mem-soul"); if (sole) sole.classList.toggle("hidden", sub !== "soul");
     loadMemTab();
   }
   $("#memSeg").addEventListener("click", function (e) { var b = e.target.closest("button"); if (b) setMemSub(b.dataset.sub); });
-  function loadMemTab() { return mx.sub === "knowledge" ? loadKnowledge() : mx.sub === "skills" ? loadSkills() : loadMemories(); }
+  function loadMemTab() { return mx.sub === "soul" ? loadSoulTab() : mx.sub === "knowledge" ? loadKnowledge() : mx.sub === "skills" ? loadSkills() : loadMemories(); }
   var SRC_LABEL = { learned: "learned", web: "web", "usb-doc": "usb-doc", note: "note", handoff: "handoff" };
   function kbStatsText(st) {
     if (!st) return "";
@@ -3063,7 +3094,7 @@
   var savedConv = null;
   try { savedConv = localStorage.getItem("gabriel.conv"); } catch (e) {}
   loadHistory(savedConv ? Number(savedConv) : null);
-  document.addEventListener("visibilitychange", function () { if (!document.hidden) { loadHealth(); if (state.tab === "system") loadSysTab(true); if (state.tab === "chat" && !state.busy && state.conv) loadHistory(state.conv, null, { keepScroll: !stick }); } });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { loadHealth(); if (state.tab === "system") loadSysTab(true); if (state.tab === "chat" && !state.busy && state.conv) loadHistory(state.conv, null, { keepScroll: !stick, ifChanged: true }); } });
 
   // ---------- v2.7.0: Resilient PWA Service Worker + Online/Offline Reconnect Banner
   (function () {
@@ -3230,6 +3261,9 @@
     return null;
   }
   var _wData = null, _wRaf = 0, _wPoll = 0, _wGx = 54, _wGy = 74, _wIx = 62, _wIy = 74, _wBound = false, _wActive = false;
+  var _wLastDraw = 0, _wFetching = false, _wClockTxt = "", _wClockAt = 0;
+  // v6.3.0: only touch the World cards when their HTML really changed
+  function setWorldHtml(el, html) { if (!el || el._wH === html) return; el._wH = html; el.innerHTML = html; }
   var _wLighting = {
     violet:   { glow: "rgba(139,92,246,0.22)", rim: "#a78bfa", floor: "#121020" },
     amber:    { glow: "rgba(245,158,11,0.22)", rim: "#fbbf24", floor: "#18130c" },
@@ -3251,13 +3285,15 @@
   }
 
   function fetchWorld() {
-    if (document.hidden || !_wActive) return;
+    if (document.hidden || !_wActive || _wFetching) return;
+    _wFetching = true;
     api("/api/world").then(function (d) {
+      _wFetching = false;
       if (!d || !d.ok) return;
       if (!_wData && d.state) { _wGx = Number(d.state.x) || 54; _wGy = Number(d.state.y) || 74; _wIx = Number(d.state.isaac_x) || 62; _wIy = Number(d.state.isaac_y) || 74; }
       _wData = d;
       renderWorldCards();
-    }).catch(function () {});
+    }).catch(function () { _wFetching = false; });
   }
 
   function renderWorldCards() {
@@ -3280,22 +3316,22 @@
         return '<div style="margin-bottom:6px"><div class="row" style="font-size:12px;margin-bottom:3px"><span>' + esc(lbl) + '</span><span class="muted">' + v + '%</span></div>' +
           '<div style="height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden"><div style="height:100%;width:' + v + '%;background:' + col + ';border-radius:999px;transition:width .4s"></div></div></div>';
       };
-      sc.innerHTML =
+      setWorldHtml(sc,
         '<div class="row" style="font-size:13px;margin-bottom:8px"><span><strong>Now:</strong> ' + esc(st.activity || "Chilling") + '</span><span class="mind-pill" style="margin-left:6px">⚡ ' + esc(st.sparks != null ? st.sparks : 120) + ' Sparks</span></div>' +'<div class="muted" style="font-size:11.5px;margin-bottom:8px;line-height:1.5">💿 <strong>' + esc(st.music_on ? (st.now_playing || "Dark Synth Vinyl") : "Paused") + '</strong> · 📺 <strong>' + esc(st.tv_on ? (st.tv_channel || "ON") : "TV Off") + '</strong><br>📖 <strong>' + esc((st.current_book || "Neuromancer").slice(0, 26)) + '</strong> (p.' + esc(st.book_page || 1) + ') · 🖥️ <strong>' + esc(st.computer_app || "BlackPi2 Terminal") + '</strong></div>' +
         bar("⚡ Energy", st.energy, "#a78bfa") +
         bar("✨ Vibe", st.vibe, "#f59e0b") +
         bar("🔍 Curiosity", st.curiosity, "#38bdf8") +
-        bar("☕ Cafecito", st.cafecito, "#f472b6") +(_wData.dream_goal ? ('<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)"><div class="row" style="font-size:12px;margin-bottom:4px"><span>🎯 Saving for: <strong>' + esc(_wData.dream_goal.icon) + ' ' + esc(_wData.dream_goal.name) + '</strong></span><span class="muted">⚡ ' + esc(_wData.dream_goal.current) + '/' + esc(_wData.dream_goal.price) + '</span></div><div style="height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden"><div style="height:100%;width:' + esc(_wData.dream_goal.pct) + '%;background:linear-gradient(90deg,#8b5cf6,#f59e0b);border-radius:999px;transition:width .4s"></div></div></div>') : "");
+        bar("☕ Cafecito", st.cafecito, "#f472b6") +(_wData.dream_goal ? ('<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)"><div class="row" style="font-size:12px;margin-bottom:4px"><span>🎯 Saving for: <strong>' + esc(_wData.dream_goal.icon) + ' ' + esc(_wData.dream_goal.name) + '</strong></span><span class="muted">⚡ ' + esc(_wData.dream_goal.current) + '/' + esc(_wData.dream_goal.price) + '</span></div><div style="height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden"><div style="height:100%;width:' + esc(_wData.dream_goal.pct) + '%;background:linear-gradient(90deg,#8b5cf6,#f59e0b);border-radius:999px;transition:width .4s"></div></div></div>') : ""));
     }
 
     var ib = $("#worldItemsBox");
     if (ib) {
       var items = _wData.items || [];
-      ib.innerHTML = '<div class="sec-h" style="margin:6px 0 8px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">In Her Loft (' + items.length + ')</div>' +
+      setWorldHtml(ib, '<div class="sec-h" style="margin:6px 0 8px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">In Her Loft (' + items.length + ')</div>' +
         '<div class="card">' + (items.length ? items.map(function (it) {
           return '<div class="row" style="padding:6px 0;border-top:1px solid rgba(255,255,255,.06);font-size:13px;align-items:flex-start"><div style="flex:1"><strong>' + esc(it.icon || "✨") + ' ' + esc(it.name) + '</strong> <span class="muted" style="font-size:11px">(' + esc(it.room) + ')</span>' +
             (it.note ? '<div class="muted" style="font-size:12px;margin-top:2px">' + esc(it.note) + '</div>' : '') + '</div><button type="button" class="btn sm w-rm-item" data-id="' + esc(it.id) + '" style="padding:2px 7px;font-size:11px" title="Tidy up">×</button></div>';
-        }).join("") : '<div class="muted" style="font-size:12.5px">No items yet.</div>') + '</div>';
+        }).join("") : '<div class="muted" style="font-size:12.5px">No items yet.</div>') + '</div>');
     }
 
     var cp = $("#worldCatalogPanel");
@@ -3303,35 +3339,39 @@
       var spk = Number(st.sparks || 0);
       var ownedSet = {}; (_wData.items || []).forEach(function (it) { ownedSet[it.name] = true; });
       var cKeys = Object.keys(_wData.catalog);
-      cp.innerHTML = '<div class="muted" style="font-size:11.5px;margin-bottom:6px">Loft Catalog (Balance: <strong>⚡ ' + spk + ' Sparks</strong>)</div><div style="display:flex;flex-wrap:wrap;gap:6px">' +
+      setWorldHtml(cp, '<div class="muted" style="font-size:11.5px;margin-bottom:6px">Loft Catalog (Balance: <strong>⚡ ' + spk + ' Sparks</strong>)</div><div style="display:flex;flex-wrap:wrap;gap:6px">' +
         cKeys.map(function (k) {
           var it = _wData.catalog[k], own = !!ownedSet[it.name];
           return '<button type="button" class="btn sm w-buy-btn" data-key="' + esc(k) + '"' + (own || spk < it.price ? ' disabled style="opacity:.5"' : '') + '>' + esc(it.icon) + ' ' + esc(it.name) + ' · ' + (own ? 'Owned' : ('⚡' + it.price)) + '</button>';
-        }).join("") + '</div>';
+        }).join("") + '</div>');
     }
     var rb = $("#worldRecipesBox");
     if (rb && _wData.recipes) {
-      rb.innerHTML = Object.keys(_wData.recipes).map(function (k) {
+      setWorldHtml(rb, Object.keys(_wData.recipes).map(function (k) {
         var r = _wData.recipes[k];
         return '<button type="button" class="btn sm w-craft-btn" data-key="' + esc(k) + '">' + esc(r.icon) + ' ' + esc(r.name) + '</button>';
-      }).join("");
+      }).join(""));
     }
     var lb = $("#worldLogBox");
     if (lb) {
       var log = _wData.log || [];
-      lb.innerHTML = '<div class="sec-h" style="margin:6px 0 8px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Loft Activity</div>' +
+      setWorldHtml(lb, '<div class="sec-h" style="margin:6px 0 8px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Loft Activity</div>' +
         '<div class="card">' + (log.length ? log.slice(0, 8).map(function (l) {
           return '<div style="padding:5px 0;border-top:1px solid rgba(255,255,255,.06);font-size:12.5px"><span class="muted" style="font-size:11px">' + esc((l.created_at || "").slice(11, 16)) + '</span> · <strong>' + esc(l.actor) + ':</strong> ' + esc(l.detail) + '</div>';
-        }).join("") : '<div class="muted" style="font-size:12.5px">Quiet in the loft so far.</div>') + '</div>';
+        }).join("") : '<div class="muted" style="font-size:12.5px">Quiet in the loft so far.</div>') + '</div>');
     }
   }
 
   function drawWorldFrame(ts) {
     if (!_wActive) { _wRaf = 0; return; }
-    if (document.hidden) { _wRaf = requestAnimationFrame(drawWorldFrame); return; }
+    _wRaf = requestAnimationFrame(drawWorldFrame);
+    if (document.hidden) return;
+    ts = ts || 0;
+    if (ts - _wLastDraw < 31) return;   // v6.3.0: cap the loft loop at ~30 fps to save phone paint work
+    _wLastDraw = ts;
     var cv = $("#worldCanvas");
-    if (!cv || !cv.getContext) { _wRaf = 0; return; }
-    var ctx = cv.getContext("2d"), W = cv.width, H = cv.height, t = (ts || 0) * 0.001;
+    if (!cv || !cv.getContext) { cancelAnimationFrame(_wRaf); _wRaf = 0; return; }
+    var ctx = cv.getContext("2d"), W = cv.width, H = cv.height, t = ts * 0.001;
     var st = (_wData && _wData.state) || { target_x: 54, target_y: 74, lighting: "violet", music_on: 1, thought: "Loading loft…", room: "couch" };
     var pal = _wLighting[st.lighting] || _wLighting.violet;
     var sky = (_wData && _wData.sky) || "night";
@@ -3451,7 +3491,11 @@
     // Live Glowing Amber Nixie Tube Wall Clock (renders real Georgia ET time once Gracie crafts nixie_clock!)
     var hasNixie = ((_wData && _wData.items) || []).some(function (it) { return it.sprite_key === "nixie_clock" || /nixie|clock/i.test(it.name || ""); });
     if (hasNixie) {
-      var clkTxt = new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+      if (!_wClockTxt || Date.now() - _wClockAt > 20000) {
+        _wClockTxt = new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+        _wClockAt = Date.now();
+      }
+      var clkTxt = _wClockTxt;
       ctx.fillStyle = "rgba(18,10,6,0.94)";
       ctx.strokeStyle = "#f59e0b";
       ctx.lineWidth = 1.6;
@@ -3597,7 +3641,6 @@
       ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(rp.x, rp.y, 8 + age * 42, 0, Math.PI * 2); ctx.stroke();
     }
-    _wRaf = requestAnimationFrame(drawWorldFrame);
   }
 
   function bindWorldEvents() {
@@ -3740,7 +3783,7 @@
   function loadSoulTab() {
     var wrap = $("#soulWrap");
     if (!wrap) return;
-    api("/api/soul").then(function (d) {
+    return api("/api/soul").then(function (d) {
       var st = d.state || {};
       var cats = d.traits_by_category || {};
       var catKeys = Object.keys(cats).sort();
@@ -3803,6 +3846,4 @@
     });
   }
 
-  setTimeout(loadMindCard, 1200);
-  setInterval(loadHealth, 30000);
 })();

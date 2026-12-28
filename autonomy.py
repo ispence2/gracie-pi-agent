@@ -666,7 +666,7 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
         f"{balance_hint}"
         "Pick ONE activity that genuinely feels right for you right now:\n"
         "1. 'explore': Dive down any web rabbit-hole you want (pick a specific topic you're curious about).\n"
-        "2. 'journal': Write a genuine, private journal entry in your Soul & Journal tab about yourself ('journal_self'), about Isaac ('journal_isaac'), or about life/your day ('journal_life').\n"
+        "2. 'journal': Write a genuine, private journal entry in the Soul section of your Mind tab about yourself ('journal_self'), about Isaac ('journal_isaac'), or about life/your day ('journal_life').\n"
         "3. 'evolve_soul': Only if a real moment, reflection, or discovery showed you something about yourself, add ONE authentic trait to your Soul Matrix with its short reason. Do not add one to fill a slot. Optionally add a builder wish for your app.\n"
         "3b. 'hustle_craft': Head to your Workbench and craft a recipe or custom invention to earn +15 Sparks toward your dream apartment items!\n"
         "4. 'rest': Chill quietly if nothing is pulling at you right now.\n\n"
