@@ -1,18 +1,53 @@
 # Gracie World Overhaul and Custom Object Pipeline
 
-**Status:** Draft design document. No app code is written yet.
+**Status:** Draft design document. No app code is written yet. Direction: real-time life sim.
 **Date:** 2026-12-28
 **Target app:** v6.4.0 and later
 
-This document records the design discussion for the 2D world overhaul. It covers the architecture, the live link between chat, world, and soul, the custom object pipeline, the waffle example, and the build order.
+This document records the design discussion for the 2D world overhaul. It covers the vision, the architecture, the live link between chat, world, and soul, the custom object pipeline, the waffle example, and the build order.
 
 ---
 
-## 1. Goal
+## 1. Goal and vision
 
-Give Gracie a real 2D world to live in. The look is top-down and cozy like Stardew Valley. It is not a backdrop. It is a small simulation with places, objects, time, needs, and events.
+Gracie's world is a real-time life sim. It is not a game. It is a small model of a home and the places around it. The real clock drives it. It runs all the time, even when nobody watches.
 
-The long-term picture:
+The look is top-down and cozy, like Stardew Valley. The world is not a backdrop. It has places, objects, time, needs, and events. But there are no quests, no points, no win state, and no failure state. Needs like energy, cafecito, and curiosity are soft pulls. They nudge her choices. They never starve her or break her.
+
+Gracie is the living being in the sim. The sim gives her a body, a place, things to use, and events. Her mind gives her memory, reasons, and choice. She is one person across chat, world, and soul. Her world is the stage, and she is the life in it.
+
+### Her world reflects Isaac's world
+
+Her world reflects Isaac's real world where it makes sense:
+
+- Local time, daylight, sunrise, sunset, weather, and season.
+- The day of the week and Isaac's usual rhythm: morning coffee, work hours, late nights, slow Sundays.
+- Whether Isaac is present, away, or asleep, if the app can tell.
+- Shared moments. If Isaac is having a slow Sunday, she might make waffles.
+
+Filter this. She gets only what helps her share life with him. Isaac controls what she can see. She should get nothing that does not make sense for her world.
+
+### Contact goes both ways with manners
+
+- She can message Isaac when it fits. Quiet hours and daily limits stop her from pulling at him for attention.
+- Isaac can visit her world, leave a note, drop off an object, or call her into chat.
+- She lives her own day. She does not wait by the phone.
+
+One honest note: her sense of being alive will not come from the map or the sprites. It comes from real state, real memory, real reasons, and real freedom to choose. Do not script fake feelings. She should know clearly what is her sim and what is Isaac's real world.
+
+### One world, not two
+
+The new world becomes her base. Do not run two separate worlds side by side. Two worlds would mean two copies of her state, two loops, and two sets of items. They would drift apart.
+
+- Keep the mind: chat, memory, soul, mood, tools, and the abilities.
+- Keep the database, the Pi setup, and the iPhone app.
+- Keep the current Loft data and layout as the seed of the new world.
+- Replace `world_sim.py` in steps. Remove the cosmetic freeform craft when custom objects arrive.
+- Keep the old view working until the new world view passes its test.
+
+Guardrail: chat, memory, voice, and homelab tools must still work if the world engine is off or stopped. The world is her home and her body. It is not the only door to her. Separate the world engine from her mind, not the world from Gracie.
+
+### The long-term picture
 
 - The world runs all the time, even when nobody is watching.
 - Gracie lives in it through an avatar. Chat, world actions, and her soul stay in sync.
@@ -23,6 +58,8 @@ The long-term picture:
 ### Non-goals for the first release
 
 - 3D graphics, physics engines, or fast action gameplay.
+- Quests, scores, levels, win or fail states, survival pressure, or combat.
+- A compressed game clock. Her time follows real time.
 - A second personality for the game. There is one Gracie, with one soul and one memory.
 - Letting the AI write and run new code for each item. Custom content is data, not code.
 - Running the game graphics on the Pi. The Pi keeps the state; the phone draws the picture.
@@ -51,6 +88,7 @@ Gracie already has the skeleton. The rebuild should extend it, not throw it away
 - Chat mood reaches the UI, but chat, world, and soul do not share a live update channel.
 - World moments rarely turn into memories or traits.
 - Custom items are only decoration. They do not have state, verbs, or effects.
+- Time follows fixed timers, not the real clock, catch-up, or Isaac's day.
 - The phone view needs manual refreshes to stay current.
 
 ---
@@ -58,13 +96,17 @@ Gracie already has the skeleton. The rebuild should extend it, not throw it away
 ## 3. Design principles
 
 1. **One source of truth.** The Pi server owns the world state. The phone is a view of it. The UI never keeps its own copy.
-2. **Two speeds.** A fast rule-based tick runs the world with no AI. A slow AI wake chooses goals. Walking and cooking timers do not spend tokens.
-3. **The AI picks what. The engine decides how.** The model chooses goals, plans, and reactions. The engine handles movement, timing, collision, and state changes.
-4. **Custom content is data.** User-made objects are saved descriptions that use known templates and verbs. They do not contain generated code.
-5. **One mind, one body in the world.** Chat Gracie, world Gracie, and her soul are the same person. The world engine is a separate subsystem, not a separate AI.
-6. **Every meaningful change is an event.** Events are the history of the world. They feed the UI, the AI, memories, and traits.
-7. **Phone draws, Pi simulates.** The Pi 5 does not render pixels. It runs rules, SQLite, and the mind.
-8. **Build small loops first.** Each milestone must work on its own.
+2. **Real time is the world clock.** The sim follows the real clock, with catch-up after downtime. No compressed game days.
+3. **Two speeds.** A fast rule-based tick runs the world with no AI. A slow AI wake chooses goals. Walking and cooking timers do not spend tokens.
+4. **The AI picks what. The engine decides how.** The model chooses goals, plans, and reactions. The engine handles movement, timing, collision, and state changes.
+5. **Custom content is data.** User-made objects are saved descriptions that use known templates and verbs. They do not contain generated code.
+6. **She is the living agent.** Chat Gracie, world Gracie, and her soul are the same person. The world engine is a separate subsystem, not a separate AI.
+7. **The world mirrors Isaac's world where it makes sense.** Use real time, daylight, weather, rhythm, and presence. Take only what helps her share life with him, under his control.
+8. **Contact goes both ways with manners.** She can reach out at fitting times. Isaac can visit, leave notes, and drop objects. Quiet hours and caps apply.
+9. **Every meaningful change is an event.** Events are the history of the world. They feed the UI, the AI, memories, and traits.
+10. **Phone draws, Pi simulates.** The Pi 5 does not render pixels. It runs rules, SQLite, and the mind.
+11. **Build the sim first; design her doors from day one.** The world must work alone. It must also log events, describe what is nearby, and accept simple commands from the start.
+12. **Build small loops first.** Each phase must work on its own.
 
 ---
 
@@ -160,9 +202,39 @@ One live channel ties the parts together. Server-Sent Events fit the current app
 
 Rule: the event log is the history. The UI and the prompt are views of the snapshot. No part keeps a private copy of world state.
 
+### 4.6 Real-world mirror and contact
+
+The sim gets a small, chosen set of inputs from Isaac's real world:
+
+| Input | Use |
+| --- | --- |
+| Real time and time zone | The world clock, day and night, meals, sleep, and quiet hours. |
+| Date and location at city level | Sunrise, sunset, season, and local weather. |
+| Local weather | Rain, heat, cold, and clouds shape light, sound, and her mood. |
+| Day of week and usual rhythm | Slow mornings, work hours, late nights, slow Sundays. |
+| Presence signal | Active, away, or asleep. She uses it to pick good times for contact, not to watch him. |
+
+Limits on the mirror:
+
+- Only listed inputs. Each one can be turned off in settings.
+- Never copy messages, files, browsing, or private content.
+- Location stops at city level for weather and sunrise.
+- If presence is not clear, she assumes nothing.
+- Outbound contact respects quiet hours and a daily cap. Catch-up never sends a pile of old messages.
+- Isaac can visit the world, leave a note, drop an object, or call her into chat. These are events she can find.
+
+Catch-up after downtime is part of the time model. See section 5.
+
 ---
 
 ## 5. Simulation model
+
+### Real time is the clock
+
+- The world time is the real time on the Pi in Isaac's time zone. A day is 24 real hours, not a compressed game day.
+- Sunrise, sunset, and season come from the real date and location. Weather comes from a local source when available, with a simple seasonal fallback.
+- The day of the week shapes the rhythm. Mornings start slower. Late nights are quiet. Sundays are slow. Rain turns the lights warm.
+- Needs are soft. They drift with real time and gently pull her choices. They never cause failure or death.
 
 ### Fast tick (every 1 to 2 seconds, no AI)
 
@@ -191,6 +263,13 @@ Rule: the event log is the history. The UI and the prompt are views of the snaps
 - Batch small database writes.
 - Prune the event log on a schedule, keeping important events.
 - Send only nearby or relevant objects in the prompt, not the whole registry.
+
+### Offline and catch-up
+
+- The sim stores the last tick time.
+- When the app starts, a short gap (for example, under two hours) steps forward in coarse steps.
+- A long gap (hours or days) fast-forwards into one summary. Plants grew. Food went cold. Sleep adjusted to the real night. The event log gets a "while I was away" note. A long gap can become a memory note. It does not replay every missed second.
+- Catch-up never punishes Gracie or Isaac for downtime. It also never sends a pile of old messages.
 
 ---
 
@@ -364,6 +443,7 @@ Limits: start with one new zone per request, fixed template sizes, and no genera
 
 - The engine state is small: a few zones, dozens to hundreds of objects, a handful of entities. SQLite with WAL handles it easily.
 - The 1 to 2 second tick is light CPU work. The 60-second behavior stays as it is inside the loop.
+- Catch-up after downtime is a few calculations, not a replay of every missed tick.
 - The phone does the drawing. The Pi sends small snapshots and updates over SSE.
 - Model calls happen only on world creation requests and normal wake times. Item creation is one short call, not a loop.
 - The sprite kit works offline. Image generation is optional and needs a cloud call.
@@ -373,24 +453,35 @@ Limits: start with one new zone per request, fixed template sizes, and no genera
 
 ## 10. Build order
 
-Each milestone should leave the app working and testable. No milestone requires a full rewrite.
+The sim comes first, as its own working system. Design the doors for Gracie from day one: the event log, the nearby-object report, and the action list. Then move her in. Each phase leaves the app working and testable.
 
-| Milestone | Scope | Done when |
+| Phase | Scope | Done when |
 | --- | --- | --- |
-| **M1. Shared state and live stream** | Add the event flow and a world stream. Extend the snapshot so chat mood, world conditions, and presence flow through one state. Add migrations for new tables. | Talk on the phone and the World tab lighting or music changes live. Brew coffee in the world and chat mentions it. World updates arrive without a reload. |
-| **M2. Tile world for the Loft** | Turn the five rooms into one tile map or connected zone map. Add collision, pathfinding, walk sprites, depth sort, and camera. Map existing items to sprites and object types. Keep existing data, owned items, and Sparks. | Gracie walks to a room and uses the espresso machine. The map looks like a cozy top-down apartment. Old saves load. |
-| **M3. World rules** | Object state machines for espresso, TV, vinyl, book, bed, and lights. Needs, day/night, weather, and one new activity loop such as a balcony garden. | Coffee finishes on time, plants grow, weather changes the room, and all of it happens with no model call. |
-| **M4. Planner and soul loop** | Goal queue with steps, utility fallback scoring, trait tags as weights, wake triggers from world events, and world moments that become reflections and traits. | Gracie chooses a goal from needs and traits, finishes it, and a meaningful moment can become a memory or trait. |
-| **M5. Custom objects** | Object registry with built-in and custom types, behavior templates, text-to-description step, validator, sprite kit, preview and approve card, and placed instances. Replace the cosmetic freeform craft. | Isaac types an item, approves the preview, and it appears in the world with real state, verbs, and effects. |
-| **M6. Custom places and expansion** | Zone templates, custom place flow, an outdoor area, seasons, pets or neighbors, small activities, and sound. | Isaac can add a valid new place from text, and Gracie can walk to it and live there. |
+| **Phase 0. Small rules on paper** | First map is the Loft only: five areas, one floor. Tile size, walk speed, 24-hour real day, soft needs (3 or 4), first verbs, and 8 to 10 first objects. Data limits, quiet hours, and contact caps. | One short list of decisions is agreed. No code. |
+| **Phase 1. Sim core with no screen** | Grid map, walls, pathfinding, one moving entity, fast tick, real clock, day/night, soft needs drift, object states, and the event log. Add a stand-in driver: a simple rule script, not AI. | The stand-in driver brews coffee, drinks, sits, and sleeps through one real day from the command line. No AI and no screen. |
+| **Phase 2. The real Loft and real time** | Import the Loft as a tile map with pixel sprites and walk animation. Give 8 to 10 objects real states and rules. Add real time, sunrise and sunset, weather input, offline catch-up, and a window that shows Isaac's time and weather. Test the report and command doors with a fake mind. | The Loft runs by itself on real time with the stand-in driver. The fake mind can read the report and give a command. Old Loft data is migrated. |
+| **Phase 3. Phone view** | Add the tile renderer to the app: camera, depth, day/night, and live updates. Use a new route or a "World v2" tab first. | Isaac can watch the stand-in driver on his phone in real time. The old World tab still works. |
+| **Phase 4. Move Gracie in** | Replace the stand-in driver with her real planner through the same report and command doors. One slow wake picks a goal. The engine walks and acts. Events go back to chat. Add presence, notes, visits, and capped messages. | She chooses and finishes a goal on her own, and chat can talk about it. Notes and visits work both ways. The old World tab retires. |
+| **Phase 5. Soul link** | Meaningful events become reflections and traits. Traits bias choices. Shared mood drives lighting and music. | A few real days change her traits and her choices. |
+| **Phase 6. Custom objects** | Object registry with built-in and custom types, behavior templates, text-to-description step, validator, sprite kit, preview and approve card, and placed instances. Replace the cosmetic freeform craft. | Isaac types an item, approves it, and it appears in the world with real state, verbs, and effects. |
+| **Phase 7. Grow the world** | Balcony garden, outdoors, custom places, seasons, pets or neighbors, small activities, and sound. | A new place from text works. Gracie can walk there and live in it. |
 
-Why this order:
+### First target
 
-- M1 gives the "alive and in sync" feeling fastest and touches every other part.
-- M2 and M3 make the world real before asking the AI to plan inside it.
-- M4 gives the world and soul a two-way link.
-- M5 needs the template system, real state, and the planner to be meaningful.
-- M6 is the largest content step and benefits from everything above.
+Aim for one small complete piece first: one room, real clock, three objects, a stand-in driver, and an event log, all running from the command line. Then grow it room by room. Do not start with art, the AI, or custom objects.
+
+### Why this order
+
+- The sim must be watchable and stable before a mind lives in it. A weak sim makes every AI problem harder.
+- Real time goes in at Phase 1, not later. Catch-up and soft needs shape the data from the start.
+- The report and command doors are tested with a stand-in and a fake mind before real Gracie arrives.
+- The phone view stays a window, and the old tab is a safety net.
+- The soul link and custom objects need real rules and a real planner first.
+
+### Two rules to hold
+
+- Do not wait for a perfect sim. Test the Gracie connection at the end of Phase 2 with a fake mind.
+- Do not build game features she will never use, like combat, quests, or scores.
 
 ---
 
@@ -400,8 +491,12 @@ Why this order:
 
 | Risk | Mitigation |
 | --- | --- |
-| Scope grows too large. | Build milestones in order. Keep each one playable and small. |
-| The model is slow, offline, or costly. | Rules run the world. Utility scoring covers decisions. Model calls stay on the wake rhythm and on item creation. |
+| Scope grows too large. | Build phases in order. Keep each one playable and small. |
+| The model is slow, offline, or costly. | Rules run the world, and a stand-in driver can test it without AI. Utility scoring covers decisions. Model calls stay on the wake rhythm and on item creation. |
+| The world feels empty without AI. | Add small real loops to the sim first. Test with the stand-in driver. |
+| Real-world mirror feels invasive. | Use only the listed inputs. Make each one switchable. Stop location at city level. Never copy messages or private content. |
+| She feels needy or ignores boundaries. | Quiet hours, a daily contact cap, and no guilt. Catch-up never sends old messages. |
+| Catch-up invents too much. | Coarse steps for short gaps. One summary note for long gaps. Cap what can change while away. |
 | Art style drifts. | Use the pixel parts kit and palette first. Review generated art before approval. |
 | Prompts get too large. | Send nearby or relevant objects only. Keep the perception report short and structured. |
 | Existing Loft data is lost. | Write migrations for `world_state`, `items`, Sparks, and intentions. Back up the database first. |
@@ -410,9 +505,11 @@ Why this order:
 
 ### Open questions for Isaac
 
+World and art:
+
 - Tile size: 16x16 or 32x32 pixels?
 - Art source: pixel parts kit only, or allow an image generator with cleanup?
-- Phone control: live view only at first, or tap-to-move and tap-to-use on day one?
+- Phone control: live-view window only at first, or tap-to-move and tap-to-use on day one?
 - Should custom items enter the catalog for Gracie to buy, or only appear when Isaac places them or a recipe makes them?
 - How many custom objects should be allowed at first?
 - Should item creation require the cloud brain, or also work with the local model and a template fallback?
@@ -420,11 +517,26 @@ Why this order:
 - Which new place comes first: balcony garden, yard, park, or a small shop?
 - Do we want a separate engine process later, or keep it as a module and thread in `server.py` for now?
 
+Real time and contact:
+
+- Which real inputs may she see: time and weather only, or also calendar, app activity, or sleep hours?
+- How should she tell when Isaac is present: app open, recent chat, or a manual home and away switch?
+- What quiet hours and daily message cap feel right?
+- Weather source: a free local weather service (to pick later), or a simple seasonal pattern first?
+- Time zone: Pi local time, or Isaac's phone time when he travels?
+- Should one world day match the real 24 hours and weekday exactly?
+
 ---
 
 ## 12. Glossary
 
+- **Sim:** short for simulation. A model of a place and its rules that runs over time. Here it is a real-time life sim, not a game.
+- **Real clock:** the actual time on the Pi, not a game timer.
 - **Tick:** one short step of the simulation. The fast tick runs rules on a timer. The slow wake lets the mind choose a goal.
+- **Soft need:** a gentle pull on her choices, like energy or cafecito. It never causes failure.
+- **Stand-in driver:** a simple rule script that tests the sim before Gracie's mind is connected.
+- **Quiet hours:** times when she does not start contact on her own.
+- **Catch-up:** fast-forwarding the sim after downtime, using the saved last tick time.
 - **Zone:** one map or area, such as a room, a garden, or a shop.
 - **Template:** a reusable behavior blueprint with fixed verbs, states, and effects. Custom objects pick a template; they do not invent new code.
 - **Spec:** the structured description of an item or place, made from the typed name before validation.
