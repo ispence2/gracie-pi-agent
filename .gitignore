@@ -21,3 +21,6 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# Art packs with custom or non-commercial licenses (never publish raw files)
+art-packs/local-only/

@@ -1,0 +1,7 @@
+Pack: Crimelike - Furniture
+Author: extradave
+Source: https://opengameart.org/content/crimelike-furniture
+License: CC0 1.0 (public domain)
+Credit line: extradave - not required
+Downloaded: 2026-12-29
+Notes: 32x32 furniture tiles in N/S/E/W variants (beds, baths, altar and more). Tone is darker: check each sprite before use.

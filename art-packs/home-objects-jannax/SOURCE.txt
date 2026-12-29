@@ -1,0 +1,7 @@
+Pack: Home Objects
+Author: Jannax
+Source: https://opengameart.org/content/home-objects
+License: CC0 1.0 (public domain)
+Credit line: Jannax - not required
+Downloaded: 2026-12-29
+Notes: 32x32 transparent home objects. Original and Revised sheets.

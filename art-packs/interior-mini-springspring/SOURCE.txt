@@ -1,0 +1,7 @@
+Pack: Interior Mini-Tileset, 'Sitting Inside Being Scared of People'
+Author: Spring Spring
+Source: https://opengameart.org/content/interior-mini-tilesetsitting-inside-being-scared-of-people
+License: CC0 1.0 (public domain)
+Credit line: Spring Spring - not required
+Downloaded: 2026-12-29
+Notes: Small cozy room tileset.

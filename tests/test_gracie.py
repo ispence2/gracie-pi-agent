@@ -57,7 +57,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.7.6")
+        self.assertEqual(server.VERSION, "6.10.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -661,7 +661,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.7.6")
+        self.assertEqual(res["ui_version"], "6.10.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -982,7 +982,10 @@ class TestGracieV280(unittest.TestCase):
             # Real interactions
             res, c1 = world_sim.interact(_db, "brew_cafecito", {}, actor="isaac")
             self.assertEqual(c1, 200)
-            self.assertEqual(res["state"]["room"], "cafecito")
+            # Isaac's action never moves or rewrites Gracie; the coffee still brews.
+            self.assertEqual((res["state"]["room"], res["state"]["activity"], res["state"]["gracie_item_id"]),
+                             (snap["state"]["room"], snap["state"]["activity"], snap["state"]["gracie_item_id"]))
+            self.assertEqual([it["state"] for it in res["items"] if it["sprite_key"] == "espresso_machine"][0], "brewing")
             res2, c2 = world_sim.interact(_db, "drop_gift", {"name": "Neon Bonsai", "icon": "🪴", "note": "For your desk"}, actor="isaac")
             self.assertEqual(c2, 200)
             self.assertTrue(any(it["name"] == "Neon Bonsai" for it in res2["items"]))
@@ -3008,7 +3011,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 3: Standing wants and a continuous life", doc)
         self.assertIn("built in v6.7.0", doc)
-        self.assertEqual(server.VERSION, "6.7.6")
+        self.assertEqual(server.VERSION, "6.10.0")
 
     def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
         import life, world_sim, memory_mind
@@ -3081,8 +3084,10 @@ class TestStep3ContinuousLife(unittest.TestCase):
         import world_sim, autonomy, memory_mind, life
         from datetime import datetime, timedelta
         from unittest import mock
-        # Moving as Gracie herself (Isaac is not in the loft) does not create an Isaac reaction cue.
-        world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
+        # Taps outside the loft are blocked: no walking, no cue, no change to Gracie.
+        out_res, out_code = world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
+        self.assertEqual(out_code, 403)
+        self.assertFalse(out_res["ok"])
         self.assertEqual(world_sim.pending_cues(server.db), [])
         with server.db() as c:
             prev_thought = c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0]
@@ -3302,36 +3307,39 @@ class TestStep3ContinuousLife(unittest.TestCase):
         s3 = world_sim.get_world_snapshot(server.db)
         self.assertEqual((s3["state"]["gracie_item_id"], s3["state"]["gracie_pose"]), (0, ""))
         self.assertIn("Just finished", s3["state"]["activity"])
-        # Isaac enters and uses real items. The couch seats him, the TV turns on, the bed lays him down.
+        # Isaac enters and uses real items. His taps never move, pose, or rewrite Gracie.
+        gkeys = ("room", "target_x", "target_y", "activity", "thought", "energy", "vibe",
+                 "curiosity", "cafecito", "gracie_item_id", "gracie_pose")
+        g_before = {k: s3["state"][k] for k in gkeys}
         world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
         r1, c1 = world_sim.interact(server.db, "use_appliance", {"id": bykey["lounge_couch"]["id"]}, actor="isaac")
         self.assertEqual(c1, 200)
         st = r1["state"]
-        self.assertEqual((st["isaac_item_id"], st["isaac_pose"], st["gracie_item_id"], st["gracie_pose"]),
-                         (bykey["lounge_couch"]["id"], "sit", bykey["lounge_couch"]["id"], "sit"))
-        self.assertIn("Relaxing on Lounge Couch", st["activity"])
-        self.assertEqual([it["used_by"] for it in r1["items"] if it["sprite_key"] == "lounge_couch"][0], "both")
+        self.assertEqual((st["isaac_item_id"], st["isaac_pose"]), (bykey["lounge_couch"]["id"], "sit"))
+        self.assertEqual({k: st[k] for k in gkeys}, g_before)
+        self.assertEqual([it["used_by"] for it in r1["items"] if it["sprite_key"] == "lounge_couch"][0], "isaac")
         r2, c2 = world_sim.interact(server.db, "use_appliance", {"id": bykey["crt_tv"]["id"]}, actor="isaac")
         self.assertEqual(c2, 200)
         st2 = r2["state"]
         self.assertEqual((st2["tv_on"], st2["isaac_item_id"], st2["isaac_pose"]), (1, bykey["lounge_couch"]["id"], "sit"))
-        self.assertIn("on Vintage CRT TV", st2["activity"])
+        self.assertEqual({k: st2[k] for k in gkeys}, g_before)
         tvrec = [it for it in r2["items"] if it["sprite_key"] == "crt_tv"][0]
         self.assertEqual(tvrec["state"], "on")
         self.assertIn("Vintage CRT TV", world_sim.pending_cues(server.db)[-1]["cue"])
         r3, c3 = world_sim.interact(server.db, "use_appliance", {"id": bykey["loft_bed"]["id"]}, actor="isaac")
         self.assertEqual(c3, 200)
         self.assertEqual((r3["state"]["isaac_item_id"], r3["state"]["isaac_pose"]), (bykey["loft_bed"]["id"], "lie"))
-        self.assertIn("Resting on Cozy Loft Bed", r3["state"]["activity"])
+        self.assertEqual({k: r3["state"][k] for k in gkeys}, g_before)
         r4, c4 = world_sim.interact(server.db, "use_appliance", {"id": bykey["desk_terminal"]["id"], "value": "Synth Patch IDE"}, actor="isaac")
         self.assertEqual(c4, 200)
         self.assertEqual((r4["state"]["isaac_item_id"], r4["state"]["isaac_pose"], r4["state"]["computer_app"]),
                          (bykey["desk_terminal"]["id"], "sit", "Synth Patch IDE"))
-        self.assertIn("Working at BlackPi2 Core: Synth Patch IDE", r4["state"]["activity"])
+        self.assertEqual({k: r4["state"][k] for k in gkeys}, g_before)
         self.assertIn("Isaac opened Synth Patch IDE on the BlackPi2 Core.", world_sim.pending_cues(server.db)[-1]["cue"])
-        # Leaving the loft clears his seat.
+        # Leaving the loft clears his seat and still leaves Gracie untouched.
         r5, _ = world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
         self.assertEqual((r5["state"]["isaac_item_id"], r5["state"]["isaac_pose"]), (0, ""))
+        self.assertEqual({k: r5["state"][k] for k in gkeys}, g_before)
         # Reading sits on the couch; sleep lies on the bed; waking gets her up.
         world_sim.start_intention(server.db, "Read a chapter", "", "read", duration_min=12, now=t0)
         sr = world_sim.get_world_snapshot(server.db)
@@ -3361,6 +3369,70 @@ class TestStep3ContinuousLife(unittest.TestCase):
             self.assertIn(needle, js)
         for needle in (".loft-item-use", ".loft-item-used", ".loft-item-fn"):
             self.assertIn(needle, css)
+
+
+    def test_v677_loft_taps_keep_gracie_free(self):
+        import world_sim
+        snap0 = world_sim.get_world_snapshot(server.db)
+        bykey = {it["sprite_key"]: it for it in snap0["items"]}
+        gkeys = ("room", "target_x", "target_y", "activity", "thought", "energy", "vibe",
+                 "curiosity", "cafecito", "gracie_item_id", "gracie_pose")
+        def gstate():
+            s = world_sim.get_world_snapshot(server.db)["state"]
+            return {k: s[k] for k in gkeys}
+        g0 = gstate()
+        # Outside the loft: taps cannot move her, use her stuff, or poke her.
+        for act, payload in (("move_to", {"x": 22, "y": 38}),
+                             ("use_appliance", {"id": bykey["lounge_couch"]["id"]}),
+                             ("tap_gracie", {})):
+            res, code = world_sim.interact(server.db, act, payload, actor="isaac")
+            self.assertEqual(code, 403, (act, res))
+            self.assertFalse(res["ok"])
+        self.assertEqual(gstate(), g0)
+        # Come over. Gracie keeps her own room, activity, thought, needs, and pose.
+        entered, code = world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        self.assertEqual(code, 200)
+        self.assertEqual(entered["state"]["isaac_present"], 1)
+        self.assertEqual(gstate(), g0)
+        # Inside: tapping the couch seats Isaac only. Gracie stays free.
+        r1, c1 = world_sim.interact(server.db, "use_appliance", {"id": bykey["lounge_couch"]["id"]}, actor="isaac")
+        self.assertEqual(c1, 200)
+        self.assertEqual((r1["state"]["isaac_item_id"], r1["state"]["isaac_pose"]),
+                         (bykey["lounge_couch"]["id"], "sit"))
+        self.assertEqual([it["used_by"] for it in r1["items"] if it["sprite_key"] == "lounge_couch"][0], "isaac")
+        self.assertEqual(gstate(), g0)
+        # Floor taps move Isaac only. Loft controls change things, never Gracie.
+        r2, c2 = world_sim.interact(server.db, "move_to", {"x": 22, "y": 76}, actor="isaac")
+        self.assertEqual(c2, 200)
+        self.assertEqual((r2["state"]["isaac_room"], r2["state"]["isaac_x"], r2["state"]["isaac_y"]), ("synth", 22.0, 76.0))
+        self.assertEqual(gstate(), g0)
+        for act, payload in (("brew_cafecito", {}), ("use_device", {"device": "tv"}),
+                             ("toggle_music", {}), ("cycle_lighting", {"lighting": "midnight"})):
+            r, code = world_sim.interact(server.db, act, payload, actor="isaac")
+            self.assertEqual(code, 200, (act, r))
+            self.assertEqual(gstate(), g0, act)
+        # Shared hangout still works when Isaac starts it inside the loft.
+        rh, ch = world_sim.interact(server.db, "hangout", {"activity": "tv"}, actor="isaac")
+        self.assertEqual(ch, 200)
+        self.assertEqual((rh["state"]["gracie_item_id"], rh["state"]["isaac_item_id"],
+                          rh["state"]["gracie_pose"], rh["state"]["isaac_pose"]),
+                         (bykey["lounge_couch"]["id"], bykey["lounge_couch"]["id"], "sit", "sit"))
+        gh = gstate()
+        rleave, cl = world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        self.assertEqual(cl, 200)
+        self.assertEqual(rleave["state"]["isaac_present"], 0)
+        self.assertEqual(gstate(), gh)
+        # Frontend: taps and controls are locked outside; no tap controls Gracie.
+        js = _src(ROOT, "static", "app.js")
+        html = _src(ROOT, "static", "index.html")
+        css = _src(ROOT, "static", "app.css")
+        self.assertNotIn("tap_gracie", js)
+        self.assertIn('if (!st.isaac_present) {', js)
+        self.assertIn('if (action !== "visit_toggle" && !(stNow && stNow.isaac_present)) {', js)
+        self.assertIn("Tap an item to use it. Gracie stays free.", js)
+        self.assertIn("Gracie is doing her own thing", js + html)
+        self.assertIn("loft-locked", js + html + css)
+        self.assertIn('toast("Gracie is doing her own thing 💜")', js)
 
 
 class TestSelfUpdate(unittest.TestCase):
@@ -3837,6 +3909,401 @@ class TestChatEditAndScroll(unittest.TestCase):
         self.assertNotIn("content-visibility:auto", css.replace(" ", ""))
         self.assertIn(".msg{content-visibility:visible}", css)
         self.assertIn(".edit-bar", css)
+
+
+
+class TestLoftInventoriesAndArcade(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.mkdtemp()
+        self.old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(self.td, "v680.db")
+        for name in sorted(dir(server)):
+            if name.startswith("init_") and callable(getattr(server, name)):
+                try:
+                    getattr(server, name)()
+                except TypeError:
+                    pass
+
+    def tearDown(self):
+        server.DB_PATH = self.old_db
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def test_v680_inventories_media_and_arcade_backend(self):
+        import world_sim
+        snap0 = world_sim.get_world_snapshot(server.db)
+        self.assertEqual(len(snap0["music_tracks"]), 16)
+        self.assertEqual(len(snap0["books"]), 16)
+        self.assertEqual(len(snap0["tv_channels"]), 12)
+        self.assertIn("Dark Synth Vinyl", snap0["music_tracks"])
+        invs = {i["key"]: i for i in snap0["inventories"]}
+        self.assertEqual(set(invs), {"bookshelf", "record_crate", "snack_pantry", "game_shelf", "keepsake_trunk"})
+        self.assertGreaterEqual(len(invs["bookshelf"]["items"]), 16)
+        self.assertGreaterEqual(len(invs["record_crate"]["items"]), 16)
+        self.assertGreaterEqual(len(invs["snack_pantry"]["items"]), 5)
+        self.assertGreaterEqual(len(invs["game_shelf"]["items"]), 4)
+        self.assertGreaterEqual(len(invs["keepsake_trunk"]["items"]), 4)
+        for k in ("book_nook", "reading_lamp", "neon_jukebox", "film_projector", "cafe_table",
+                  "snack_pantry", "game_shelf", "keepsake_trunk", "comic_spinner", "arcade_stool", "pinball_table"):
+            self.assertIn(k, world_sim.LOFT_CATALOG)
+        for k in ("empanada_batch", "pixel_marquee", "cafe_dominoes", "arcade_cart"):
+            self.assertIn(k, world_sim.CRAFT_RECIPES)
+        # Seed only runs once even after re-init.
+        world_sim.init_world_db(server.db)
+        self.assertEqual(len(world_sim.get_world_snapshot(server.db)["inventories"][0]["items"]), 16)
+        # Browse/search an inventory.
+        r, code = world_sim.interact(server.db, "browse_inventory", {"container": "bookshelf", "query": "dune"}, actor="gracie")
+        self.assertEqual(code, 200)
+        self.assertEqual(r["inventory_total"], 1)
+        self.assertIn("Dune", r["inventory_matches"][0]["name"])
+        # Gracie uses a book, a record, and a snack from her inventories.
+        book = next(x for x in invs["bookshelf"]["items"] if "Neuromancer" in x["name"])
+        rec = next(x for x in invs["record_crate"]["items"] if x["kind"] == "music")
+        snack = invs["snack_pantry"]["items"][0]
+        rb, cb = world_sim.interact(server.db, "use_inventory", {"id": book["id"]}, actor="gracie")
+        self.assertEqual(cb, 200)
+        self.assertIn("Neuromancer", rb["state"]["current_book"])
+        rm, cm = world_sim.interact(server.db, "use_inventory", {"id": rec["id"]}, actor="gracie")
+        self.assertEqual(cm, 200)
+        self.assertEqual(rm["state"]["now_playing"], rec["name"])
+        self.assertEqual(rm["state"]["music_on"], 1)
+        q0 = snack["qty"]
+        rs, cs = world_sim.interact(server.db, "use_inventory", {"id": snack["id"]}, actor="gracie")
+        self.assertEqual(cs, 200)
+        snack_rows = [x for i in rs["inventories"] if i["key"] == "snack_pantry" for x in i["items"]]
+        self.assertEqual(next(x for x in snack_rows if x["id"] == snack["id"])["qty"], q0 - 1)
+        # Outside the loft: inventory and arcade actions are blocked.
+        for act, payload in (("browse_inventory", {"container": "bookshelf"}),
+                             ("use_inventory", {"id": book["id"]}),
+                             ("store_item", {"id": snap0["items"][0]["id"]}),
+                             ("take_item", {"id": 1}),
+                             ("arcade_score", {"score": 7})):
+            _, code = world_sim.interact(server.db, act, payload, actor="isaac")
+            self.assertEqual(code, 403, act)
+        # Enter, store a floor item, and take it back out.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        it = next(x for x in snap0["items"] if x["sprite_key"] == "casio_sa2")
+        r_st, c_st = world_sim.interact(server.db, "store_item", {"id": it["id"]}, actor="isaac")
+        self.assertEqual(c_st, 200)
+        self.assertFalse(any(x["id"] == it["id"] for x in r_st["items"]))
+        crate = next(i for i in r_st["inventories"] if i["key"] == "record_crate")
+        stored = next(x for x in crate["items"] if x["kind"] == "item" and x["name"] == it["name"])
+        r_tk, c_tk = world_sim.interact(server.db, "take_item", {"id": stored["id"]}, actor="isaac")
+        self.assertEqual(c_tk, 200)
+        self.assertTrue(any(x["name"] == it["name"] for x in r_tk["items"]))
+        # Arcade needs the cabinet first.
+        r_no, c_no = world_sim.interact(server.db, "arcade_score", {"score": 9}, actor="isaac")
+        self.assertEqual(c_no, 400)
+        self.assertFalse(r_no["ok"])
+        r_buy, c_buy = world_sim.interact(server.db, "buy_item", {"item_key": "arcade_cab"}, actor="gracie")
+        self.assertEqual(c_buy, 200)
+        gkeys = ("room", "target_x", "target_y", "activity", "thought", "energy", "vibe",
+                 "curiosity", "cafecito", "gracie_item_id", "gracie_pose")
+        def gstate():
+            s = world_sim.get_world_snapshot(server.db)["state"]
+            return {k: s[k] for k in gkeys}
+        g0 = gstate()
+        sparks0 = world_sim.get_world_snapshot(server.db)["state"]["sparks"]
+        r_hi, c_hi = world_sim.interact(server.db, "arcade_score", {"score": 14}, actor="isaac")
+        self.assertEqual(c_hi, 200)
+        self.assertEqual(r_hi["state"]["arcade_high_score"], 14)
+        self.assertGreater(r_hi["state"]["sparks"], sparks0)
+        self.assertEqual(gstate(), g0)
+        r_lo, c_lo = world_sim.interact(server.db, "arcade_score", {"score": 3}, actor="isaac")
+        self.assertEqual(c_lo, 200)
+        self.assertEqual(r_lo["state"]["arcade_high_score"], 14)
+        # Context and tool schema tell Gracie about the new systems.
+        ctx = world_sim.build_world_context(server.db)
+        self.assertIn("Loft inventories you can go through", ctx)
+        self.assertIn("Neon Paddle", ctx)
+        self.assertIn("Dark Synth Vinyl", ctx)
+        cctx = world_sim.build_chat_loft_context(server.db)
+        self.assertIn("Your loft inventories", cctx)
+        self.assertIn("Neon Paddle", cctx)
+        ab = _src(ROOT, "abilities.py")
+        for needle in ('"browse_inventory"', '"use_inventory"', '"store_item"', '"take_item"', '"arcade_score"', "LOFT_INVENTORIES"):
+            self.assertIn(needle, ab)
+
+    def test_v680_frontend_arcade_and_controls_wired(self):
+        js = _src(ROOT, "static", "app.js")
+        html = _src(ROOT, "static", "index.html")
+        css = _src(ROOT, "static", "app.css")
+        for i in ("wPickMusic", "wPickTv", "wPickBook", "worldInventoryBox", "wBtnArcadeGame",
+                  "arcadeModal", "arcadeCanvas", "arcadeStart", "arcadeClose", "arcadeHighTxt"):
+            self.assertIn('id="%s"' % i, html)
+        for needle in ("function arcadeDraw", "function arcadeTick", "function openArcadeGame",
+                       "function startArcadeRally", "function closeArcadeGame", "arcade_score",
+                       "use_inventory", "store_item", "take_item",
+                       "w-inv-use", "w-inv-take", "w-store-item", "wPickMusic", "wPickTv", "wPickBook"):
+            self.assertIn(needle, js)
+        self.assertIn(".arcade-modal", css)
+        self.assertIn(".loft-inv-item", css)
+        lg = _src(ROOT, "local_guard.py")
+        for word in ("inventory", "arcade", "paddle"):
+            self.assertIn(word, lg)
+        self.assertIn("browse_inventory", _src(ROOT, "mood_engine.py"))
+
+class TestStep4WakeOnWhatMatters(unittest.TestCase):
+    """Step 4: wake-worthy events, batching and rate limits, and learning from results."""
+
+    def setUp(self):
+        self.td = tempfile.mkdtemp()
+        self.old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(self.td, "step4.db")
+        server.init_db()
+        server.init_v23()
+        self.settings = dict(server.DEFAULT_SETTINGS)
+        self.settings.update({"autonomy_mode": "auto", "agent_turn_interval_min": 10,
+                              "cloud_daily_cap_usd": 1.0, "dream_hour": 3})
+
+    def tearDown(self):
+        server.DB_PATH = self.old_db
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def test_v690_wake_worthy_events_from_life_and_quiet_hours(self):
+        import world_sim, life, wake, autonomy
+        from datetime import datetime, timedelta
+        from unittest import mock
+        t0 = datetime(2026, 12, 29, 9, 0, 0)
+        p = life.create_project(server.db, "Make a lo-fi loop", "I said I would try it", "Pick a beat", now=t0)
+        world_sim.start_intention(server.db, "Pick a drum beat", "Step for the track", "work", duration_min=5,
+                                  now=t0, project_id=p["id"])
+        world_sim.sim_tick(server.db, now=t0 + timedelta(minutes=6), quiet=False)
+        evs = wake.pending(server.db)
+        self.assertTrue(any(e["kind"] == "project" and "Make a lo-fi loop" in e["detail"]
+                            and e["priority"] >= 1 and e["source"] == "project" for e in evs), evs)
+        self.assertEqual(life.get_project(server.db, p["id"])["progress"], 20)
+        world_sim.mark_events_seen(server.db)
+        # A finished plain intention stays in the loft log and does not wake her.
+        world_sim.start_intention(server.db, "Rest a little", "Tired", "rest", duration_min=5, now=t0)
+        world_sim.sim_tick(server.db, now=t0 + timedelta(minutes=6), quiet=False)
+        self.assertEqual(wake.pending(server.db), [])
+        with server.db() as c:
+            loft_rows = c.execute("SELECT kind, important FROM world_events WHERE kind='loft'").fetchall()
+        self.assertTrue(loft_rows and all(int(r["important"]) == 0 for r in loft_rows))
+        # A due reminder wakes her once and still sends its push.
+        with server.db() as c:
+            c.execute("INSERT INTO reminders(title, due_at) VALUES('Take meds', datetime('now','localtime','-5 minutes'))")
+        pushes, calls = [], []
+        vit = lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+
+        def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", **kw):
+            calls.append(trigger)
+            return {"ok": True, "kind": "rest"}
+
+        with mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn), \
+             mock.patch.object(autonomy, "run_proactive_checkin", return_value={"sent": False}), \
+             mock.patch.object(autonomy, "run_dream_cycle", return_value={"ok": True}):
+            tick = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit,
+                                               ntfy_fn=lambda s, t, m: pushes.append((t, m)))
+        self.assertEqual(tick["fired_reminders"], 1)
+        self.assertEqual(pushes[0], ("Gracie Reminder", "Take meds"))
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("event:reminder:"), calls)
+        self.assertIn("event_wake", tick["actions"])
+        self.assertTrue(any(e["kind"] == "reminder" and "Take meds" in e["detail"] for e in wake.pending(server.db)))
+        # Marking only the seen ids keeps an event that arrived during the wake unseen.
+        evs2 = wake.pending(server.db)
+        world_sim.push_event(server.db, "isaac", "Isaac left you a note: later", 1, source="isaac")
+        world_sim.mark_events_seen(server.db, ids=[evs2[0]["id"]])
+        left = wake.pending(server.db)
+        self.assertEqual([e["detail"] for e in left], ["Isaac left you a note: later"])
+
+    def test_v690_batch_one_visit_wake_and_rate_limits(self):
+        import world_sim, wake, autonomy
+        from datetime import datetime, timedelta
+        from unittest import mock
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        world_sim.interact(server.db, "visit_toggle", {"present": False}, actor="isaac")
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        world_sim.interact(server.db, "leave_note", {"note": "Come see the balcony"}, actor="isaac")
+        world_sim.interact(server.db, "drop_gift", {"name": "Vinyl record", "icon": "💿", "note": "For you"}, actor="isaac")
+        evs = wake.pending(server.db)
+        self.assertEqual(len(evs), 3, evs)   # repeated visits group into one event
+        self.assertEqual(sum(1 for e in evs if e["detail"] == "Isaac walked into your loft"), 1)
+        self.assertTrue(wake.trigger_for(evs).startswith("event:isaac:"))
+        self.assertIn("(+2 more)", wake.trigger_for(evs))
+        base = datetime.now().replace(microsecond=0)
+        clock = {"now": base}
+        calls = []
+        vit = lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+
+        def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", **kw):
+            calls.append(trigger)
+            world_sim.mark_events_seen(db_fn)
+            autonomy.set_state(db_fn, "last_agent_turn_at", clock["now"].strftime("%Y-%m-%d %H:%M:%S"))
+            autonomy.set_state(db_fn, "last_wake_ok", "1")
+            return {"ok": True, "kind": "rest"}
+
+        def tick_at(dt):
+            clock["now"] = dt
+            return autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, now=dt)
+
+        with mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn), \
+             mock.patch.object(autonomy, "run_proactive_checkin", return_value={"sent": False}), \
+             mock.patch.object(autonomy, "run_dream_cycle", return_value={"ok": True}):
+            # One batch (visit + note + gift) makes one wake, not three.
+            tick1 = tick_at(base)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].startswith("event:isaac:"), calls)
+            self.assertIn("(+2 more)", calls[0])
+            self.assertIn("event_wake", tick1["actions"])
+            self.assertEqual(wake.pending(server.db), [])
+            # The cooldown holds: a new note 30 seconds later does not wake her again yet.
+            world_sim.interact(server.db, "leave_note", {"note": "Second note"}, actor="isaac")
+            tick_at(base + timedelta(seconds=30))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(wake.pending(server.db)), 1)
+            # After the cooldown, one event wakes her once and keeps the single-event trigger form.
+            tick2 = tick_at(base + timedelta(seconds=121))
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(calls[1].startswith("event:isaac:"), calls)
+            self.assertIn("event_wake", tick2["actions"])
+            # The daily event wake cap stops extra event wakes; the event waits unseen.
+            self.settings["event_wake_daily_max"] = 2
+            world_sim.interact(server.db, "leave_note", {"note": "Third note"}, actor="isaac")
+            tick_at(base + timedelta(seconds=300))
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(wake.pending(server.db)), 1)
+            self.assertEqual(wake.count_event_wakes_today(server.db), 2)
+            # Raising the cap lets the waiting event wake her once.
+            self.settings["event_wake_daily_max"] = 24
+            tick_at(base + timedelta(seconds=400))
+            self.assertEqual(len(calls), 3)
+            self.assertTrue(calls[2].startswith("event:isaac:"), calls)
+
+    def test_v690_tool_results_errors_memories_and_project_updates(self):
+        import json as _j, autonomy, world_sim, wake, life, memory_mind
+        from datetime import datetime
+        from unittest import mock
+        p = life.create_project(server.db, "Write a synth patch", "Curiosity", "Test the filter", now=datetime.now())
+        schema = [
+            {"type": "function", "function": {"name": "manage_lists", "description": "Manage lists",
+             "parameters": {"type": "object", "properties": {"action": {"type": "string"}}, "required": ["action"]}}},
+            {"type": "function", "function": {"name": "web_search", "description": "Web search",
+             "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+        ]
+
+        def runner(name, args, settings):
+            if name == "manage_lists":
+                return {"name": name, "args": args, "ok": True, "data": {"items": ["buy beans"]}}
+            return {"name": name, "args": args, "ok": False, "error": "search index offline"}
+
+        prompts = []
+        replies = [
+            _j.dumps({"tools": [{"name": "manage_lists", "args": {"action": "list"}},
+                                {"name": "web_search", "args": {"query": "synth filter"}}],
+                      "intention": {"action": "rest", "what": "Rest a bit", "why": "I did enough for now"}}),
+            _j.dumps({"tools": [{"name": "manage_lists", "args": {"action": "add", "item": "buy beans"}}],
+                      "intention": {"action": "step_project", "project_id": p["id"], "step": "Tested the filter",
+                                    "next_step": "Add resonance", "why": "Heard it working"}}),
+        ]
+
+        def fake_llm(prompt, settings, **kw):
+            prompts.append(prompt)
+            return replies[len(prompts) - 1], "mock"
+
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+            o1 = autonomy.run_agent_turn(server.db, self.settings, trigger="heartbeat_timer",
+                                         tool_runner_fn=runner, tool_schemas_fn=lambda: schema)
+            evs = wake.pending(server.db)
+            self.assertTrue(any(e["kind"] == "error" and "search index offline" in e["detail"]
+                                and e["priority"] >= 1 for e in evs), evs)
+            all_res = world_sim.unseen_events(server.db, important_only=False, limit=20)
+            self.assertTrue(any(e["kind"] == "result" and "manage_lists" in e["detail"]
+                                and int(e["priority"]) == 0 for e in all_res), all_res)
+            o2 = autonomy.run_agent_turn(server.db, self.settings, trigger="event:error:search index offline",
+                                         tool_runner_fn=runner, tool_schemas_fn=lambda: schema)
+        self.assertTrue(o1["ok"], o1)
+        self.assertIn("When an event or a past tool call shows an error", prompts[0])
+        self.assertIn("search index offline", prompts[1])
+        self.assertIn("What your hands did last wake", prompts[1])
+        proj = life.get_project(server.db, p["id"])
+        self.assertEqual(proj["progress"], 20)
+        self.assertIn("Tested the filter", proj["last_step"])
+        self.assertIn("manage_lists", proj["last_step"])
+        mems_err = memory_mind.recall_relevant_memories(server.db, "search index offline", limit=8, bump_recall=False)
+        self.assertTrue(any("search index offline" in m["content"] for m in mems_err))
+        mems_ok = memory_mind.recall_relevant_memories(server.db, "manage_lists", limit=8, bump_recall=False)
+        self.assertTrue(any("manage_lists" in m["content"] and "worked" in m["content"] for m in mems_ok))
+        tl_kinds = [x["kind"] for x in life.list_timeline(server.db, limit=40)]
+        self.assertIn("tool_result", tl_kinds)
+        self.assertIn("tool_error", tl_kinds)
+        self.assertEqual([e for e in wake.pending(server.db) if e["kind"] == "error"], [])
+        self.assertEqual(str(autonomy.get_state_all(server.db).get("last_wake_ok")), "1")
+
+    def test_v690_wake_errors_come_back_and_do_not_loop(self):
+        import autonomy, wake
+        from datetime import datetime, timedelta
+        from unittest import mock
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=RuntimeError("model offline")):
+            out = autonomy.run_agent_turn(server.db, self.settings, trigger="heartbeat_timer")
+        self.assertFalse(out["ok"])
+        self.assertEqual(str(autonomy.get_state_all(server.db).get("last_wake_ok")), "0")
+        evs = wake.pending(server.db)
+        self.assertTrue(any(e["kind"] == "error" and "model offline" in e["detail"] for e in evs), evs)
+        # While the last wake failed, error events do not trigger an immediate event wake loop.
+        self.assertEqual(wake.select_eligible(evs, last_wake_ok=False, error_ready=True), [])
+        # Once a wake works again, the error can wake her once, then the 15-minute cooldown holds.
+        self.assertTrue(wake.select_eligible(evs, last_wake_ok=True, error_ready=True))
+        self.assertEqual(wake.select_eligible(evs, last_wake_ok=True, error_ready=False), [])
+        t = datetime.now()
+        self.assertFalse(wake.error_cooldown_ready(t.strftime("%Y-%m-%d %H:%M:%S"), now=t + timedelta(minutes=5)))
+        self.assertTrue(wake.error_cooldown_ready(t.strftime("%Y-%m-%d %H:%M:%S"), now=t + timedelta(minutes=16)))
+        normal = [{"kind": "isaac", "source": "isaac", "priority": 1, "detail": "Isaac left you a note"}]
+        self.assertEqual(len(wake.select_eligible(normal, last_wake_ok=True, error_ready=False)), 1)
+        # Heartbeat holds error-only wakes after a failed wake and stays quiet.
+        autonomy.set_state(server.db, "last_wake_ok", "0")
+        autonomy.set_state(server.db, "last_agent_turn_at", (t - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S"))
+        calls = []
+        vit = lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+
+        def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", **kw):
+            calls.append(trigger)
+            return {"ok": True, "kind": "rest"}
+
+        with mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn), \
+             mock.patch.object(autonomy, "run_proactive_checkin", return_value={"sent": False}), \
+             mock.patch.object(autonomy, "run_dream_cycle", return_value={"ok": True}):
+            autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, now=t)
+        self.assertEqual(calls, [])
+
+    def test_v690_status_settings_ui_and_docs(self):
+        import json as _j, threading, urllib.request, world_sim
+        from http.server import ThreadingHTTPServer
+        world_sim.interact(server.db, "leave_note", {"note": "Hello from the test"}, actor="isaac")
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            with urllib.request.urlopen(base + "/api/autonomy", timeout=5) as resp:
+                st = _j.loads(resp.read().decode())
+            for key in ("wake_events", "event_wakes_today", "event_wake_daily_max", "last_wake_ok"):
+                self.assertIn(key, st)
+            self.assertTrue(any(e["kind"] == "isaac" and "Hello from the test" in e["detail"] for e in st["wake_events"]))
+            req = urllib.request.Request(base + "/api/autonomy/config",
+                                         data=_j.dumps({"event_wake_cooldown_sec": 180, "event_wake_daily_max": 12}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                st2 = _j.loads(resp.read().decode())
+            self.assertEqual(st2["config"]["event_wake_cooldown_sec"], 180)
+            self.assertEqual(st2["config"]["event_wake_daily_max"], 12)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        cfg = autonomy.get_autonomy_config({"event_wake_cooldown_sec": 5, "event_wake_daily_max": 0})
+        self.assertEqual((cfg["event_wake_cooldown_sec"], cfg["event_wake_daily_max"]), (30, 1))
+        server.save_settings({"event_wake_cooldown_sec": 180, "event_wake_daily_max": 12})
+        saved = server.get_settings()
+        self.assertEqual((saved["event_wake_cooldown_sec"], saved["event_wake_daily_max"]), (180, 12))
+        js = _src(ROOT, "static", "app.js")
+        for needle in ("wake_events", "Wake-worthy now", "event_wakes_today", "Empty hours stay quiet"):
+            self.assertIn(needle, js)
+        doc = _src(ROOT, "docs", "autonomy-design.md")
+        self.assertIn("Step 4: Wake on what matters, and learn from results", doc)
+        self.assertIn("built in v6.10.0", doc)
+        self.assertIn("v6.10.0", _src(ROOT, "README.md"))
+        self.assertEqual(server.VERSION, "6.10.0")
 
 
 class FakeRespStub:

@@ -1,0 +1,7 @@
+Pack: Granny's House
+Author: congusbongus
+Source: https://opengameart.org/content/grannys-house
+License: CC0 1.0 (public domain)
+Credit line: congusbongus - not required
+Downloaded: 2026-12-29
+Notes: 32x32 spritesheets: granny, cat, house interior tiles.

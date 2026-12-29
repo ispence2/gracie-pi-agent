@@ -20,6 +20,7 @@ import world_sim
 import local_guard
 import mood_engine
 import life
+import wake
 from datetime import datetime, timedelta
 
 DEFAULT_CONFIG = {
@@ -32,6 +33,8 @@ DEFAULT_CONFIG = {
     "agent_turn_interval_min": 10,    # v6.3.0: wake and choose an intention every ~10m when a cloud brain is ready (30m on local fallback)
     "agent_turn_daily_max": 150,      # Cost guard: max wakes per local day
     "cloud_daily_cap_usd": 0.50,      # One daily cloud wallet cap for every cloud call
+    "event_wake_cooldown_sec": 120,   # Step 4: min seconds between event wakes
+    "event_wake_daily_max": 24,       # Step 4: max wake-worthy event wakes per local day
 }
 
 MAX_WAKE_TOOL_CALLS = 2   # Small limit per wake: her hands are real, but one wake stays cheap.
@@ -186,7 +189,8 @@ def get_autonomy_config(settings):
         cfg["proactive_interval_min"] = max(15, min(720, iv))
     except Exception:
         pass
-    for key, lo, hi in (("free_time_interval_min", 15, 720), ("agent_turn_interval_min", 1, 720), ("agent_turn_daily_max", 10, 2000)):
+    for key, lo, hi in (("free_time_interval_min", 15, 720), ("agent_turn_interval_min", 1, 720), ("agent_turn_daily_max", 10, 2000),
+                        ("event_wake_cooldown_sec", 30, 3600), ("event_wake_daily_max", 1, 500)):
         try:
             if s.get(key) is not None:
                 cfg[key] = max(lo, min(hi, int(s.get(key))))
@@ -1963,6 +1967,16 @@ def _run_wake_tools(db_fn, decision, settings, now=None, trigger="wake", tool_ru
         except Exception:
             pass
         log_autonomy(db_fn, "tool_call", "OK" if ok else "ERROR", f"{name}: {text[:220]}")
+    # Step 4: results and errors become events, timeline rows, and memories.
+    # Errors are wake-worthy so the next wake can respond to them.
+    for r in results:
+        if r.get("name") == "(tool limit)":
+            continue
+        try:
+            _detail = r.get("result") if r.get("ok") else (r.get("error") or r.get("result"))
+            wake.record_result(db_fn, r.get("name"), bool(r.get("ok")), _detail, now=now)
+        except Exception:
+            pass
     return results
 
 
@@ -2020,9 +2034,10 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         pass
     events = []
     try:
-        events = world_sim.unseen_events(db_fn, important_only=False, limit=5)
+        events = world_sim.unseen_events(db_fn, important_only=False, limit=8)
     except Exception:
         pass
+    event_ids = [e.get("id") for e in events if e.get("id")]
     ev_txt = "; ".join(f"[{e.get('kind')}] {e.get('detail')}" for e in events) or "Nothing new happened since your last wake."
     last_txt = _last_wake_outcome(db_fn)
     active = None
@@ -2130,7 +2145,9 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         "Standing wants and body needs compete for real time: a 12 minute read means no coffee in those 12 minutes. "
         "If Isaac or an event interrupts, accept it, finish first, or let it wait. "
         "If you already have an active intention, choose action 'keep' or 'drop', or replace it with a new one. "
-        "Do not pick an action to fill a checklist or to earn points; pick it because a need, a memory, a trait, a project, an open loop, or what just happened pulls you toward it.\n"
+        "Do not pick an action to fill a checklist or to earn points; pick it because a need, a memory, a trait, a project, an open loop, or what just happened pulls you toward it. "
+        "When an event or a past tool call shows an error, respond to it at this wake: retry, work around it, or tell Isaac what failed. "
+        "When a project step or a reminder just finished, notice it and choose what comes next. Empty hours with nothing new are fine: rest or keep your own rhythm.\n"
         "Return ONLY valid JSON:\n"
         "{\"intention\": {\"what\": \"short first-person phrase\", \"why\": \"your real reason\", \"mood\": \"optional mood word\", "
         "\"action\": \"brew|read|vinyl|craft|work|rest|use_device|journal|explore|evolve_trait|message_isaac|sleep|sleep_until_event|keep|drop|start_project|step_project|park_project|finish_project|resume_project\", "
@@ -2190,7 +2207,8 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
                                         ntfy_fn=ntfy_fn, trigger=trigger, tool_summary=tool_summary)
         outcome["engine"] = engine
         if raw:
-            world_sim.mark_events_seen(db_fn)
+            # Only the events in this wake are marked seen. New ones stay unseen for the next wake.
+            world_sim.mark_events_seen(db_fn, ids=event_ids)
         if not outcome.get("sleep_choice") and not outcome.get("next_wake_set"):
             _schedule_default_next_wake(db_fn, settings, now=now)
     except Exception as e:
@@ -2198,6 +2216,10 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         outcome["detail"] = str(e)[:160]
         try:
             _schedule_default_next_wake(db_fn, settings, now=now)
+        except Exception:
+            pass
+        try:
+            wake.record_wake_error(db_fn, e, context=f"trigger={trigger}", now=now)
         except Exception:
             pass
         try:
@@ -2262,8 +2284,13 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
                    tool_runner_fn=None, tool_schemas_fn=None, tool_text_fn=None):
     """Wrapper around the agent turn: never raises, resets mind_state/activity and returns ok=False on failure."""
     try:
-        return _run_agent_turn(db_fn, settings, api_key=api_key, ollama_url=ollama_url, ntfy_fn=ntfy_fn, trigger=trigger,
-                               tool_runner_fn=tool_runner_fn, tool_schemas_fn=tool_schemas_fn, tool_text_fn=tool_text_fn)
+        res = _run_agent_turn(db_fn, settings, api_key=api_key, ollama_url=ollama_url, ntfy_fn=ntfy_fn, trigger=trigger,
+                              tool_runner_fn=tool_runner_fn, tool_schemas_fn=tool_schemas_fn, tool_text_fn=tool_text_fn)
+        try:
+            set_state(db_fn, "last_wake_ok", "1" if isinstance(res, dict) and res.get("ok") else "0")
+        except Exception:
+            pass
+        return res
     except Exception as e:
         try:
             set_state(db_fn, "mind_state", "IDLE")
@@ -2271,8 +2298,10 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
             # Mark the attempt so a failed wake waits for the next interval instead of retrying every 60 s.
             now_fail = datetime.now()
             set_state(db_fn, "last_agent_turn_at", now_fail.strftime("%Y-%m-%d %H:%M:%S"))
+            set_state(db_fn, "last_wake_ok", "0")
             _schedule_default_next_wake(db_fn, settings, now=now_fail)
             log_autonomy(db_fn, "agent_turn", "ERROR", f"{trigger}: {str(e)[:150]}")
+            wake.record_wake_error(db_fn, e, context=f"trigger={trigger}", now=now_fail)
             record_mind_feed(db_fn, trigger=trigger, kind="error", choice="wake failed", result=str(e)[:240], next_wake=_next_wake_text(db_fn, settings), role="living")
         except Exception:
             pass
@@ -2340,7 +2369,7 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
         tf = somatic.get("temp_f")
         if tf is not None and float(tf) >= 176:
             if not get_state_all(db_fn).get("last_heat_alert"):
-                world_sim.push_event(db_fn, "alert", f"Your Pi body is running hot ({tf}°F CPU)", 1)
+                world_sim.push_event(db_fn, "alert", f"Your Pi body is running hot ({tf}°F CPU)", 1, source="alert", batch_key="heat_alert")
                 set_state(db_fn, "last_heat_alert", "1")
         elif get_state_all(db_fn).get("last_heat_alert"):
             set_state(db_fn, "last_heat_alert", "")
@@ -2372,6 +2401,7 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
 
     # 2. Check due reminders (instant push via ntfy)
     fired_reminders = 0
+    fired_list = []
     try:
         with db_fn() as c:
             due = c.execute(
@@ -2382,10 +2412,18 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
                     ntfy_fn(settings, "Gracie Reminder", r["title"])
                 c.execute("UPDATE reminders SET notified=1 WHERE id=?", (r["id"],))
                 fired_reminders += 1
+                fired_list.append((r["id"], r["title"]))
         if fired_reminders:
             log_autonomy(db_fn, "reminder", "FIRED", f"count={fired_reminders}")
     except Exception:
-        pass
+        fired_list = []
+    # Step 4: a due reminder is wake-worthy (one wake for all reminders due now).
+    for _rid, _rtitle in fired_list:
+        try:
+            world_sim.push_event(db_fn, "reminder", f"Reminder due: {_rtitle}", 1, now=now,
+                                 priority=1, source="reminder", batch_key=f"reminder:{_rid}")
+        except Exception:
+            pass
 
     # 3. ONE WILL LOOP: one scheduler step per tick. Dream, event wake, check-in, or chosen/timer wake.
     # While asleep (timed or until event), the loop makes zero model calls.
@@ -2437,7 +2475,8 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
         last_at = _parse_dt(st.get("last_agent_turn_at") or "")
         last_chat = _parse_dt(st.get("last_user_chat_at") or "")
         chat_free = (not last_chat) or ((now - last_chat).total_seconds() >= 180)
-        ev_gap_ok = (not last_at) or ((now - last_at).total_seconds() >= 120)
+        ev_gap = max(30, int(cfg.get("event_wake_cooldown_sec", 120) or 120))
+        ev_gap_ok = (not last_at) or ((now - last_at).total_seconds() >= ev_gap)
         daily_max = int(cfg.get("agent_turn_daily_max", 150) or 150)
         wakes_today = 0
         try:
@@ -2448,46 +2487,55 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
         except Exception:
             pass
         budget_left = wakes_today < daily_max
-        event_row = None
+        # Step 4: one batch of wake-worthy events becomes one wake. Normal and urgent
+        # events wake her; error events wait after a failed wake or inside their own
+        # cooldown; the cooldown between wakes and the daily cap keep empty hours quiet.
+        pending_evs = []
         try:
-            _evs = world_sim.unseen_events(db_fn, important_only=True, limit=1)
-            event_row = _evs[0] if _evs else None
+            pending_evs = wake.pending(db_fn, limit=wake.MAX_BATCH)
         except Exception:
-            pass
+            pending_evs = []
+        last_wake_ok = str(st.get("last_wake_ok", "1")) not in ("0", "False", "false")
+        error_ready = wake.error_cooldown_ready(st.get("last_error_wake_at") or "", now=now)
+        eligible_evs = wake.select_eligible(pending_evs, last_wake_ok=last_wake_ok, error_ready=error_ready)
+        event_cap = max(1, int(cfg.get("event_wake_daily_max", 24) or 24))
+        event_cap_ok = wake.count_event_wakes_today(db_fn) < event_cap
         key = api_key_fn() if callable(api_key_fn) else ""
         turn_tool_kw = {}
         if callable(tool_runner_fn):
             turn_tool_kw = {"tool_runner_fn": tool_runner_fn, "tool_schemas_fn": tool_schemas_fn, "tool_text_fn": tool_text_fn}
-        event_trigger = ""
-        if event_row is not None:
-            event_trigger = f"event:{event_row.get('kind')}:{str(event_row.get('detail') or '')[:60]}"
-        event_due = bool(budget_left and chat_free and event_row is not None and ev_gap_ok)
+        event_trigger = wake.trigger_for(eligible_evs)
+        event_due = bool(budget_left and chat_free and eligible_evs and ev_gap_ok and event_cap_ok)
         acted = False
 
-        if sleeping_at_start:
-            # Only a real event can wake her. Timed sleep and sleep-until-event make zero model calls.
-            if event_due:
-                _clear_wake_sleep(db_fn)
+        def _fire_event_wake(from_sleep=False):
+            _clear_wake_sleep(db_fn)
+            if from_sleep:
                 try:
                     life.end_sleep(db_fn, now=now)
                 except Exception:
                     pass
-                try:
-                    run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger=event_trigger, **turn_tool_kw)
-                    set_state(db_fn, "mind_state", "IDLE")
-                    actions.append("event_wake")
-                except Exception as e:
-                    log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
+            try:
+                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger=event_trigger, **turn_tool_kw)
+                set_state(db_fn, "mind_state", "IDLE")
+                actions.append("event_wake")
+            except Exception as e:
+                log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
+            try:
+                log_autonomy(db_fn, "event_wake", "OK", f"count={len(eligible_evs)} trigger={event_trigger[:80]}")
+                if any(wake.is_error_event(e) for e in eligible_evs):
+                    set_state(db_fn, "last_error_wake_at", now.strftime("%Y-%m-%d %H:%M:%S"))
+            except Exception:
+                pass
+
+        if sleeping_at_start:
+            # A wake-worthy event can wake her. Timed sleep and sleep-until-event make zero model calls.
+            if event_due:
+                _fire_event_wake(from_sleep=True)
                 acted = True
         else:
             if event_due:
-                _clear_wake_sleep(db_fn)
-                try:
-                    run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger=event_trigger, **turn_tool_kw)
-                    set_state(db_fn, "mind_state", "IDLE")
-                    actions.append("event_wake")
-                except Exception as e:
-                    log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
+                _fire_event_wake()
                 acted = True
             elif now.hour == int(cfg["dream_hour"]) and st.get("last_dream_day") != today:
                 cap_st = cloud_cap_status(db_fn, settings)
@@ -2563,7 +2611,7 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
         if cfg["autonomy_mode"] == "auto" and callable(ntfy_fn):
             ntfy_fn(settings, "BlackPi2 Alert", f"Heads up — down container(s): {', '.join(down)}")
         log_autonomy(db_fn, "watchdog", "ALERT", ",".join(down))
-        world_sim.push_event(db_fn, "alert", f"Container(s) down: {', '.join(sorted(down))}", 1)
+        world_sim.push_event(db_fn, "alert", f"Container(s) down: {', '.join(sorted(down))}", 1, source="alert", batch_key="down_alert")
         actions.append("down_alert")
     elif not down and st.get("last_down_alert"):
         set_state(db_fn, "last_down_alert", "")
@@ -2591,9 +2639,18 @@ def autonomy_status(db_fn, settings, version="6.0.0"):
     roles = {"living": mind_role_config(settings, "living"), "deep": mind_role_config(settings, "deep")}
     cap = cloud_cap_status(db_fn, settings)
     feed = get_mind_feed(db_fn, limit=30)
+    pending_wake = []
+    try:
+        pending_wake = wake.pending(db_fn, limit=wake.MAX_BATCH)
+    except Exception:
+        pass
     return {
         "version": version,
         "config": cfg,
+        "wake_events": pending_wake,
+        "event_wakes_today": wake.count_event_wakes_today(db_fn),
+        "event_wake_daily_max": int(cfg.get("event_wake_daily_max", 24) or 24),
+        "last_wake_ok": str(st.get("last_wake_ok", "1")) not in ("0", "False", "false"),
         "quiet_now": False,
         "door": door,
         "door_open": door == "open",

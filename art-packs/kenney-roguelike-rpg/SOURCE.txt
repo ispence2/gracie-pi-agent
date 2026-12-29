@@ -1,0 +1,7 @@
+Pack: Roguelike/RPG pack (1,700+ tiles)
+Author: Kenney (kenney.nl)
+Source: https://opengameart.org/content/roguelikerpg-pack-1700-tiles
+License: CC0 1.0 (public domain)
+Credit line: Kenney (kenney.nl) - not required
+Downloaded: 2026-12-29
+Notes: 16x16. Floors, walls, roofs, flora, doors, windows, furniture (beds, chairs, bookcases), UI panels/buttons, sample maps.

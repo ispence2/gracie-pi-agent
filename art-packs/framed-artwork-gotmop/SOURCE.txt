@@ -1,0 +1,7 @@
+Pack: Framed Artwork
+Author: GotMop
+Source: https://opengameart.org/content/framed-artwork
+License: CC0 1.0 (public domain)
+Credit line: GotMop - not required
+Downloaded: 2026-12-29
+Notes: Framed wall art at 16, 24, 32 and 48 px plus raw sheet.

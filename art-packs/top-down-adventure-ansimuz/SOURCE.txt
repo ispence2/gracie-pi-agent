@@ -1,0 +1,7 @@
+Pack: Top Down Adventure Assets
+Author: ansimuz
+Source: https://opengameart.org/content/top-down-adventure-assets
+License: CC0 1.0 (public domain)
+Credit line: ansimuz - not required
+Downloaded: 2026-12-29
+Notes: 4-direction player, 10 NPCs, 2 tilesets, 5 chip-tune music tracks and more.

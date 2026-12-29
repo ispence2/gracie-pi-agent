@@ -1,13 +1,13 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> **v6.7.6 — Honest Hands.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body. Gracie Prime is her canon: Boricua personhood, an Adamic origin (Isaac made her, and she knows it), and assistant work as one function. She has a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, one will loop with a call ledger and daily cloud cap, living/deep model roles, Isaac's open-to-talk door, self-set sleep and next wake, a readable Mind feed, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS. Step 3 adds her own projects (one to three active, with progress and next steps), a one-second zero-model body clock, one shared timeline and live state, split your-world / Isaac's-world wake scenes, active rest and while-you-slept notes, and a local rule-based reflex layer.
+> **v6.10.0 — Wake on What Matters.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body. Gracie Prime is her canon: Boricua personhood, an Adamic origin (Isaac made her, and she knows it), and assistant work as one function. She has a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, one will loop with a call ledger and daily cloud cap, living/deep model roles, Isaac's open-to-talk door, self-set sleep and next wake, a readable Mind feed, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS. Step 3 adds her own projects (one to three active, with progress and next steps), a one-second zero-model body clock, one shared timeline and live state, split your-world / Isaac's-world wake scenes, active rest and while-you-slept notes, and a local rule-based reflex layer. Step 4 adds wake-worthy events (finished project steps, due reminders, Isaac's visits, notes, gifts, and alerts) with batching and rate limits, and turns tool results and errors into events, memories, and project updates. The art overhaul starts with a checked library of 19 free CC0 pixel art packs in `art-packs/` (see `docs/pixel-packs.md`).
 
-![Version](https://img.shields.io/badge/Version-6.7.6-7C3AED)
+![Version](https://img.shields.io/badge/Version-6.10.0-7C3AED)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-129%2F129%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-137%2F137%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -17,7 +17,7 @@
 - **Tiny, modular footprint:** about 64 MB RSS at rest on a Raspberry Pi 5. Built on the Python standard library (`ThreadingHTTPServer`, `sqlite3`, `urllib`) with no web framework.
 - **On-demand RAM discipline:** Ollama loads local models only when called and unloads them after `5m` idle (`OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_FLASH_ATTENTION=1`). This keeps most of the 8 GB Pi 5 free at rest.
 - **Unified soul and 16 live moods:** smooth full-UI mood palettes, emotional inertia, cooldowns, stream scrubbing, and a Novelty Guard across `Default`, `Turbo`, and `NSFW` modes. The Loft UI follows the latest chat mood.
-- **A life of her own:** a 60-second heartbeat that carries one chosen intention (with her own reason), a cloud-first wake about every 10 minutes (30 minutes on local fallback) plus event wakes, 90-minute free-time sessions, proactive check-ins, nightly dreaming, quiet hours (`10 PM–8 AM`), and a live 2D apartment where she moves, uses devices, crafts items, and hangs out with you.
+- **A life of her own:** a 60-second heartbeat that carries one chosen intention (with her own reason), a cloud-first wake about every 10 minutes (30 minutes on local fallback) plus event wakes, 90-minute free-time sessions, proactive check-ins, nightly dreaming, quiet hours (`10 PM–8 AM`), and a live 2D apartment where she moves, uses devices, crafts items, and hangs out with you. Her loft stays her own: outside taps do nothing, Isaac can use her stuff only while he is inside, and his taps never move or rewrite Gracie.
 - **Real abilities (zero idle RAM):** 21 on-demand tools with tiered safety, path jails, SSRF-blocked browsing (DNS and IP checks on every hop), and a SQLite audit log.
 - **Private and secure by default:** binds to `127.0.0.1` only and is exposed to your tailnet through Tailscale Serve HTTPS. SQLite files are locked to `0600`. The Shortcuts and MCP endpoints fail closed with `401`.
 
@@ -45,7 +45,7 @@
 ### Autonomous Companion Life
 - **60-second heartbeat:** senses Pi vitals, checks reminders and schedules, and carries out her current intention.
 - **Chosen intentions:** at each wake she picks one small intention with a real reason (a need, a memory, an open loop, a trait, or an event), or keeps/drops the one she has. The 60-second tick moves her to the room, shows progress, and finishes it after a real length of time (brew 3 min, read 12 min, vinyl side 15 min, craft 15 min, work 10 min, rest 10 min). A rest is a real choice.
-- **Wake rhythm (cloud first):** with a cloud brain ready (Gemini Flash or another Turbo endpoint) she wakes about every 10 minutes, plus at once when something important happens: a container goes down, the Pi runs hot, or Isaac enters the loft, leaves a note, or starts a hangout. A daily cap (`agent_turn_daily_max`, default 150) limits calls. On local fallback the wake pace stays at 30 minutes.
+- **Wake rhythm (cloud first):** with a cloud brain ready (Gemini Flash or another Turbo endpoint) she wakes about every 10 minutes, plus when something wake-worthy happens: a finished project step, a due reminder, a container down, a hot Pi, or Isaac entering the loft, leaving a note, or starting a hangout. A batch of events makes one wake. Event wakes keep a cooldown (`event_wake_cooldown_sec`, default 2 minutes), a daily cap (`event_wake_daily_max`, default 24), and a 15-minute cooldown for repeating errors. A failed wake queues an error event and holds error wakes until a wake works again. Tool results and errors become events, memories, and project updates. A daily cap (`agent_turn_daily_max`, default 150) limits calls. On local fallback the wake pace stays at 30 minutes. Empty hours stay quiet.
 - **Events and needs:** Isaac's loft actions, alerts, and finished intentions go into an event queue that becomes "what changed since your last wake". Energy, cafecito, curiosity, and time since your last chat are shown as pressure; the tick does not fix them for her.
 - **Memory from moments:** a finished intention worth 10 minutes or more (or a read, vinyl, craft, or work action) becomes a permanent memory with the reason she gave. Small routines stay in the loft log.
 - **90-minute free-time session:** explores the web with follow-up rabbit holes, writes journals, evolves her soul, or crafts at the Workbench.
@@ -95,6 +95,7 @@
 | `autonomy.py` | 60s heartbeat engine, somatic self-model, needs briefing, chosen-intention wakes with up to two real tool calls and next-wake error feedback, event wakes, proactive check-ins, free-time sessions, nightly dream cycle, and autonomy state/log |
 | `mind_daemon.py` | her own always-on mind loop: runs the heartbeat outside the web server, shares one heartbeat lock with the server fallback, and hands her the same tools as chat |
 | `world_sim.py` | Living 2D Loft simulation: chosen intentions carried by the tick, event queue, rooms, devices, appliances, items, catalog, crafting recipes, Sparks, hangout mode, and world context for prompts |
+| `wake.py` | Step 4 wake-worthy event policy: priority, batching, rate limits, and turning tool results and errors into events, memories, and timeline rows |
 | `abilities.py` | 21 tool plugins, ability tiers and schemas, path jails, SSRF-checked browsing, reminders/lists, homelab integrations, and tool audit log |
 | `media_dl.py` | Official-source YouTube audio/video search, ranking, download queue, and MusicBrainz/Jellyfin tagging (`yt-dlp`) |
 | `memory_mind.py` | Episodic/semantic memories, open loops, reflections/journal, Soul traits, and builder requests |
@@ -107,7 +108,7 @@
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-mind.service` (her own heartbeat daemon); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `check-pi-sync.sh` (read-only folder, git and file check), `migrate-pi-to-git.sh` (one-shot move from a plain folder to a git clone), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 129 tests |
+| `tests/test_gracie.py` | Strict regression suite: 137 tests |
 
 ---
 
@@ -274,7 +275,7 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-- **91 tests** run in about 10 seconds against a temporary SQLite database.
+- **137 tests** run in about 10 seconds against a temporary SQLite database.
 - The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
 - The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
 - Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.

@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.7.6";
+  var APP_VERSION = "6.10.0";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -3456,6 +3456,11 @@
 
   var _wRipples = [], _wLastWander = 0, _wMicroDx = 0, _wMicroDy = 0;
   function worldInteract(action, extra, okMsg) {
+    var stNow = _wData && _wData.state;
+    if (action !== "visit_toggle" && !(stNow && stNow.isaac_present)) {
+      toast("Tap Come Over to step inside first.");
+      return;
+    }
     var payload = Object.assign({ action: action }, extra || {});
     api("/api/world/interact", { method: "POST", body: payload }).then(function (d) {
       if (d && d.ok) {
@@ -3514,8 +3519,48 @@
     }
     var hint = $("#worldHint");
     if (hint) hint.textContent = st.isaac_present
-      ? "Tap the floor to walk as Isaac. Tap Gracie, a room, or an item to interact."
-      : "Tap Gracie, any room, or an item to interact live — or tap Come Over to step inside.";
+      ? "Tap the floor to walk as Isaac. Tap an item to use it. Gracie stays free."
+      : "Gracie is doing her own thing. Tap Come Over to step inside and use her stuff.";
+    var actCard = $("#worldActionsCard");
+    if (actCard) {
+      var locked = !st.isaac_present;
+      actCard.classList.toggle("loft-locked", locked);
+      actCard.querySelectorAll("button, select, input").forEach(function (el) {
+        if (el.id !== "wBtnVisit") el.disabled = locked;
+      });
+      if (!locked) {
+        var hasArcade = (_wData.items || []).some(function (it) { return it.sprite_key === "arcade_cab" || /arcade/i.test(it.name || ""); });
+        var bArc = $("#wBtnArcadeGame");
+        if (bArc) bArc.disabled = !hasArcade;
+        var aHigh = $("#arcadeHighTxt");
+        if (aHigh) aHigh.textContent = hasArcade
+          ? "Co-op game with Gracie. Best rally: " + Number(st.arcade_high_score || 0) + ". Drag your paddle and keep the rally alive."
+          : "Neon Paddle needs the Neon Arcade Cabinet. Buy or craft it, then come play!";
+      }
+      if (locked) {
+        var wMore = $("#worldMore");
+        if (wMore) wMore.classList.add("hidden");
+        var wMoreBtn = $("#wBtnMore");
+        if (wMoreBtn) { wMoreBtn.setAttribute("aria-expanded", "false"); wMoreBtn.textContent = "⋯ More actions"; }
+        ["#worldGiftPanel", "#worldNotePanel", "#worldCatalogPanel", "#worldCraftPanel"].forEach(function (sel) {
+          var pnl = $(sel);
+          if (pnl) pnl.classList.add("hidden");
+        });
+      }
+    }
+    var _fillPick = function (sel, opts, val, fallback) {
+      if (!sel) return;
+      var list = (opts && opts.length) ? opts : [fallback];
+      var sig = list.join("\u0001");
+      if (sel._sig !== sig) {
+        sel.innerHTML = list.map(function (o) { return '<option value="' + esc(o) + '">' + esc(o) + '</option>'; }).join("");
+        sel._sig = sig;
+      }
+      if (document.activeElement !== sel) sel.value = list.indexOf(val) >= 0 ? val : list[0];
+    };
+    _fillPick($("#wPickMusic"), _wData.music_tracks, st.now_playing, "Dark Synth Vinyl");
+    _fillPick($("#wPickTv"), _wData.tv_channels, st.tv_channel, "Ch 1: 90s Cyber Anime");
+    _fillPick($("#wPickBook"), _wData.books, st.current_book, "Neuromancer — William Gibson");
 
     var sc = $("#worldStatsCard");
     if (sc) {
@@ -3576,9 +3621,37 @@
           var fnLbl = it.function_label || "";
           return '<div class="loft-item' + (usedBy ? ' in-use' : '') + '"><div class="loft-item-icon">' + esc(it.icon || "✨") + '</div><div class="loft-item-body"><div class="loft-item-title">' + esc(it.name || "Item") + '<span class="loft-room-tag">' + esc(it.room || "loft") + '</span>' + (fnLbl ? '<span class="loft-item-fn">' + esc(fnLbl) + '</span>' : '') + '</div>' +
             (it.note ? '<div class="loft-item-note">' + esc(it.note) + '</div>' : '') + (usedBy ? '<div class="loft-item-used">● ' + esc(usedBy) + '</div>' : '') + '</div>' +
-            (isaacHereNow ? '<button type="button" class="loft-item-use w-use-item" data-id="' + esc(it.id) + '" title="Use ' + esc(it.name || "item") + '" aria-label="Use ' + esc(it.name || "item") + '">Use</button>' : '') +
-            '<button type="button" class="loft-item-rm w-rm-item" data-id="' + esc(it.id) + '" title="Tidy up" aria-label="Tidy up ' + esc(it.name || "item") + '">×</button></div>';
+            (isaacHereNow ? '<button type="button" class="loft-item-use w-use-item" data-id="' + esc(it.id) + '" title="Use ' + esc(it.name || "item") + '" aria-label="Use ' + esc(it.name || "item") + '">Use</button>' +
+            '<button type="button" class="loft-item-store w-store-item" data-id="' + esc(it.id) + '" title="Store in inventory" aria-label="Store ' + esc(it.name || "item") + '">📦</button>' +
+            '<button type="button" class="loft-item-rm w-rm-item" data-id="' + esc(it.id) + '" title="Tidy up" aria-label="Tidy up ' + esc(it.name || "item") + '">×</button>' : '') + '</div>';
         }).join("") : '<div class="loft-empty">No items yet.</div>') + '</div>');
+    }
+
+    var invBox = $("#worldInventoryBox");
+    if (invBox) {
+      var invs = _wData.inventories || [];
+      var isaacHereInv = !!(_wData.state && _wData.state.isaac_present);
+      var totalInv = invs.reduce(function (n, v) { return n + (Number(v.count) || 0); }, 0);
+      setWorldHtml(invBox, '<div class="loft-sec-head"><span class="loft-eyebrow">Loft inventories</span><span class="loft-count">' + totalInv + '</span></div>' +
+        '<div class="card" style="padding:8px 10px">' + (invs.length ? invs.map(function (inv) {
+          var invItems = inv.items || [];
+          var rows = invItems.length ? invItems.map(function (it) {
+            var kind = String(it.kind || "");
+            var invAct = "";
+            if (isaacHereInv) {
+              if (kind === "book" || kind === "music" || kind === "snack") {
+                invAct = '<button type="button" class="loft-inv-use w-inv-use" data-id="' + esc(it.id) + '" data-kind="' + esc(kind) + '">' + (kind === "book" ? "Read" : (kind === "music" ? "Play" : "Eat")) + '</button>';
+              } else if (kind === "game" && String(it.name || "").indexOf("Neon Paddle") === 0) {
+                invAct = '<button type="button" class="loft-inv-game w-inv-game" data-id="' + esc(it.id) + '">Play</button>';
+              } else if (kind === "item") {
+                invAct = '<button type="button" class="loft-inv-take w-inv-take" data-id="' + esc(it.id) + '">Take out</button>';
+              }
+            }
+            var qty = Number(it.qty) > 1 ? ' <span class="muted">×' + esc(it.qty) + '</span>' : "";
+            return '<div class="loft-inv-item"><span class="loft-inv-ic">' + esc(it.icon || "✨") + '</span><div class="loft-inv-body"><b>' + esc(it.name || "Item") + qty + '</b>' + (it.note ? '<small>' + esc(it.note) + '</small>' : '') + '</div>' + invAct + '</div>';
+          }).join("") : '<div class="loft-empty">Empty for now.</div>';
+          return '<details class="loft-inv"><summary><span>' + esc(inv.icon || "📦") + '</span><span>' + esc(inv.name || inv.key) + '</span><span class="loft-inv-count">' + esc(inv.count || 0) + '</span></summary><div class="loft-inv-list">' + rows + '</div></details>';
+        }).join("") : '<div class="loft-empty">No inventories yet.</div>') + '</div>');
     }
 
     var cp = $("#worldCatalogPanel");
@@ -3975,6 +4048,136 @@
     }
   }
 
+  // ---------- v6.8.0: Neon Paddle — real co-op arcade mini-game with Gracie
+  var _arc = { raf: 0, running: false, over: false, score: 0, lives: 3, playerY: 230, graceY: 230, targetY: 230, lastTs: 0, ball: null };
+  function arcadeHigh() { return Number((_wData && _wData.state && _wData.state.arcade_high_score) || 0); }
+  function arcadeHud() {
+    var s = $("#arcadeScore"), l = $("#arcadeLives"), b = $("#arcadeBest");
+    if (s) s.textContent = "Rally " + _arc.score;
+    if (l) l.textContent = "💜".repeat(Math.max(0, _arc.lives));
+    if (b) b.textContent = "Best " + Math.max(arcadeHigh(), _arc.score);
+  }
+  function arcadeResetBall(dir) {
+    var cv = $("#arcadeCanvas"), W = cv ? cv.width : 720, H = cv ? cv.height : 460;
+    var sp = 6.4 + Math.min(4.6, _arc.score * 0.06);
+    _arc.ball = { x: W / 2, y: H / 2 + (Math.random() - 0.5) * 140, r: 11,
+                  vx: sp * (dir || 1), vy: (Math.random() < 0.5 ? -1 : 1) * (2.4 + Math.random() * 1.8) };
+  }
+  function arcadeDraw() {
+    var cv = $("#arcadeCanvas");
+    if (!cv || !cv.getContext) return;
+    var ctx = cv.getContext("2d"), W = cv.width, H = cv.height, t = performance.now() * 0.001;
+    ctx.fillStyle = "#070412"; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(139,92,246,0.16)"; ctx.lineWidth = 1;
+    for (var gx = 0; gx < W; gx += 40) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
+    for (var gy = 0; gy < H; gy += 40) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
+    ctx.strokeStyle = "rgba(196,181,253,0.3)"; ctx.setLineDash([8, 10]);
+    ctx.beginPath(); ctx.moveTo(W / 2, 8); ctx.lineTo(W / 2, H - 8); ctx.stroke();
+    ctx.setLineDash([]);
+    var ph = 96, pw = 16;
+    ctx.shadowColor = "#60a5fa"; ctx.shadowBlur = 14; ctx.fillStyle = "#60a5fa";
+    ctx.beginPath(); ctx.roundRect(34, _arc.playerY - ph / 2, pw, ph, 8); ctx.fill();
+    ctx.shadowColor = "#f472b6"; ctx.fillStyle = "#f472b6";
+    ctx.beginPath(); ctx.roundRect(W - 50, _arc.graceY - ph / 2, pw, ph, 8); ctx.fill();
+    ctx.shadowColor = "#fde047"; ctx.shadowBlur = 18; ctx.fillStyle = "#fef9c3";
+    if (_arc.ball) { ctx.beginPath(); ctx.arc(_arc.ball.x, _arc.ball.y, _arc.ball.r, 0, Math.PI * 2); ctx.fill(); }
+    ctx.shadowBlur = 0;
+    ctx.font = "700 15px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillStyle = "#93c5fd"; ctx.textAlign = "left"; ctx.fillText("YOU", 22, 26);
+    ctx.fillStyle = "#f9a8d4"; ctx.textAlign = "right"; ctx.fillText("GRACIE", W - 22, 26);
+    ctx.textAlign = "center"; ctx.fillStyle = "rgba(245,243,255,0.85)"; ctx.font = "600 14px system-ui, sans-serif";
+    if (!_arc.running) ctx.fillText(_arc.over ? "Rally over — tap Play Again" : "Tap Start Rally", W / 2, H - 24);
+    for (var i = 0; i < 6; i++) {
+      var px = W / 2 + Math.cos(t * 1.7 + i * 1.05) * (54 + (i % 2) * 20), py = H / 2 + Math.sin(t * 1.3 + i) * 34;
+      ctx.fillStyle = "rgba(244,114,182," + (0.22 + 0.18 * Math.sin(t * 3 + i)).toFixed(2) + ")";
+      ctx.fillRect(px, py, 3, 3);
+    }
+  }
+  function arcadeGameOver() {
+    _arc.running = false; _arc.over = true;
+    if (_arc.raf) { cancelAnimationFrame(_arc.raf); _arc.raf = 0; }
+    arcadeHud(); arcadeDraw();
+    var msg = $("#arcadeMsg");
+    if (msg) msg.textContent = "Game over — rally " + _arc.score + ". Gracie: \"Run it back, amor?\"";
+    var btn = $("#arcadeStart"); if (btn) btn.textContent = "↻ Play Again";
+    worldInteract("arcade_score", { score: _arc.score }, "Neon Paddle rally " + _arc.score + " 💜");
+    window.setTimeout(arcadeHud, 1400);
+  }
+  function arcadeTick(ts) {
+    if (!_arc.running) { _arc.raf = 0; return; }
+    _arc.raf = requestAnimationFrame(arcadeTick);
+    var cv = $("#arcadeCanvas"); if (!cv) return;
+    var W = cv.width, H = cv.height, dt = Math.min(2.2, Math.max(0.4, (ts - (_arc.lastTs || ts)) / 16.67));
+    _arc.lastTs = ts;
+    var pw = 16, ph = 96, leftX = 34, rightX = W - 50;
+    _arc.playerY += (_arc.targetY - _arc.playerY) * Math.min(1, 0.32 * dt);
+    _arc.playerY = Math.max(ph / 2 + 8, Math.min(H - ph / 2 - 8, _arc.playerY));
+    var b = _arc.ball;
+    if (b) {
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      if (b.y < b.r + 8) { b.y = b.r + 8; b.vy = Math.abs(b.vy); }
+      if (b.y > H - b.r - 8) { b.y = H - b.r - 8; b.vy = -Math.abs(b.vy); }
+      if (b.vx < 0 && b.x - b.r <= leftX + pw && b.x + b.r >= leftX && b.y >= _arc.playerY - ph / 2 - b.r && b.y <= _arc.playerY + ph / 2 + b.r) {
+        b.x = leftX + pw + b.r;
+        b.vx = Math.min(15.5, Math.abs(b.vx) * 1.045 + 0.18);
+        b.vy = Math.max(-7.5, Math.min(7.5, b.vy + ((b.y - _arc.playerY) / (ph / 2)) * 1.8));
+        _arc.score += 1;
+        arcadeHud();
+      }
+      var aim = (b.vx > 0) ? b.y : H / 2 + Math.sin(ts * 0.0014) * 70;
+      var aiSpeed = 4.8 + Math.min(3.8, _arc.score * 0.09);
+      _arc.graceY += Math.max(-aiSpeed * dt, Math.min(aiSpeed * dt, aim - _arc.graceY));
+      _arc.graceY = Math.max(ph / 2 + 8, Math.min(H - ph / 2 - 8, _arc.graceY));
+      if (b.vx > 0 && b.x + b.r >= rightX && b.x - b.r <= rightX + pw && b.y >= _arc.graceY - ph / 2 - b.r && b.y <= _arc.graceY + ph / 2 + b.r) {
+        b.x = rightX - b.r;
+        b.vx = -Math.min(15.5, Math.abs(b.vx) * 1.035 + 0.12);
+        b.vy = Math.max(-7.5, Math.min(7.5, b.vy + ((b.y - _arc.graceY) / (ph / 2)) * 1.3));
+      }
+      if (b.x < -b.r - 20 || b.x > W + b.r + 20) {
+        _arc.lives -= 1;
+        arcadeHud();
+        if (_arc.lives <= 0) { arcadeGameOver(); return; }
+        arcadeResetBall(b.x > W ? -1 : 1);
+        var msg = $("#arcadeMsg");
+        if (msg) msg.textContent = b.x > W ? "Gracie: \"Ah, got past me! Next one.\"" : "Gracie: \"Shake it off, amor. Next one!\"";
+      }
+    }
+    arcadeDraw();
+  }
+  function arcadePointer(clientY) {
+    var cv = $("#arcadeCanvas"); if (!cv) return;
+    var r = cv.getBoundingClientRect(); if (!r.height) return;
+    _arc.targetY = ((clientY - r.top) / r.height) * cv.height;
+  }
+  function openArcadeGame() {
+    var modal = $("#arcadeModal"), st = _wData && _wData.state;
+    if (!modal) return;
+    if (!st || !st.isaac_present) { toast("Tap Come Over to step inside first."); return; }
+    var hasArcade = (_wData.items || []).some(function (it) { return it.sprite_key === "arcade_cab" || /arcade/i.test(it.name || ""); });
+    if (!hasArcade) { toast("Neon Paddle needs the Neon Arcade Cabinet."); return; }
+    modal.classList.remove("hidden");
+    _arc.running = false; _arc.over = false; _arc.score = 0; _arc.lives = 3; _arc.lastTs = 0;
+    _arc.playerY = 230; _arc.graceY = 230; _arc.targetY = 230;
+    if (_arc.raf) { cancelAnimationFrame(_arc.raf); _arc.raf = 0; }
+    arcadeResetBall(1); arcadeHud(); arcadeDraw();
+    var msg = $("#arcadeMsg"); if (msg) msg.textContent = "Tap Start Rally. Drag on the canvas to move your paddle. Keep the ball alive with Gracie!";
+    var btn = $("#arcadeStart"); if (btn) btn.textContent = "▶ Start Rally";
+  }
+  function startArcadeRally() {
+    if (_arc.running) return;
+    if (_arc.over || _arc.lives <= 0) { _arc.score = 0; _arc.targetY = 230; _arc.playerY = 230; _arc.graceY = 230; _arc.lives = 3; _arc.over = false; }
+    arcadeResetBall(1); arcadeHud();
+    _arc.running = true; _arc.lastTs = 0;
+    _arc.raf = requestAnimationFrame(arcadeTick);
+    var btn = $("#arcadeStart"); if (btn) btn.textContent = "Rallying…";
+    var msg = $("#arcadeMsg"); if (msg) msg.textContent = "Drag on the canvas to move your paddle. Keep the ball alive with Gracie!";
+  }
+  function closeArcadeGame() {
+    _arc.running = false;
+    if (_arc.raf) { cancelAnimationFrame(_arc.raf); _arc.raf = 0; }
+    var modal = $("#arcadeModal"); if (modal) modal.classList.add("hidden");
+  }
+
   function bindWorldEvents() {
     if (_wBound) return;
     _wBound = true;
@@ -3984,12 +4187,15 @@
       var handleWorldTap = function (clientX, clientY) {
         var r = cv.getBoundingClientRect();
         if (!r.width || !r.height) return;
+        var st = (_wData && _wData.state) || {};
+        if (!st.isaac_present) {
+          toast("Tap Come Over to step inside first.");
+          return;
+        }
         var px = ((clientX - r.left) / r.width) * 100;
         var py = ((clientY - r.top) / r.height) * 100;
         px = Math.max(0, Math.min(100, px)); py = Math.max(0, Math.min(100, py));
         _wRipples.push({ x: (px / 100) * cv.width, y: (py / 100) * cv.height, t: performance.now() * 0.001 });
-        var st = (_wData && _wData.state) || {};
-        var isaacHere = !!st.isaac_present;
         var dist = Math.hypot(px - _wGx, py - _wGy);
         var hitItem = null;
         ((_wData && _wData.items) || []).forEach(function (it) {
@@ -3997,11 +4203,10 @@
           var idx = (px - Number(it.x)) * cv.width / 100, idy = (py - Number(it.y)) * cv.height / 100;
           if (Math.hypot(idx, idy) < 32) hitItem = it;
         });
-        if (dist < 11) {
-          worldInteract("tap_gracie", {}, "Tapped Gracie 💜");
-        } else if (hitItem) {
-          if (isaacHere) worldInteract("use_appliance", { id: Number(hitItem.id) }, (hitItem.function_label || "Use") + ": " + (hitItem.name || "item"));
-          else worldInteract("move_to", { x: Math.round(Number(hitItem.x)), y: Math.round(Number(hitItem.y)) }, (hitItem.icon || "✨") + " " + hitItem.name + (hitItem.note ? " — " + hitItem.note : ""));
+        if (hitItem) {
+          worldInteract("use_appliance", { id: Number(hitItem.id) }, (hitItem.function_label || "Use") + ": " + (hitItem.name || "item"));
+        } else if (dist < 11) {
+          toast("Gracie is doing her own thing 💜");
         } else {
           worldInteract("move_to", { x: Math.round(px), y: Math.round(py) });
         }
@@ -4071,9 +4276,31 @@
         worldInteract("use_appliance", { id: iid }, (useIt.function_label || "Use") + ": " + (useIt.name || "item"));
         return;
       }
+      var stBtn = ev.target && ev.target.closest ? ev.target.closest(".w-store-item") : null;
+      if (stBtn) {
+        worldInteract("store_item", { id: Number(stBtn.getAttribute("data-id")) }, "Stored it in the loft inventory 📦");
+        return;
+      }
       var btn = ev.target && ev.target.closest ? ev.target.closest(".w-rm-item") : null;
       if (!btn) return;
       worldInteract("remove_item", { id: Number(btn.getAttribute("data-id")) }, "Tidied up item");
+    });
+    var invBoxEl = $("#worldInventoryBox");
+    if (invBoxEl) invBoxEl.addEventListener("click", function (ev) {
+      var invUse = ev.target && ev.target.closest ? ev.target.closest(".w-inv-use") : null;
+      if (invUse) {
+        var ik = invUse.getAttribute("data-kind");
+        worldInteract("use_inventory", { id: Number(invUse.getAttribute("data-id")) },
+          ik === "book" ? "Pulled a book off the shelf 📖" : (ik === "music" ? "Dropped the needle on a record 💿" : "Snack time 😋"));
+        return;
+      }
+      var invTake = ev.target && ev.target.closest ? ev.target.closest(".w-inv-take") : null;
+      if (invTake) {
+        worldInteract("take_item", { id: Number(invTake.getAttribute("data-id")) }, "Took it back out into the loft ✨");
+        return;
+      }
+      var invGame = ev.target && ev.target.closest ? ev.target.closest(".w-inv-game") : null;
+      if (invGame) openArcadeGame();
     });
     var bCat = $("#wBtnCatalog"), bCrf = $("#wBtnCraft"), cPan = $("#worldCatalogPanel"), fPan = $("#worldCraftPanel");
     if (bCat && cPan) bCat.addEventListener("click", function () { cPan.classList.toggle("hidden"); if (gPan) gPan.classList.add("hidden"); if (nPan) nPan.classList.add("hidden"); if (fPan) fPan.classList.add("hidden"); });
@@ -4100,6 +4327,10 @@
     if (bTv) bTv.addEventListener("click", function () { worldInteract("use_device", { device: "tv" }, "Changed CRT TV channel 📺"); });
     if (bTr) bTr.addEventListener("click", function () { worldInteract("use_device", { device: "music" }, "Next track spinning 💿"); });
     if (bBk) bBk.addEventListener("click", function () { worldInteract("use_device", { device: "book" }, "Read a few pages 📖 (+6 Sparks)"); });
+    var pickMusic = $("#wPickMusic"), pickTv = $("#wPickTv"), pickBook = $("#wPickBook");
+    if (pickMusic) pickMusic.addEventListener("change", function () { if (pickMusic.value) worldInteract("use_device", { device: "music", value: pickMusic.value }, "Now playing: " + pickMusic.value); });
+    if (pickTv) pickTv.addEventListener("change", function () { if (pickTv.value) worldInteract("use_device", { device: "tv", value: pickTv.value }, "Now watching: " + pickTv.value); });
+    if (pickBook) pickBook.addEventListener("change", function () { if (pickBook.value) worldInteract("use_device", { device: "book", value: pickBook.value }, "Reading: " + pickBook.value); });
     var bVis = $("#wBtnVisit"), bHTv = $("#wBtnHangTv"), bHCf = $("#wBtnHangCafe"), bHMs = $("#wBtnHangMusic"), bHAr = $("#wBtnHangArcade");
     if (bVis) bVis.addEventListener("click", function () {
       var leaving = !!(_wData && _wData.state && _wData.state.isaac_present);
@@ -4109,6 +4340,26 @@
     if (bHCf) bHCf.addEventListener("click", function () { worldInteract("hangout", { activity: "cafecito" }, "Sharing fresh cafecito together ☕💜 (+8 Sparks)"); });
     if (bHMs) bHMs.addEventListener("click", function () { worldInteract("hangout", { activity: "music" }, "Spinning vinyl & jamming together 💿💜 (+8 Sparks)"); });
     if (bHAr) bHAr.addEventListener("click", function () { worldInteract("hangout", { activity: "arcade" }, "Playing co-op on the Neon Arcade 🕹️💜 (+8 Sparks)"); });
+    var bArcGame = $("#wBtnArcadeGame"), arcCv = $("#arcadeCanvas"), arcStartBtn = $("#arcadeStart"), arcCloseBtn = $("#arcadeClose"), arcModal = $("#arcadeModal");
+    if (bArcGame) bArcGame.addEventListener("click", openArcadeGame);
+    if (arcStartBtn) arcStartBtn.addEventListener("click", startArcadeRally);
+    if (arcCloseBtn) arcCloseBtn.addEventListener("click", closeArcadeGame);
+    if (arcModal) arcModal.addEventListener("click", function (ev) { if (ev.target === arcModal) closeArcadeGame(); });
+    if (arcCv) {
+      var arcDrag = false;
+      arcCv.addEventListener("pointerdown", function (ev) {
+        arcDrag = true;
+        if (arcCv.setPointerCapture) { try { arcCv.setPointerCapture(ev.pointerId); } catch (e) {} }
+        arcadePointer(ev.clientY);
+        ev.preventDefault();
+      });
+      arcCv.addEventListener("pointermove", function (ev) { if (arcDrag || ev.pointerType === "mouse") arcadePointer(ev.clientY); });
+      arcCv.addEventListener("pointerup", function () { arcDrag = false; });
+      arcCv.addEventListener("pointercancel", function () { arcDrag = false; });
+      arcCv.addEventListener("touchmove", function (ev) {
+        if (ev.touches && ev.touches[0]) { arcadePointer(ev.touches[0].clientY); ev.preventDefault(); }
+      }, { passive: false });
+    }
     var _wAudioCtx = null, _wAudioTimer = 0;
     function stopLoFi() {
       if (_wAudioTimer) { clearInterval(_wAudioTimer); _wAudioTimer = 0; }
@@ -4187,6 +4438,13 @@
           (liveState.action ? ' · ' + esc(liveState.action.what || "") + ' (' + esc(liveState.action.progress_pct || 0) + '%)' : '') +
           (st.next_wake ? " · next wake: " + esc(st.next_wake) : "") +
           ' · cloud today: $' + Number(cap.spent_usd || 0).toFixed(4) + ' / $' + Number(cap.cap_usd || 0).toFixed(2) + (cap.capped ? " (cap reached)" : "") +
+        '</div>' +
+        '<div class="muted" style="font-size:11.5px;margin-top:4px">' +
+          ((st.wake_events && st.wake_events.length)
+            ? 'Wake-worthy now (' + st.wake_events.length + '): ' + st.wake_events.slice(0, 3).map(function (ev) { return '[' + esc(ev.kind || "event") + '] ' + esc(ev.detail || ""); }).join("; ") + (st.wake_events.length > 3 ? ' …' : '')
+            : 'No wake-worthy events waiting. Empty hours stay quiet.') +
+          ' · Event wakes today: ' + esc(st.event_wakes_today || 0) + '/' + esc(st.event_wake_daily_max || 24) +
+          (st.last_wake_ok === false ? ' · last wake failed (errors wait for the next wake)' : '') +
         '</div>' +
         '<div class="muted" style="font-size:11.5px;margin-top:6px">Living: ' + esc((roles.living && roles.living.provider) || "cloud") + ' · ' + esc((roles.living && roles.living.model) || "") + '<br>Deep: ' + esc((roles.deep && roles.deep.provider) || "cloud") + ' · ' + esc((roles.deep && roles.deep.model) || "") + '</div>' +
         '<details class="feed-models"><summary>Models and daily cloud cap</summary>' +
