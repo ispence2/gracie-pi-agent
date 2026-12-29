@@ -1,0 +1,7 @@
+Pack: Tiny Top Down Pack
+Author: Screaming Brain Studios
+Source: https://opengameart.org/content/tiny-top-down-pack
+License: CC0 1.0 (public domain)
+Credit line: Screaming Brain Studios - not required
+Downloaded: 2026-12-29
+Notes: 32x32 walls and floors with color variants, seamless.

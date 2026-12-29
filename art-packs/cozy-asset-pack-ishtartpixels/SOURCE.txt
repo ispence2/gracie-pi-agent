@@ -1,0 +1,7 @@
+Pack: cozy asset pack 1.0
+Author: IshtarPixels
+Source: https://opengameart.org/content/cozy-asset-pack-10
+License: CC0 1.0 (public domain) per OpenGameArt page (author asks credit appreciated, not required)
+Credit line: IshtarPixels - appreciated, not required
+Downloaded: 2026-12-29
+Notes: 16x16 top-down cozy pack: 130+ tiles, cute characters, tileset, Aseprite source.

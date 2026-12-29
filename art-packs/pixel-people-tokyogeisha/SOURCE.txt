@@ -1,0 +1,7 @@
+Pack: Pixel People
+Author: TokyoGeisha
+Source: https://opengameart.org/content/pixel-people
+License: CC0 1.0 (public domain)
+Credit line: TokyoGeisha - not required
+Downloaded: 2026-12-29
+Notes: 500+ modular character parts: bodies, skins, hair, tops, bottoms, shoes, eyes.

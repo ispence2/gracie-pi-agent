@@ -1,0 +1,7 @@
+Pack: City Mega Pack
+Author: GrafxKid
+Source: https://opengameart.org/content/city-mega-pack
+License: CC0 1.0 (public domain)
+Credit line: GrafxKid - not required
+Downloaded: 2026-12-29
+Notes: City, interior, furniture, food and people sprites. Pack includes CITY_MEGA sheet and shipping docks map.

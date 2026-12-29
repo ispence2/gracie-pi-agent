@@ -1,0 +1,7 @@
+Pack: Ninja Adventure - Asset Pack
+Author: Pixel-Boy & AAA
+Source: https://pixel-boy.itch.io/ninja-adventure-asset-pack
+License: CC0 1.0 (public domain)
+Credit line: Pixel-Boy & AAA - not required, appreciated
+Downloaded: 2026-12-29
+Notes: 16x16 top-down pack. This folder holds the graphics only (Actor, Backgrounds, FX, Items, Ui, fonts) from the 90 MB pack. Audio (music, sounds, jingles) is left out to save space; download the full zip from the page if needed.

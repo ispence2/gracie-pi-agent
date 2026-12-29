@@ -1,0 +1,7 @@
+Pack: Modern Houses Tileset TopDown
+Author: Ritpop
+Source: https://opengameart.org/content/modern-houses-tileset-topdown
+License: CC0 1.0 (public domain)
+Credit line: Ritpop - not required
+Downloaded: 2026-12-29
+Notes: Modern house tiles and test map from the OpenGameArt page.

@@ -1,0 +1,7 @@
+Pack: CHROME DISTRICT - 20 Cyberpunk Pixel Characters
+Author: booliebuilds
+Source: https://booliebuilds.itch.io/chrome-district
+License: CC0 1.0 (public domain)
+Credit line: booliebuilds - not required
+Downloaded: 2026-12-29
+Notes: 20 characters. Each sheet: 8-direction x 6-frame walk cycle on a 56x84 cell; 5 camera views incl. ortho 22 deg, top-down 88 deg, face-on. Row 0 faces down.

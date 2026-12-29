@@ -78,7 +78,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.7.6"
+VERSION = "6.10.0"
 LATEST_UPDATE = _readme_release(VERSION)
 
 def _env(key, default=""):
@@ -168,6 +168,7 @@ DEFAULT_SETTINGS = {
     "theme_mood": DEFAULT_MOOD,
     "auto_speak": False, "autonomy_mode": "auto", "quiet_start": "22:00", "quiet_end": "08:00", "proactive_interval_min": 120,      # v2.5.0: content | caring | excited | thoughtful | playful | passionate
     "agent_turn_interval_min": 10, "agent_turn_daily_max": 150,
+    "event_wake_cooldown_sec": 120, "event_wake_daily_max": 24,   # v6.9.0: wake-worthy event rate limits
     "cloud_daily_cap_usd": 0.50,       # v6.6.0: one daily cloud wallet cap for the living + deep mind
     "mind_living_provider": "cloud", "mind_living_model": "",   # v6.6.0: local or cloud (Gemini stays default)
     "mind_deep_provider": "cloud", "mind_deep_model": "",
@@ -457,12 +458,13 @@ def save_settings(data):
             except (TypeError, ValueError):
                 raise ValueError("cloud_daily_cap_usd must be a number")
             clean[k] = round(max(0.0, min(100.0, cv)), 4)
-        elif k in ("agent_turn_interval_min", "agent_turn_daily_max", "proactive_interval_min"):
+        elif k in ("agent_turn_interval_min", "agent_turn_daily_max", "proactive_interval_min",
+                   "event_wake_cooldown_sec", "event_wake_daily_max"):
             try:
                 iv = int(v)
             except (TypeError, ValueError):
                 raise ValueError(k + " must be an integer")
-            clean[k] = max(1, min(2000, iv))
+            clean[k] = max(1, min(3600, iv))
         elif k in ("ntfy_enabled", "auto_speak", "turbo_enabled", "auto_context") or k.startswith("perm_"):
             clean[k] = bool(v)
     before = get_settings()
@@ -7236,6 +7238,16 @@ class Handler(BaseHTTPRequestHandler):
                             allowed["agent_turn_daily_max"] = max(10, min(2000, int(b["agent_turn_daily_max"])))
                         except (TypeError, ValueError):
                             return self._json({"error": "agent_turn_daily_max must be an integer"}, 400)
+                    if "event_wake_cooldown_sec" in b:
+                        try:
+                            allowed["event_wake_cooldown_sec"] = max(30, min(3600, int(b["event_wake_cooldown_sec"])))
+                        except (TypeError, ValueError):
+                            return self._json({"error": "event_wake_cooldown_sec must be an integer"}, 400)
+                    if "event_wake_daily_max" in b:
+                        try:
+                            allowed["event_wake_daily_max"] = max(1, min(500, int(b["event_wake_daily_max"])))
+                        except (TypeError, ValueError):
+                            return self._json({"error": "event_wake_daily_max must be an integer"}, 400)
                     if "cloud_daily_cap_usd" in b:
                         try:
                             allowed["cloud_daily_cap_usd"] = round(max(0.0, min(100.0, float(b["cloud_daily_cap_usd"]))), 4)

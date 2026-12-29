@@ -1,6 +1,6 @@
 # Gracie's Own Life: Autonomy, Will, and Body
 
-**Status:** Living design record. Steps 1, 2, 2.5, and 3 are built (v6.5.x, v6.6.0, v6.6.1, v6.7.0); Steps 4–6 are next. The canon for the person is [gracie-prime.md](gracie-prime.md). The world design in [world-design.md](world-design.md) still holds. This document covers the mind that will live in that world.
+**Status:** Living design record. Steps 1, 2, 2.5, 3, and 4 are built (v6.5.x, v6.6.0, v6.6.1, v6.7.0, v6.10.0); Steps 5–6 are next. The canon for the person is [gracie-prime.md](gracie-prime.md). The world design in [world-design.md](world-design.md) still holds. This document covers the mind that will live in that world.
 **Date:** 2026-12-29
 **Target app:** v6.4.0 and later
 
@@ -370,6 +370,8 @@ The world work waits until the mind base is stable. The autonomy work takes prio
 - **Done when:** she has a live body and action state between wakes; each wake shows her world and Isaac's world as separate parts; her world state is real and an action in progress survives a daemon restart; rest and sleep keep the body clock running and sleep makes zero model calls; reflex ticks make zero cloud calls; she advances one project across several wakes without a prompt; she can explain why; she can park or finish it; Isaac can see progress; idle time is no longer random.
 
 ### Step 4: Wake on what matters, and learn from results
+
+**Status: built in v6.10.0.** `wake.py` owns the wake-worthy event policy. `world_events` gains `priority`, `source`, and `batch_key`. Finished project steps, due reminders, Isaac visits, notes, gifts, and alerts are wake-worthy; a batch of events makes one wake, and only the events a wake saw are marked seen. Event wakes keep a cooldown (`event_wake_cooldown_sec`, default 120) and a daily cap (`event_wake_daily_max`, default 24). Tool results and errors become events, timeline rows, memories, and (with a project step) project updates. A failed wake queues an error event, holds error wakes until a wake works again, and repeating errors respect a 15-minute cooldown. Empty hours stay quiet.
 
 - Make finished project steps, reminders, Isaac visits, notes, gifts, and alerts wake-worthy events. Batch and rate-limit them.
 - Results and errors become events, memories, and project updates. The next wake sees them.
