@@ -18,6 +18,7 @@ import urllib.request
 import memory_mind
 import world_sim
 import local_guard
+import mood_engine
 from datetime import datetime, timedelta
 
 DEFAULT_CONFIG = {
@@ -542,6 +543,8 @@ def call_autonomy_llm(prompt, settings, api_key="", ollama_url="http://127.0.0.1
     Returns (text, engine_label). Existing tests and callers may still patch this function.
     """
     s = settings or {}
+    # Gracie Prime is the same person in every autonomy call (Step 2.5).
+    prompt = mood_engine.GRACIE_PRIME.replace("__OWNER__", "Isaac") + "\n" + str(prompt or "")
     role = "deep" if str(role or "").strip().lower() == "deep" else "living"
     cfg = mind_role_config(s, role)
     trigger = str(trigger or (role + "_call"))[:80]
