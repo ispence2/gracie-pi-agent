@@ -52,8 +52,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import media_dl   # v2.3.8: official-source media downloader (yt-dlp + MusicBrainz + mutagen)
 
-VERSION = "6.4.0"
-LATEST_UPDATE = "v6.4.0 — True Agent OS! Autonomous 30m Agent Turns, Hangout Auto-Initiate & Co-Op Loft!"
+VERSION = "6.5.0"
+LATEST_UPDATE = "v6.5.0 — Her Own Mind Daemon & Real Hands in Autonomy!"
 def _env(key, default=""):
     v = os.environ.get("GRACIE_" + key)
     if v not in (None, ""):
@@ -2323,7 +2323,7 @@ AGENT_TOOLS = [
     _fn("get_container_logs", "Read the most recent log lines of one Docker container.",
         {"container": {"type": "string", "description": "exact container name, e.g. jellyfin, immich_server, homeassistant, adguardhome, vaultwarden"},
          "lines": {"type": "integer", "description": "how many lines (default 30)"}}, ["container"]),
-    _fn("restart_container", "Restart one Docker container. ONLY use when __OWNER__ explicitly asks to restart it.",
+    _fn("restart_container", "Restart one Docker container. In chat, use only when __OWNER__ explicitly asks; in your own time, she may use it when needed.",
         {"container": {"type": "string", "description": "exact container name"}}, ["container"]),
     _fn("list_files", "List a folder on the Pi's USB storage.",
         {"root": {"type": "string", "enum": ["usb-files", "media", "lore-bibles"], "description": "usb-files (USB Files), media, or lore-bibles"},
@@ -2423,7 +2423,7 @@ def _arg(a, *names, default=""):
     return default
 
 
-def run_agent_tool(name, args, settings, user_text, conversation_id=None):
+def run_agent_tool(name, args, settings, user_text, conversation_id=None, autonomous=False):
     args = args if isinstance(args, dict) else {}
     if name not in AGENT_NAMES:
         return {"name": name, "args": args, "ok": False, "error": "unknown tool"}
@@ -2431,7 +2431,7 @@ def run_agent_tool(name, args, settings, user_text, conversation_id=None):
     if perm and not settings.get("perm_" + perm, True):
         return {"name": name, "args": args, "ok": False, "blocked": True,
                 "error": "%s has turned off the '%s' permission in Settings" % (OWNER, perm)}
-    if name == "restart_container" and not RESTART_ASK_RE.search(user_text or ""):
+    if name == "restart_container" and not autonomous and not RESTART_ASK_RE.search(user_text or ""):
         return {"name": name, "args": args, "ok": False, "blocked": True,
                 "error": "not restarted: %s did not explicitly ask for a restart" % OWNER}
     try:
@@ -2491,14 +2491,14 @@ def run_agent_tool(name, args, settings, user_text, conversation_id=None):
             data = routines_tool(str(_arg(args, "action", default="list")), str(_arg(args, "name", "routine")), user_text)
         elif name == "search_media":
             sq = str(_arg(args, "query", "q", "target", "name"))
-            if media_dl.is_url(sq) and not URL_RE.search(user_text or ""):
+            if media_dl.is_url(sq) and not autonomous and not URL_RE.search(user_text or ""):
                 sq = media_query_from_text(user_text) or sq
             data = media_dl.search_media(sq, str(_arg(args, "kind", "type", default="audio")),
                                          str(_arg(args, "artist", "creator", "channel")))
         elif name == "download_media":
             tgt = str(_arg(args, "target", "query", "url", "q", "name"))
             kind = str(_arg(args, "kind", "type", default="")) or ("video" if MEDIA_VIDEO_RE.search(user_text or "") else "audio")
-            if media_dl.is_url(tgt) and not URL_RE.search(user_text or ""):
+            if media_dl.is_url(tgt) and not autonomous and not URL_RE.search(user_text or ""):
                 # small local models sometimes invent a YouTube link: the user didn't give one, so search by his words instead
                 tgt = media_query_from_text(user_text) or str(_arg(args, "artist", "creator"))
                 if not tgt:
@@ -2645,6 +2645,27 @@ def tool_summary(r):
         n_roster = len(sc.get("roster") or [])
         return "%s (%d shifts%s)" % (sc.get("week_start") or "schedule", n_shifts, (", %d staff" % n_roster) if n_roster else "")
     return "live data"
+
+
+MIND_TOOL_USER_TEXT = "Autonomous tool call: run"
+
+
+def mind_tool_hooks():
+    """One set of hands for her own wakes and manual pulse: every tool she has, one runner, audit inside autonomy.
+
+    Chat still uses run_agent_tool directly. Autonomy uses these hooks; its runner passes autonomous=True so
+    the chat-only "Isaac must ask first" gates do not stop her from using her own tools.
+    """
+    def _runner(name, args, settings):
+        return run_agent_tool(name, args, settings, MIND_TOOL_USER_TEXT, autonomous=True)
+
+    def _schemas():
+        return list(AGENT_TOOLS) + [SAVE_SKILL_TOOL]
+
+    def _text(result, settings):
+        return tool_text_for_model(result, settings)
+
+    return {"tool_runner_fn": _runner, "tool_schemas_fn": _schemas, "tool_text_fn": _text}
 
 
 def build_agent_system(settings, mode=None):
@@ -6644,12 +6665,12 @@ class Handler(BaseHTTPRequestHandler):
                     if act == "free_time":
                         return self._json(autonomy.run_free_time_session(db, get_settings(), api_key=turbo_key()))
                     if act == "agent_turn":
-                        return self._json(autonomy.run_agent_turn(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, trigger="manual_pulse"))
+                        return self._json(autonomy.run_agent_turn(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, trigger="manual_pulse", **mind_tool_hooks()))
                     if act == "dream":
                         return self._json(autonomy.run_dream_cycle(db, get_settings(), api_key=turbo_key()))
                     if act in ("proactive", "checkin"):
                         return self._json(autonomy.run_proactive_checkin(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, reason="manual_pulse", force=bool(b.get("force"))))
-                    return self._json(autonomy.run_heartbeat_tick(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, version=VERSION))
+                    return self._json(autonomy.run_heartbeat_tick(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, version=VERSION, **mind_tool_hooks()))
                 if p == "/api/mcp":
                     b = self._body()
                     s_cur = get_settings()
@@ -7019,7 +7040,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init_db()
-    autonomy.start_heartbeat_daemon(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, interval_sec=60, version=VERSION)
+    # Inline fallback only: her own mind daemon normally holds the shared heartbeat lock, so this thread
+    # exits at once. If the daemon is not installed yet (first rollout), this keeps her alive.
+    autonomy.start_heartbeat_daemon(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, interval_sec=60, version=VERSION, **mind_tool_hooks())
     media_dl.init(db, _vet_url)
     init_v21()
     init_v22()
