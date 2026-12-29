@@ -1,10 +1,10 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.7.5";
+  var APP_VERSION = "6.7.6";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
-  var state = { tab: "chat", busy: false, ctrl: null, settings: null, meta: null, bodyTimer: null, memories: [], logsFor: null, conv: null, convTitle: "", attachments: [], threadsOpen: false };
+  var state = { tab: "chat", busy: false, ctrl: null, settings: null, meta: null, bodyTimer: null, memories: [], logsFor: null, conv: null, convTitle: "", attachments: [], threadsOpen: false, editing: null };
 
   // ---------- utils
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -443,7 +443,7 @@
   var msgs = $("#messages");
   if (msgs) msgs.addEventListener("load", function (e) { if (stick && e.target && e.target.tagName === "IMG") scrollChat(true); }, true);
   // v2.2.1: follow the stream only while the reader is at the bottom; otherwise show a jump button
-  var stick = true, autoScrollUntil = 0;
+  var stick = true, autoScrollUntil = 0, lastUserScrollAt = 0;
   function distFromBottom() { var s = $("#chatScroll"); return s.scrollHeight - s.scrollTop - s.clientHeight; }
   function updateJump() {
     var away = distFromBottom() > 80 && $("#messages").children.length > 0;
@@ -455,7 +455,7 @@
     if (force) { stick = true; state.newWhileAway = false; autoScrollUntil = Date.now() + 550; }
     if (stick) {
       autoScrollUntil = Math.max(autoScrollUntil, Date.now() + 180);
-      s.scrollTop = s.scrollHeight;
+      if (force || Date.now() - lastUserScrollAt > 700) s.scrollTop = s.scrollHeight;
     } else if (state.busy) {
       state.newWhileAway = true;
     }
@@ -463,10 +463,24 @@
   }
   (function () {
     var s = $("#chatScroll"), lastTop = s.scrollTop;
+    function markUserScroll() { lastUserScrollAt = Date.now(); }
+    s.addEventListener("touchmove", markUserScroll, { passive: true });
+    s.addEventListener("wheel", markUserScroll, { passive: true });
+    s.addEventListener("pointermove", function (e) { if (e.buttons) markUserScroll(); }, { passive: true });
     s.addEventListener("scroll", function () {
       var top = s.scrollTop, d = distFromBottom();
+      var userMoving = (Date.now() - lastUserScrollAt) < 900;
+      if (top < lastTop - 4 && d > 40 && (userMoving || Date.now() >= autoScrollUntil)) {
+        // Reader scrolled up: pause auto-follow at once and never pull the view back down.
+        stick = false;
+        autoScrollUntil = 0;
+        if (state.busy) state.newWhileAway = true;
+        lastTop = top;
+        updateJump();
+        return;
+      }
       if (Date.now() < autoScrollUntil) {
-        if (stick && d > 8) s.scrollTop = s.scrollHeight;
+        if (stick && d > 8 && !userMoving) s.scrollTop = s.scrollHeight;
         lastTop = s.scrollTop;
         updateJump();
         return;
@@ -476,7 +490,7 @@
       lastTop = top;
       updateJump();
     }, { passive: true });
-    $("#jumpBtn").addEventListener("click", function () { stick = true; state.newWhileAway = false; s.scrollTo({ top: s.scrollHeight, behavior: "smooth" }); updateJump(); });
+    $("#jumpBtn").addEventListener("click", function () { stick = true; state.newWhileAway = false; autoScrollUntil = 0; s.scrollTop = s.scrollHeight; updateJump(); });
   })();
   function toolCard(t, running) {
     var d = document.createElement("details");
@@ -565,13 +579,42 @@
     try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
     input.setSelectionRange(input.value.length, input.value.length);
   }
+  function rowAtts(row) {
+    var out = [];
+    $$(".msg-att-img, .msg-att-doc", row).forEach(function (x) {
+      var id = x.dataset.att;
+      if (!id) return;
+      var img = x.querySelector("img");
+      out.push({ id: id, kind: x.classList.contains("msg-att-img") ? "image" : "text",
+                 name: img ? (img.getAttribute("alt") || "photo") : ((x.querySelector("span") || {}).textContent || "file"),
+                 url: x.dataset.full || x.getAttribute("href") || "", size: 0 });
+    });
+    return out;
+  }
+  function clearEditing(resetInput) {
+    state.editing = null;
+    $$(".msg.editing-msg", msgs).forEach(function (r) { r.classList.remove("editing-msg"); });
+    var bar = $("#editBar"); if (bar) bar.classList.add("hidden");
+    var inp = $("#input"); if (inp) inp.placeholder = "Message Gracie";
+    if (resetInput && inp) { inp.value = ""; autosize(); }
+  }
+  function setEditing(row) {
+    clearEditing(false);
+    state.editing = { id: String(row.dataset.id), atts: rowAtts(row) };
+    row.classList.add("editing-msg");
+    var bar = $("#editBar"); if (bar) bar.classList.remove("hidden");
+    var inp = $("#input"); if (inp) inp.placeholder = "Edit message…";
+  }
   function onMsgAction(b) {
     var row = b.closest(".msg"), act = b.dataset.act;
     if (act === "copy") {
       copyText(rawOf(row)).then(function (ok) { if (ok) { flashCopied(b); toast("Copied to clipboard"); } else toast("Couldn't copy — long-press the message to copy"); });
     } else if (act === "edit") {
+      if (state.busy) return toast("Stop the current reply before editing");
+      if (!row.dataset.id) return toast("This message cannot be edited yet");
+      setEditing(row);
       fillComposer(rawOf(row));
-      toast("Message loaded — edit it and send");
+      toast("Editing message — send to replace it and everything after");
     } else if (act === "save") {
       if (b.disabled) return;
       b.disabled = true;
@@ -583,6 +626,7 @@
       }).catch(function (e) { toast("Couldn't save: " + e.message); }).then(function () { b.disabled = false; });
     } else if (act === "retry") {
       if (state.busy) return;
+      clearEditing(false);
       var prev = row.previousElementSibling;
       while (prev && !prev.classList.contains("user")) prev = prev.previousElementSibling;
       if (!prev) return toast("Nothing to retry");
@@ -604,6 +648,7 @@
   var histSeq = 0;
   function loadHistory(convId, focusId, opts) {
     opts = opts || {};
+    if (convId && state.conv && Number(convId) !== Number(state.conv)) { clearEditing(false); }
     if (convId && state.conv && Number(convId) !== Number(state.conv) && state.busy && state.ctrl) { stop(); }
     var seq = ++histSeq;   // v2.3.3: rapid chat switches can't render an older response over a newer one
     var qs = "/api/history?limit=200" + (convId ? "&conversation_id=" + encodeURIComponent(convId) : (state.conv ? "&conversation_id=" + state.conv : ""));
@@ -636,6 +681,7 @@
     });
   }
   var input = $("#input"), sendBtn = $("#sendBtn");
+  if ($("#editCancelBtn")) $("#editCancelBtn").addEventListener("click", function () { clearEditing(true); toast("Edit cancelled"); });
   function autosize() {
     input.style.height = "auto";
     var max = 6 * 22 + 16;   // ~6 lines, then scroll inside
@@ -657,7 +703,7 @@
   });
   $("#composer").addEventListener("submit", function (e) { e.preventDefault(); if (state.busy) stop(); else send(); });
   sendBtn.addEventListener("pointerdown", function (e) { if (document.activeElement === input) e.preventDefault(); });  // keep the iOS keyboard open
-  $$(".chip").forEach(function (c) { c.addEventListener("click", function () { if (!state.busy) send(c.dataset.q); }); });
+  $$(".chip").forEach(function (c) { c.addEventListener("click", function () { if (!state.busy) { clearEditing(false); send(c.dataset.q); } }); });
   function setBusy(b) {
     state.busy = b;
     sendBtn.classList.toggle("stop", b);
@@ -677,14 +723,39 @@
     fit(); setTimeout(function () { fit(); if (stick) scrollChat(true); }, 120); setTimeout(function () { fit(); if (stick) scrollChat(true); }, 400);
   }
   var lastSentText = "", lastSentAt = 0;
-  function send(text, retryAtts) {
-    var atts = retryAtts ? retryAtts.map(function (id) { return { id: id }; }) : state.attachments.filter(function (a) { return a.id && !a.error; });
-    if (state.attachments.some(function (a) { return a.uploading; }) && !retryAtts) return toast("Still uploading — one moment");
+  function send(text, retryAtts, editInfo) {
     text = (text || input.value).trim();
+    if (state.editing && !retryAtts && !editInfo) {
+      if (state.busy) return;
+      if (state.attachments.some(function (a) { return a.uploading; })) return toast("Still uploading — one moment");
+      var ed = state.editing;
+      var newAtts = state.attachments.filter(function (a) { return a.id && !a.error; });
+      var editAtts = (ed.atts || []).concat(newAtts).slice(0, 4);
+      if (!text && !editAtts.length) return;
+      var oldAtts = state.attachments;
+      state.attachments = []; renderAttachTray();
+      input.value = ""; autosize();
+      clearEditing(false);
+      lastSentText = ""; lastSentAt = 0;
+      api("/api/history/truncate-from", { method: "POST", body: { conversation_id: state.conv, message_id: Number(ed.id) } })
+        .then(function () { return loadHistory(); })
+        .then(function () { send(text, null, { atts: editAtts }); })
+        .catch(function (e) {
+          toast("Couldn't edit: " + ((e && e.message) || "try again"));
+          if (!input.value.trim()) { input.value = text; autosize(); }
+          state.attachments = oldAtts; renderAttachTray();
+        });
+      return;
+    }
+    var editGiven = editInfo && editInfo.atts ? editInfo.atts : null;
+    var atts = editGiven ? editGiven.map(function (a) { return { id: a.id }; })
+      : retryAtts ? retryAtts.map(function (id) { return { id: id }; })
+      : state.attachments.filter(function (a) { return a.id && !a.error; });
+    if (state.attachments.some(function (a) { return a.uploading; }) && !retryAtts && !editGiven) return toast("Still uploading — one moment");
     if ((!text && !atts.length) || state.busy) return;
-    if (!retryAtts && text && text === lastSentText && (Date.now() - lastSentAt) < 2500) return;
+    if (!retryAtts && !editGiven && text && text === lastSentText && (Date.now() - lastSentAt) < 2500) return;
     // v6.0.0: if user resends the exact same message as the last user bubble, retry in-place instead of duplicating
-    if (!retryAtts && text) {
+    if (!retryAtts && !editGiven && text) {
       var uRows = $$(".msg.user", msgs);
       var lastU = uRows.length ? uRows[uRows.length - 1] : null;
       if (lastU && rawOf(lastU).trim() === text && (Date.now() - lastSentAt) < 60000) {
@@ -696,12 +767,12 @@
       }
     }
     lastSentText = text; lastSentAt = Date.now();
-    input.value = ""; autosize();
+    if (!editGiven) { input.value = ""; autosize(); }
     dropKeyboard();
-    var shownAtts = retryAtts ? [] : state.attachments.filter(function (a) { return a.id && !a.error; });
-    if (!retryAtts) { state.attachments.forEach(function (a) { if (a.localUrl) try { URL.revokeObjectURL(a.localUrl); } catch (x) {} }); state.attachments = []; renderAttachTray(); }
+    var shownAtts = editGiven ? editGiven : (retryAtts ? [] : state.attachments.filter(function (a) { return a.id && !a.error; }));
+    if (!retryAtts && !editGiven) { state.attachments.forEach(function (a) { if (a.localUrl) try { URL.revokeObjectURL(a.localUrl); } catch (x) {} }); state.attachments = []; renderAttachTray(); }
     $("#chatEmpty").classList.add("hidden");
-    addMessage({ role: "user", content: text, attachments: shownAtts });
+    var userRow = addMessage({ role: "user", content: text, attachments: shownAtts });
     var row = addMessage({ role: "assistant", content: "" });
     row.classList.add("streaming");
     refreshMsgActions();
@@ -749,6 +820,7 @@
                 if (ev.forked) forked = true;
                 if (ev.mode) state.convMode = ev.mode === "nsfw" ? "nsfw" : "gabriel";
                 if (ev.conversation_id) state.conv = ev.conversation_id;
+                if (ev.user_id && userRow) userRow.dataset.id = ev.user_id;
                 if (ev.title) { state.convTitle = ev.title; updateThreadLabel(); }
               } else if (ev.type === "done") { if (ev.mood && themeMode() === "auto") applyMood(ev.mood, false, ev.level || 2);
                 if (ev.id) row.dataset.id = ev.id;
@@ -1290,6 +1362,7 @@
   $("#warmBtn").addEventListener("click", function (e) { warm(e.currentTarget); });
   $("#clearHistBtn").addEventListener("click", function () {
     if (!confirm("Clear this chat" + (state.convTitle ? " (“" + state.convTitle + "”)" : "") + "? Other chats, memories and settings stay.")) return;
+    clearEditing(false);
     api("/api/history/clear", { method: "POST", body: { conversation_id: state.conv } }).then(function (j) { msgs.innerHTML = ""; $("#chatEmpty").classList.remove("hidden"); toast("Cleared " + j.cleared + " messages"); }).catch(function (e) { toast("Couldn't clear: " + e.message); });
   });
 
@@ -2229,6 +2302,7 @@
   }
   function startNewChat() {
     if (state.busy) return toast("Wait for the current reply to finish");
+    clearEditing(false);
     return api("/api/conversations", { method: "POST", body: {} }).then(function (j) {
       var ds = $("#drawerChatSearch"); if (ds) ds.value = "";
       dthr.query = "";

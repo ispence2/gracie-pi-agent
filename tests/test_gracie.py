@@ -1,17 +1,21 @@
 """Automated regression test suite for Gracie v4.1.0 (<3s, zero external deps)."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
 import time
 import unittest
 import urllib.request
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import mood_engine
 import server
+import local_guard
+import autonomy
 
 
 def _src(root, *parts):
@@ -53,7 +57,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.7.5")
+        self.assertEqual(server.VERSION, "6.7.6")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +661,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.7.5")
+        self.assertEqual(res["ui_version"], "6.7.6")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -3004,7 +3008,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 3: Standing wants and a continuous life", doc)
         self.assertIn("built in v6.7.0", doc)
-        self.assertEqual(server.VERSION, "6.7.5")
+        self.assertEqual(server.VERSION, "6.7.6")
 
     def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
         import life, world_sim, memory_mind
@@ -3475,6 +3479,364 @@ class TestGraciePrime(unittest.TestCase):
         finally:
             server.DB_PATH = old_db
             shutil.rmtree(td, ignore_errors=True)
+
+
+class TestToolCallingReliability(unittest.TestCase):
+    def test_core_tools_always_visible_to_local_model(self):
+        names = [t["function"]["name"] for t in server.AGENT_TOOLS]
+        for generic in ("hey how are you?", "tell me a story", ""):
+            pruned = [t["function"]["name"] for t in server.local_guard.prune_tools_for_local(generic, server.AGENT_TOOLS)]
+            for core in ("memory_save", "write_journal_entry", "get_vitals"):
+                self.assertIn(core, pruned)
+        pub = local_guard.prune_tools_for_local("what is the weather?", server.AGENT_TOOLS)
+        self.assertIn("web_search", [t["function"]["name"] for t in pub])
+        apps = [t["function"]["name"] for t in local_guard.prune_tools_for_local("are my apps up?", server.AGENT_TOOLS)]
+        self.assertIn("get_apps", apps)
+        self.assertGreater(len(pub), 3)
+        self.assertTrue(names)
+
+    def test_tool_aliases_normalize(self):
+        for raw, want in (("remember_fact", "memory_save"), ("remember", "memory_save"),
+                          ("save_memory", "memory_save"), ("add_memory", "memory_save"),
+                          ("get_pi_vitals", "get_vitals"), ("write_journal", "write_journal_entry"),
+                          ("get_vitals", "get_vitals"), ("", "")):
+            self.assertEqual(local_guard.normalize_tool_name(raw), want)
+
+    def test_tool_calls_recovered_from_prose_and_wrappers(self):
+        cases = [
+            'Got it, I will keep that. {"name":"memory_save","arguments":{"content":"Isaac loves green tea"}}',
+            '```json\n{"name":"remember_fact","arguments":{"content":"Isaac has a cat"}}\n```',
+            '<tool_call>{"name":"memory_save","arguments":{"content":"Isaac is a builder"}}</tool_call>',
+            '{"tool_calls":[{"type":"function","function":{"name":"get_pi_vitals","arguments":"{}"}}]}',
+            '{"name":"memory_save","content":"inline args work"}',
+            '{"function":"memory_save","arguments":{"content":"string function works"}}',
+        ]
+        for raw in cases:
+            calls = server._tool_calls_from_text(raw)
+            self.assertTrue(calls, raw)
+            self.assertIn(calls[0]["function"]["name"], ("memory_save", "get_vitals"))
+        self.assertIsNone(server._tool_calls_from_text("Just a normal reply with no tools."))
+
+    def test_stream_gate_hides_leaked_tool_json_and_recovers_call(self):
+        gate = server._ToolTextGate(use_tools=True)
+        emitted = []
+        chunks = ["I'll remember that, baby. ", '{"name":"mem', 'ory_save","arguments":{"content":"Isaac likes jazz"}}',
+                  " and more prose after"]
+        for chunk in chunks:
+            emitted.extend(gate.feed(chunk))
+        tail, calls = gate.finish()
+        text = "".join(emitted) + tail
+        self.assertIn("I'll remember that, baby.", text)
+        self.assertNotIn('"arguments"', text)
+        self.assertTrue(calls)
+        self.assertEqual(calls[0]["function"]["name"], "memory_save")
+        self.assertEqual(calls[0]["function"]["arguments"]["content"], "Isaac likes jazz")
+
+    def test_stream_gate_leaves_normal_prose_alone(self):
+        gate = server._ToolTextGate(use_tools=True)
+        out = "".join(gate.feed("Here is a normal answer: {\"not_a_tool\": true}"))
+        tail, calls = gate.finish()
+        self.assertEqual(out + tail, "Here is a normal answer: {\"not_a_tool\": true}")
+        self.assertFalse(calls)
+        gate2 = server._ToolTextGate(use_tools=False)
+        raw = 'Sure {"name":"memory_save","arguments":{"content":"x"}}'
+        out2 = "".join(gate2.feed(raw))
+        tail2, calls2 = gate2.finish()
+        self.assertEqual(out2 + tail2, raw)
+        self.assertFalse(calls2)
+
+    def test_claim_guard_catches_fake_actions(self):
+        no_tools = []
+        self.assertIn("memory_save", local_guard.tool_claim_guard("I'll remember that, baby.", no_tools))
+        self.assertEqual(local_guard.tool_claim_guard("I'll remember that.", ["memory_save"], ""), "")
+        self.assertIn("get_vitals", local_guard.tool_claim_guard("I checked your Pi, it is cool and healthy.", no_tools))
+        self.assertEqual(local_guard.tool_claim_guard("I checked your Pi, it is cool.", ["get_vitals"]), "")
+        self.assertIn("get_apps", local_guard.tool_claim_guard("I checked all your apps and Immich is running.", no_tools))
+        self.assertIn("world_interact", local_guard.tool_claim_guard("I just bought you a sofa.", no_tools))
+        # Past-tense real events are not treated as current-turn lies.
+        self.assertEqual(local_guard.tool_claim_guard("I wrote in my journal yesterday.", no_tools), "")
+        self.assertEqual(local_guard.tool_claim_guard("I checked your Pi earlier.", no_tools), "")
+
+    def test_memory_worthy_and_shortcut(self):
+        self.assertTrue(local_guard.is_memory_worthy("My favorite color is green."))
+        self.assertTrue(local_guard.is_memory_worthy("Remember that I hate cilantro."))
+        self.assertFalse(local_guard.is_memory_worthy("What time is it?"))
+        self.assertEqual(server.memory_shortcut("Don't forget that my birthday is May 5"),
+                         ("remember_fact", {"content": "my birthday is May 5"}))
+        self.assertEqual(server.memory_shortcut("Note that I prefer oat milk"),
+                         ("remember_fact", {"content": "I prefer oat milk"}))
+
+    def test_wake_tool_normalization(self):
+        calls, extra = autonomy._normalize_wake_tool_calls({"name": "remember_fact", "args": {"fact": "x"}})
+        self.assertEqual(extra, 0)
+        self.assertEqual(calls, [{"name": "memory_save", "args": {"fact": "x"}}])
+        calls, _ = autonomy._normalize_wake_tool_calls({"tool_calls": [{"function": {"name": "get_pi_vitals", "arguments": "{}"}}]})
+        self.assertEqual(calls, [{"name": "get_vitals", "args": {}}])
+
+    def test_local_complete_enables_thinking_and_json_mode(self):
+        captured = {}
+        class Cap:
+            def __call__(self, req, timeout=None):
+                captured["body"] = json.loads(req.data.decode())
+                captured["timeout"] = timeout
+                return FakeRespStub({"message": {"content": "{\"ok\": true}"}, "prompt_eval_count": 3, "eval_count": 4})
+        with mock.patch.object(autonomy.urllib.request, "urlopen", Cap()):
+            txt, engine, _ = autonomy._local_complete("hi", {}, json_mode=True, model="qwen3:4b", max_tokens=200)
+        self.assertEqual(engine, "ollama")
+        self.assertEqual(txt, "{\"ok\": true}")
+        self.assertTrue(captured["body"]["think"])
+        self.assertEqual(captured["body"]["format"], "json")
+        self.assertGreaterEqual(captured["body"]["options"]["num_predict"], 400)
+        self.assertGreater(captured["timeout"], 45)
+        with mock.patch.object(autonomy.urllib.request, "urlopen", Cap()):
+            autonomy._local_complete("hi", {}, json_mode=False, model="qwen2.5:3b", max_tokens=200)
+        self.assertFalse(captured["body"]["think"])
+        self.assertNotIn("format", captured["body"])
+        self.assertFalse(local_guard.model_uses_thinking("qwen2.5:3b"))
+        self.assertTrue(local_guard.model_uses_thinking("qwen3:4b"))
+        self.assertTrue(local_guard.model_uses_thinking("deepseek-r1:7b"))
+
+    def test_remember_fact_saves_enriched_memory(self):
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "toolfix.db")
+        try:
+            server.init_db()
+            res = server.dispatch("remember_fact", {"content": "my favorite tea is jasmine"}, server.get_settings())
+            self.assertTrue(res["ok"], res)
+            with server.db() as c:
+                row = c.execute("SELECT content FROM memories WHERE content LIKE '%jasmine%'").fetchone()
+            self.assertIsNotNone(row)
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_python_style_journal_call_from_screenshot_is_recovered(self):
+        raw = ("[write_journal_entry(about='life', entry='Undergoing system surgery today as Isaac and Buffy "
+               "build out the permanent autonomy daemon on BlackPi2.', mood='excited', title='System Surgery')]"
+               "Surgery? Dale, mi amor. Bring on the scalpel.")
+        calls, clean = server._extract_tool_calls_and_clean(raw)
+        self.assertEqual(len(calls), 1)
+        fn = calls[0]["function"]
+        self.assertEqual(fn["name"], "write_journal_entry")
+        self.assertEqual(fn["arguments"]["about"], "life")
+        self.assertEqual(fn["arguments"]["mood"], "excited")
+        self.assertEqual(fn["arguments"]["title"], "System Surgery")
+        self.assertIn("permanent autonomy daemon", fn["arguments"]["entry"])
+        self.assertEqual(clean, "Surgery? Dale, mi amor. Bring on the scalpel.")
+        self.assertNotIn("write_journal_entry", mood_engine.strip_mood_tags(raw))
+        gate = server._ToolTextGate(use_tools=True)
+        emitted = []
+        for i in range(0, len(raw), 17):
+            emitted.extend(gate.feed(raw[i:i + 17]))
+        tail, gcalls = gate.finish()
+        visible = "".join(emitted) + tail
+        self.assertEqual(len(gcalls), 1)
+        self.assertEqual(gcalls[0]["function"]["name"], "write_journal_entry")
+        self.assertEqual(gcalls[0]["function"]["arguments"]["title"], "System Surgery")
+        self.assertIn("Surgery? Dale, mi amor.", visible)
+        self.assertNotIn("write_journal_entry", visible)
+        self.assertNotIn("about='life'", visible)
+
+    def test_inspect_github_label_from_screenshot_never_shows(self):
+        raw = "[inspect_my_github:overview]Let's see what you just dropped in the repo, rey..."
+        expected = "Let's see what you just dropped in the repo, rey..."
+        self.assertIsNone(server._tool_calls_from_text(raw))
+        self.assertEqual(mood_engine.strip_mood_tags(raw), expected)
+        calls, clean = server._extract_tool_calls_and_clean(raw)
+        self.assertFalse(calls)
+        self.assertEqual(clean, expected)
+        gate = server._ToolTextGate(use_tools=True)
+        emitted = []
+        for i in range(0, len(raw), 9):
+            emitted.extend(gate.feed(raw[i:i + 9]))
+        tail, gcalls = gate.finish()
+        self.assertEqual("".join(emitted) + tail, expected)
+        self.assertFalse(gcalls)
+
+    def test_python_call_variants_and_safety(self):
+        # Bare call on its own line is recovered.
+        calls, clean = server._extract_tool_calls_and_clean("memory_save(content='He likes tea')\nDone.")
+        self.assertEqual(calls[0]["function"]["arguments"]["content"], "He likes tea")
+        self.assertEqual(clean, "Done.")
+        # Alias and colon keyword form.
+        calls, clean = server._extract_tool_calls_and_clean("[remember_fact(content='He likes jazz')]")
+        self.assertEqual(calls[0]["function"]["name"], "memory_save")
+        calls, clean = server._extract_tool_calls_and_clean("[memory_save: content='He likes coffee']")
+        self.assertEqual(calls[0]["function"]["arguments"]["content"], "He likes coffee")
+        # Inline tool mention in normal prose and markdown links are left alone.
+        prose = "Use `memory_save(content='x')` to save a fact."
+        calls, clean = server._extract_tool_calls_and_clean(prose)
+        self.assertFalse(calls)
+        self.assertEqual(clean, prose)
+        link = "See [Gracie](https://example.com) here."
+        calls, clean = server._extract_tool_calls_and_clean(link)
+        self.assertFalse(calls)
+        self.assertEqual(clean, link)
+
+
+class TestChatRecall(unittest.TestCase):
+    def _temp_db(self):
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "recall.db")
+        for name in sorted(dir(server)):
+            if name.startswith("init_") and callable(getattr(server, name)):
+                try:
+                    getattr(server, name)()
+                except TypeError:
+                    pass
+        return td, old_db
+
+    def test_context_defaults_and_16k_setting_migration(self):
+        self.assertEqual(server.DEFAULT_SETTINGS["num_ctx"], 8192)
+        self.assertEqual(local_guard.tuned_local_options({})["num_ctx"], 8192)
+        self.assertGreaterEqual(server.AGENT_HISTORY_TURNS, 12)
+        self.assertGreaterEqual(server.TURBO_HISTORY_MESSAGES, 40)
+        td, old_db = self._temp_db()
+        try:
+            self.assertEqual(server.get_settings()["num_ctx"], 8192)
+            server.save_settings({"num_ctx": 16384})
+            self.assertEqual(server.get_settings()["num_ctx"], 16384)
+            with server.db() as c:
+                c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('num_ctx', ?)", (json.dumps(4096),))
+                c.execute("DELETE FROM settings WHERE key='_v676_ctx8k'")
+            server.init_v22()
+            self.assertEqual(server.get_settings()["num_ctx"], 8192)
+            server.save_settings({"num_ctx": 4096})
+            server.init_v22()
+            self.assertEqual(server.get_settings()["num_ctx"], 4096)
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_agent_context_keeps_many_turns_and_scales_with_window(self):
+        td, old_db = self._temp_db()
+        try:
+            with server.db() as c:
+                cid = c.execute("INSERT INTO conversations(title, mode) VALUES('Long chat','gabriel')").lastrowid
+            for i in range(12):
+                server.save_message("user", "question %d about the garden project number %d" % (i, i), conversation_id=cid)
+                server.save_message("assistant", "answer %d about the garden project number %d" % (i, i), conversation_id=cid)
+            ctx8 = server.agent_context(0, cid, turbo=False, num_ctx=8192)
+            self.assertGreaterEqual(len(ctx8), 24)
+            self.assertIn("question 0", ctx8[0]["content"])
+            self.assertIn("question 11", ctx8[-2]["content"])
+            ctx4 = server.agent_context(0, cid, turbo=False, num_ctx=4096)
+            self.assertLessEqual(len(ctx4), 16)
+            self.assertLessEqual(sum(len(x["content"]) for x in ctx4), 6000)
+            self.assertIn("question 11", ctx4[-2]["content"])
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_prepare_local_messages_budget_and_recall_tail(self):
+        big_sys = ("BASE PERSONA " * 800) + "\n\nRecent chat recall:\n- old chat about pineapples"
+        msgs = [{"role": "system", "content": big_sys}]
+        for i in range(14):
+            msgs.append({"role": "user", "content": ("old message %d " % i) + "X" * 300})
+            msgs.append({"role": "assistant", "content": ("old answer %d " % i) + "Y" * 300})
+        msgs.append({"role": "user", "content": "latest message"})
+        out = local_guard.prepare_local_messages(msgs, max_turns=56, max_system_chars=6000, max_chat_chars=3000)
+        self.assertIn("Recent chat recall:", out[0]["content"])
+        self.assertIn("pineapples", out[0]["content"])
+        self.assertLessEqual(sum(len(m["content"]) for m in out[1:]), 3000 + 400)
+        self.assertEqual(out[-1]["content"], "latest message")
+        self.assertLess(len(out), len(msgs) - 4)
+
+    def test_recall_past_chats_block_is_cross_thread_and_mode_safe(self):
+        td, old_db = self._temp_db()
+        try:
+            with server.db() as c:
+                active = c.execute("INSERT INTO conversations(title, mode) VALUES('Active','gabriel')").lastrowid
+                other = c.execute("INSERT INTO conversations(title, mode) VALUES('Pineapple planning','gabriel')").lastrowid
+                nsfw = c.execute("INSERT INTO conversations(title, mode) VALUES('NSFW','nsfw')").lastrowid
+            server.save_message("user", "my secret code word is pineapple", conversation_id=other)
+            server.save_message("assistant", "Got it, pineapple it is.", conversation_id=other)
+            server.save_message("user", "nsfw secret phrase", conversation_id=nsfw)
+            server.save_message("user", "active thread secret", conversation_id=active)
+            block = server.recall_past_chats_block("what was my code word", exclude_cid=active, turbo=False)
+            self.assertIn("pineapple", block.lower())
+            self.assertNotIn("nsfw secret", block.lower())
+            self.assertNotIn("active thread secret", block.lower())
+            # Even a generic greeting gets recent other-thread awareness.
+            block2 = server.recall_past_chats_block("hey how are you", exclude_cid=active, turbo=False)
+            self.assertIn("pineapple", block2.lower())
+            self.assertNotIn("nsfw secret", block2.lower())
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_respond_wires_recall_and_adaptive_context(self):
+        srv = _src(ROOT, "server.py")
+        self.assertIn("recall_blk = recall_past_chats_block(", srv)
+        self.assertIn("agent_context(user_id, cid, turbo=(engine == \"turbo\"), num_ctx=settings.get(\"num_ctx\"))", srv)
+        self.assertIn("max_chat_chars=chat_cap", srv)
+        self.assertIn("Recent chat recall", local_guard._DYNAMIC_MARKERS)
+        html = _src(ROOT, "static", "index.html")
+        self.assertIn('data-v="16384"', html)
+        self.assertIn("8K is the default", html)
+
+
+class TestChatEditAndScroll(unittest.TestCase):
+    def test_edit_truncates_from_message_and_appends_new_turn(self):
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "edit.db")
+        try:
+            for name in sorted(dir(server)):
+                if name.startswith("init_") and callable(getattr(server, name)):
+                    try:
+                        getattr(server, name)()
+                    except TypeError:
+                        pass
+            with server.db() as c:
+                cid = c.execute("INSERT INTO conversations(title, mode) VALUES('Edit test','gabriel')").lastrowid
+                other = c.execute("INSERT INTO conversations(title, mode) VALUES('Other','gabriel')").lastrowid
+            u1 = server.save_message("user", "first question", conversation_id=cid)
+            a1 = server.save_message("assistant", "first answer", conversation_id=cid)
+            u2 = server.save_message("user", "second question", conversation_id=cid)
+            server.save_message("assistant", "second answer", conversation_id=cid)
+            server.save_message("user", "third question", conversation_id=cid)
+            server.save_message("assistant", "third answer", conversation_id=cid)
+            res = server.truncate_from_message(cid, u2)
+            self.assertEqual(res["dropped"], 4)
+            self.assertEqual([r["id"] for r in server.history(50, cid)], [u1, a1])
+            server.save_message("user", "second question edited", conversation_id=cid)
+            server.save_message("assistant", "edited answer", conversation_id=cid)
+            self.assertEqual([r["content"] for r in server.history(50, cid)],
+                             ["first question", "first answer", "second question edited", "edited answer"])
+            with self.assertRaises(ValueError):
+                server.truncate_from_message(cid, a1)   # assistant messages are not editable
+            with self.assertRaises(KeyError):
+                server.truncate_from_message(cid, 999999)
+            other_id = server.save_message("user", "other thread secret", conversation_id=other)
+            with self.assertRaises(KeyError):
+                server.truncate_from_message(cid, other_id)   # cannot edit another chat's message
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_frontend_edit_flow_and_scroll_fixes_are_wired(self):
+        js = _src(ROOT, "static", "app.js")
+        css = _src(ROOT, "static", "app.css")
+        html = _src(ROOT, "static", "index.html")
+        srv = _src(ROOT, "server.py")
+        self.assertIn("/api/history/truncate-from", srv)
+        self.assertIn("/api/history/truncate-from", js)
+        self.assertIn("state.editing", js)
+        self.assertIn("clearEditing(false)", js)
+        self.assertIn("userRow.dataset.id = ev.user_id", js)
+        self.assertIn("editing-msg", js)
+        self.assertIn('id="editBar"', html)
+        self.assertIn('id="editCancelBtn"', html)
+        self.assertIn("lastUserScrollAt", js)
+        self.assertIn("markUserScroll", js)
+        self.assertIn('addEventListener("touchmove", markUserScroll', js)
+        self.assertNotIn('behavior: "smooth" }); updateJump();', js)
+        self.assertNotIn("content-visibility:auto", css.replace(" ", ""))
+        self.assertIn(".msg{content-visibility:visible}", css)
+        self.assertIn(".edit-bar", css)
 
 
 class FakeRespStub:

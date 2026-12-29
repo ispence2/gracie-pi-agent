@@ -412,6 +412,9 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 /* jump-to-latest button */
 .jump-btn{position:absolute;left:50%;margin-left:-22px;bottom:calc(var(--cw, 120px) + 10px);width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:rgba(38,38,44,.96);border:1px solid var(--line2);color:var(--text);box-shadow:0 6px 20px rgba(0,0,0,.45);z-index:4;animation:fade .18s}
 .jump-btn.fresh{border-color:var(--gold);color:var(--gold)}
+.edit-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 2px 6px;padding:5px 8px 5px 12px;border-radius:10px;background:var(--gold-soft);border:1px solid var(--gold-line);font-size:12.5px;color:var(--gold);font-weight:600}
+.edit-bar.hidden{display:none!important}
+.msg.editing-msg .bubble{outline:2px solid var(--gold-line);outline-offset:2px}
 .jump-btn:active{transform:scale(.94)}
 
 /* composer */
@@ -2043,8 +2046,8 @@ body[data-mood-level="3"] .composer-wrap{box-shadow:inset 0 1px 0 var(--accent-l
 .lightbox{z-index:var(--z-lightbox)!important}
 .toast{z-index:var(--z-toast)!important}
 
-/* Long-chat 60fps virtualized rendering on mobile Chrome */
-.msg{content-visibility:auto;contain-intrinsic-size:auto 96px}
+/* Long chats: keep real message heights so iOS scroll position never jumps. */
+.msg{content-visibility:visible}
 
 /* Offline / Tailscale reconnect banner */
 .offline-bar{

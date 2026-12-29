@@ -77,7 +77,17 @@ _TOOL_NARRATION_RE = re.compile(
 )
 _PET_CRUTCH_RE = re.compile(r"\b(mi amor|mijo|mija|papi|babe|baby|boo|cariño|corazón|dale|mira|mire|ay)\b", re.I)
 _ITALIC_SPANISH_RE = re.compile(r"\*(?:dale|mira|mire|ay|pero|mi amor|mijo|papi|guey|me encanta|amor|ooh|ayy)\*", re.I)
-_BRACKET_TOOL_LEAK_RE = re.compile(r"(?im)^\s*\[(?:evolve_my_traits|write_journal_entry|world_interact|self_diagnose|propose_to_builder|inspect_my_ui|inspect_my_github|web_search|cli_browse|docker_stats|jellyfin_power|jellyfin_search|manage_reminders|manage_lists|get_vitals|system_updates|home_assistant|adguard_control|run_python|net_diag|memory_save|get_work_schedule)\s*:[^\n\]]+\]\s*")
+_TOOL_LEAK_NAMES = (
+    "evolve_my_traits|write_journal_entry|world_interact|self_diagnose|propose_to_builder|inspect_my_ui|inspect_my_github|"
+    "web_search|fetch_page|cli_browse|docker_stats|jellyfin_power|jellyfin_search|get_vitals|get_pi_vitals|get_apps|"
+    "get_container_logs|restart_container|list_files|get_tailnet|get_maid_status|get_maid_bot_status|manage_reminders|"
+    "manage_lists|system_updates|home_assistant|adguard_control|run_python|net_diag|memory_save|remember_fact|"
+    "write_journal|get_work_schedule|kb_search|kb_read_doc|kb_save|search_past_chats|save_skill|search_media|"
+    "download_media|download_status|routines|inspect_my_ui"
+)
+_BRACKET_TOOL_LEAK_RE = re.compile(
+    r"(?i)\[\s*(?:" + _TOOL_LEAK_NAMES + r")\s*"
+    r"(?::[^\]\n]{0,400}|\(\s*\)|\([^\]\n]{0,4000}=[^\]\n]{0,4000})\s*\]\s*")
 _STALE_TOOLS_ECHO_RE = re.compile(r"(?im)^\s*\[that reply used live tools\b[^\n\]]*\]\s*")
 
 

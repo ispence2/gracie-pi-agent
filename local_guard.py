@@ -56,7 +56,7 @@ def tuned_local_options(base_opts=None):
     opts.setdefault("temperature", 0.7)
     opts.setdefault("top_p", 0.9)
     opts["repeat_penalty"] = max(float(opts.get("repeat_penalty") or 1.12), 1.12)
-    opts.setdefault("num_ctx", 4096)
+    opts.setdefault("num_ctx", 8192)
     return opts
 
 
@@ -65,10 +65,11 @@ _DYNAMIC_MARKERS = (
     "Relevant memories:",
     "Active open loops",
     "[SOMATIC",
+    "Recent chat recall",
 )
 
 
-def prepare_local_messages(messages, max_turns=8, max_system_chars=3200):
+def prepare_local_messages(messages, max_turns=8, max_system_chars=3200, max_chat_chars=None):
     """Budget context for 3B/4B local models while NEVER slicing off live memory/tool blocks."""
     if not messages:
         return []
@@ -88,8 +89,15 @@ def prepare_local_messages(messages, max_turns=8, max_system_chars=3200):
                 full = full[:max_system_chars]
         sys_msgs[0]["content"] = full
         sys_msgs = sys_msgs[:1]
-    if len(chat_msgs) > max_turns:
+    if max_turns and len(chat_msgs) > max_turns:
         chat_msgs = chat_msgs[-max_turns:]
+    if max_chat_chars:
+        total = sum(len(m.get("content") or "") for m in chat_msgs)
+        while len(chat_msgs) > 2 and total > max_chat_chars:
+            total -= len(chat_msgs[0].get("content") or "")
+            chat_msgs.pop(0)
+        while len(chat_msgs) > 2 and chat_msgs[0].get("role") == "tool":
+            chat_msgs.pop(0)
     return sys_msgs + chat_msgs
 
 
@@ -196,6 +204,11 @@ _TOOL_HINTS = {
     "web_search": ("search", "google", "look up", "news", "price", "latest", "who is", "what is", "weather"),
     "cli_browse": ("http://", "https://", "url", "website", "webpage", "read this link", "browse"),
     "fetch_page": ("http://", "https://", "fetch", "article", "webpage"),
+    "get_apps": ("apps", "app status", "immich", "jellyfin", "vaultwarden", "home assistant", "adguard"),
+    "get_tailnet": ("tailnet", "tailscale", "devices", "taildrop"),
+    "get_maid_status": ("maid", "maid bot", "sorter"),
+    "get_container_logs": ("container logs", "docker logs", "logs"),
+    "kb_save": ("save this note", "save to knowledge", "learn this", "study note"),
     "manage_reminders": ("remind", "reminder", "alarm", "tomorrow", "later"),
     "manage_lists": ("list", "todo", "to-do", "shopping", "groceries", "checklist"),
     "get_work_schedule": ("shift", "schedule", "work", "family dollar", "off day", "hours"),
@@ -219,22 +232,65 @@ _TOOL_HINTS = {
     "inspect_my_ui": ("ui", "interface", "colors", "theme", "oled", "violet", "amber", "how do you look"),
     "get_vitals": ("pi", "cpu", "ram", "temp", "temperature", "disk", "uptime", "vitals"),
     "memory_save": ("remember", "save this", "don't forget"),
-    "search_past_chats": ("earlier", "yesterday", "last week", "we talked about", "past chat"),
+    "search_past_chats": ("earlier", "yesterday", "last week", "we talked about", "past chat", "remember when",
+                          "recall", "other chat", "previous chat", "chats ago", "what did we talk"),
 }
 
-def prune_tools_for_local(user_text, tools, max_tools=4):
-    """Dynamic tool pruning for 3B/4B local models: pass only 0-4 relevant tools."""
-    if not tools or not (user_text or "").strip():
+# Core tools stay visible on every local turn. Hiding memory and self-state tools behind
+# keyword guesses made small models skip real calls on normal conversation turns.
+CORE_LOCAL_TOOLS = ("memory_save", "write_journal_entry", "get_vitals")
+
+
+TOOL_ALIASES = {
+    "remember": "memory_save", "remember_fact": "memory_save", "save_memory": "memory_save",
+    "add_memory": "memory_save", "memory_add": "memory_save", "store_memory": "memory_save",
+    "get_pi_vitals": "get_vitals", "pi_vitals": "get_vitals",
+    "write_journal": "write_journal_entry", "journal_entry": "write_journal_entry",
+    "search_knowledge": "kb_search", "search_kb": "kb_search",
+    "search_web": "web_search", "web_lookup": "web_search",
+    "list_memories": "search_past_chats",   # legacy quick-tool name; no list tool in chat
+}
+
+
+def normalize_tool_name(name):
+    n = str(name or "").strip()
+    return TOOL_ALIASES.get(n.lower(), n)
+
+
+def model_uses_thinking(model_name):
+    """True for local Ollama models that reason before answering (Qwen3, DeepSeek-R1, etc.)."""
+    m = str(model_name or "").lower()
+    return bool(re.search(r"qwen3|qwq|deepseek-r1|deepseek_r1|gpt-oss|magistral|reasoning|thinking|phi-4-reasoning|glm-4\.5|o1|o3", m))
+
+
+def prune_tools_for_local(user_text, tools, max_tools=6):
+    """Keep core memory/self tools, then add hint-matched or named tools for this turn."""
+    if not tools:
         return []
-    low = user_text.lower()
-    picked = []
+    low = (user_text or "").lower()
+    by_name, order = {}, []
     for t in tools:
         fn = (t.get("function") or {}).get("name") or t.get("name") or ""
+        if fn and fn not in by_name:
+            by_name[fn] = t
+            order.append(fn)
+    picked, seen = [], set()
+    for fn in CORE_LOCAL_TOOLS:
+        if fn in by_name:
+            picked.append(by_name[fn])
+            seen.add(fn)
+            if len(picked) >= max_tools:
+                return picked
+    for fn in order:
+        if fn in seen:
+            continue
         hints = _TOOL_HINTS.get(fn)
-        if hints and any(h in low for h in hints):
-            picked.append(t)
-        if len(picked) >= max_tools:
-            break
+        named = fn.lower() in low
+        if named or (hints and low and any(h in low for h in hints)):
+            picked.append(by_name[fn])
+            seen.add(fn)
+            if len(picked) >= max_tools:
+                break
     return picked
 
 
@@ -243,7 +299,12 @@ _LOFT_ROLEPLAY_RE = re.compile(
     r"officially (?:built|crafted|bought|mounted|placed)|"
     r"fired up the soldering|soldering iron is hot|put together a|mounted on the wall|"
     r"cycled the loft lighting|switched the (?:loft )?lights|spent \d+ sparks|dropped \d+ sparks|"
-    r"is (?:now )?(?:built|crafted|mounted|placed) (?:on|in|at) (?:the|my) (?:wall|desk|loft|apartment|couch|balcony))\b"
+    r"is (?:now )?(?:built|crafted|mounted|placed) (?:on|in|at) (?:the|my) (?:wall|desk|loft|apartment|couch|balcony)|"
+    r"(?:just |i )?(?:used|switched on|turned on|turned off|switched off|played|watched|brewed|poured|picked up|opened|sat on|lay on|laid on|walked to|went to|moved to)\s+"
+    r"(?:the |my |a )?(?:terminal|computer|tv|television|turntable|vinyl|espresso|espresso machine|couch|bed|cafecito|balcony|synth|workbench|loft)\b"
+    r"|(?:just )?made (?:myself )?(?:a |some )?(?:coffee|cafecito|espresso)\b"
+    r"|(?:just )?sat (?:down )?(?:on|in) (?:the |my )?(?:couch|bed|chair)\b"
+    r"|(?:just )?lay (?:down )?(?:on|in) (?:the |my )?bed\b)\b"
 )
 
 def detect_loft_roleplay(reply_text, tools_used):
@@ -263,3 +324,75 @@ _FORCE_LOFT_USER_RE = re.compile(
 
 def wants_forced_loft_tool(user_text):
     return bool(user_text and _FORCE_LOFT_USER_RE.search(user_text))
+
+
+_MEMORY_WORTHY_RE = re.compile(
+    r"(?i)\b(?:my favou?rite|i (?:really )?(?:like|love|hate|prefer)|i(?:'m| am) (?:allergic|from|born)|"
+    r"my (?:birthday|anniversary|dog|cat|pet|kids?|wife|husband|partner|job|shift)|call me|"
+    r"i work (?:at|for)|remember (?:that|this)|don'?t forget|make a note|note that|keep in mind)\b"
+)
+
+
+def is_memory_worthy(user_text):
+    return bool(user_text and _MEMORY_WORTHY_RE.search(user_text))
+
+
+_STATUS_CLAIMS = (
+    ("get_vitals", r"\b(?:i|i just) (?:checked|looked at|tested|verified) (?:your |the )?(?:pi|blackpi2|vitals|cpu|temperature|ram|system health|hardware)\b"),
+    ("get_apps", r"\b(?:i|i just) (?:checked|looked at|verified) (?:on )?(?:all (?:of )?)?(?:your |the )?(?:apps|containers|homelab|services)\b"),
+    ("get_work_schedule", r"\b(?:i|i just) (?:checked|looked at|verified) (?:your |the )?(?:work )?(?:schedule|shift|hours)\b"),
+    ("kb_search", r"\b(?:i|i just) (?:checked|searched|looked at|verified) (?:your |the )?(?:notes|knowledge base|kb|lore|documents)\b"),
+    ("get_tailnet", r"\b(?:i|i just) (?:checked|looked at|verified) (?:your |the )?(?:tailnet|tailscale|devices)\b"),
+    ("list_files", r"\b(?:i|i just) (?:checked|listed|looked at|verified) (?:your |the )?(?:files|usb|folders)\b"),
+    ("get_maid_status", r"\b(?:i|i just) (?:checked|looked at|verified) (?:maid bot|the maid bot)\b"),
+    ("search_past_chats", r"\b(?:i|i just) (?:checked|searched|looked at) (?:our |your )?(?:past chats?|earlier chats?|old messages?)\b"),
+    ("web_search", r"\b(?:i|i just) (?:searched (?:the web|online)|looked (?:it|that|this)? ?up|googled|checked online|found online)\b"),
+    ("manage_reminders", r"\b(?:i|i just) (?:set|made|created|added|scheduled) (?:a |your )?reminder\b"),
+    ("manage_lists", r"\b(?:i|i just) (?:added (?:that|it|this)? ?to|updated) (?:the |your )?(?:list|shopping list|todo)\b"),
+    ("download_media", r"\b(?:i|i just) (?:downloaded|started downloading|queued) (?:the )?(?:song|video|track|audio)\b"),
+    ("propose_to_builder", r"\b(?:i|i just) (?:submitted|sent|added|queued) (?:that |a |your )?(?:builder )?(?:request|idea)\b"),
+    ("evolve_my_traits", r"\b(?:i|i just) (?:evolved|updated|changed|added) (?:a |my )?(?:trait|personality)\b"),
+)
+_MEMORY_CLAIM_RES = (
+    re.compile(r"(?i)\bi(?:'ll| will| am going to|'m going to) remember (?:that|this|it)\b"),
+    re.compile(r"(?i)\b(?:saved|stored|committed|noted|added|kept) (?:that|this|it)? ?(?:to|in|into) (?:my )?memor(?:y|ies)\b"),
+    re.compile(r"(?i)\bi(?:'ve| have)? (?:just )?(?:saved|stored|committed|noted|added|kept) (?:that|this|it)\b"),
+)
+_JOURNAL_CLAIM_RE = re.compile(
+    r"(?i)\b(?:i(?:'ve| have)? (?:just )?(?:wrote|written|saved|added|committed|logged) (?:that|this|it|a journal entry|an entry)? ?(?:in|to) my journal|"
+    r"wrote (?:that|this|it)? ?in my journal|journal entry (?:saved|written|added))\b"
+)
+_GENERIC_TOOL_CLAIM_RE = re.compile(
+    r"(?i)\b(?:i (?:just )?(?:ran|called|used) (?:the |a )?tool|the tool (?:returned|shows|says)|tool output shows)\b"
+)
+
+
+def tool_claim_guard(reply_text, tools_used, user_text=""):
+    """Return a corrective message when she claims a tool action that did not run."""
+    txt = reply_text or ""
+    if not txt.strip():
+        return ""
+    used = set(tools_used or ())
+    past = re.search(r"(?i)\b(?:earlier|yesterday|last night|last week|before|previously)\b", txt)
+    for tool_name in ("world_interact", "memory_save", "write_journal_entry"):
+        if tool_name in used:
+            continue
+        if tool_name == "world_interact" and detect_loft_roleplay(txt, used):
+            return ("You claimed you performed a real Loft action or used an item WITHOUT calling world_interact. "
+                    "Call world_interact now with the exact action and item key (use browse_catalog or browse_workshop first "
+                    "if you need the key) so it actually happens in SQLite. Then confirm only what the result says.")
+        if tool_name == "memory_save" and any(rx.search(txt) for rx in _MEMORY_CLAIM_RES) and not past:
+            return ("You claimed or promised to remember something, but memory_save did not run this turn. "
+                    "Call memory_save now with one clear standalone sentence containing the lasting fact from the conversation. "
+                    "Never print tool JSON in chat.")
+        if tool_name == "write_journal_entry" and _JOURNAL_CLAIM_RE.search(txt) and not past:
+            return ("You claimed you wrote or saved a journal entry, but write_journal_entry did not run this turn. "
+                    "Call write_journal_entry now with a title, the entry, about, and mood. Never print tool JSON in chat.")
+    for tool_name, pattern in _STATUS_CLAIMS:
+        if tool_name not in used and not past and re.search(pattern, txt, re.I):
+            return ("You claimed you checked live data, but %s did not run this turn. Call %s now, read the real result, "
+                    "and answer only from what it returned. Never invent live values." % (tool_name, tool_name))
+    if not used and _GENERIC_TOOL_CLAIM_RE.search(txt):
+        return ("You said you used a tool, but no tool ran this turn. If a tool is needed, call the exact tool now and use its "
+                "real result. If it is not needed, correct the reply honestly without claiming a tool ran.")
+    return ""
