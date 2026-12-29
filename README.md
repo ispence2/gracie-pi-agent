@@ -1,13 +1,13 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> **v6.5.0 — Her own mind.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a living 2D Loft apartment, her own always-on mind daemon, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
+> **v6.5.1 — Her own mind.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a living 2D Loft apartment, her own always-on mind daemon, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
 
-![Version](https://img.shields.io/badge/Version-6.5.0-7C3AED)
+![Version](https://img.shields.io/badge/Version-6.5.1-7C3AED)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-90%2F90%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-91%2F91%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -104,7 +104,7 @@
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-mind.service` (her own heartbeat daemon); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `check-pi-sync.sh` (read-only folder, git and file check), `migrate-pi-to-git.sh` (one-shot move from a plain folder to a git clone), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 90 tests |
+| `tests/test_gracie.py` | Strict regression suite: 91 tests |
 
 ---
 
@@ -164,7 +164,7 @@ This one-time setup installs `gracie-update.timer`, her own `gracie-mind.service
 
 Check it with `systemctl list-timers gracie-update.timer` and `journalctl -u gracie-update.service -n 50`.
 
-**Her mind daemon:** `gracie-mind.service` runs `mind_daemon.py`. It keeps her heartbeat and autonomous wakes alive when the app restarts or nobody has the app open. One shared lock makes sure only one heartbeat loop runs. During the first rollout, if the daemon unit is not installed yet, the server keeps a guarded inline fallback so she never goes quiet. Rerun `bash scripts/setup-gracie-update.sh` once after a release adds or changes this unit; the installer also restarts the app so the daemon takes over the heartbeat lock. Check it with `systemctl status gracie-mind` and `journalctl -u gracie-mind -n 50`.
+**Her mind daemon:** `gracie-mind.service` runs `mind_daemon.py`. It keeps her heartbeat and autonomous wakes alive when the app restarts or nobody has the app open. One shared lock makes sure only one heartbeat loop runs. During the first rollout, if the daemon unit is not installed yet, the server keeps a guarded inline fallback so she never goes quiet. Rerun `bash scripts/setup-gracie-update.sh` once after a release adds or changes this unit; the installer also restarts the app so the daemon takes over the heartbeat lock and checks that `/api/health` reports the repo version. If an old server process still answers with an older version, setup stops with an error so a stale process is not left running. The updater makes the same version check, restarts the app if an already-current checkout is served by an older process, and rolls back if a new version is not the one answering. Check it with `systemctl status gracie-mind` and `journalctl -u gracie-mind -n 50`.
 
 **Check before you link (read-only):** on the Pi, run:
 ```bash
@@ -269,7 +269,7 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-- **90 tests** run in about 10 seconds against a temporary SQLite database.
+- **91 tests** run in about 10 seconds against a temporary SQLite database.
 - The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
 - The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
 - Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.

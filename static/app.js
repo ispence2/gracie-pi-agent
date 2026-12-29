@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.5.0";
+  var APP_VERSION = "6.5.1";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -393,9 +393,24 @@
       dot.className = "dot " + (h.ok && brainAwake ? "ok live" : h.ok ? "warn" : "bad");
       $("#statusText").textContent = !h.ok ? "Brain offline" : (turboAwake && !loaded.length) ? "Online · Gemini awake" : loaded.length ? "Online" : (!h.ollama.reachable ? "Brain offline" : "Online · brain asleep");
       if (h.engine && h.engine.label) renderEngine(h.engine);
-      if (h.version && h.version !== APP_VERSION) showUpdateBanner(h.version);
+      // Only offer a refresh when the server is newer than this page. If an old server process
+      // still answers with an older version, remove the banner instead of looping on refresh.
+      if (h.version && h.version !== APP_VERSION && isNewerVersion(h.version, APP_VERSION)) {
+        showUpdateBanner(h.version);
+      } else if (h.version) {
+        var ub = $("#updateBanner"); if (ub) ub.remove();
+      }
       updatePresencePill(h);
     }).catch(function () { $("#statusDot").className = "dot bad"; $("#statusText").textContent = "Can't reach BlackPi2"; });
+  }
+  function isNewerVersion(a, b) {
+    var x = String(a || "").replace(/^v/, "").split("."), y = String(b || "").replace(/^v/, "").split(".");
+    var n = Math.max(x.length, y.length);
+    for (var i = 0; i < n; i++) {
+      var xv = parseInt(x[i], 10) || 0, yv = parseInt(y[i], 10) || 0;
+      if (xv !== yv) return xv > yv;
+    }
+    return false;
   }
   function showUpdateBanner(newVer) {
     if ($("#updateBanner")) return;
