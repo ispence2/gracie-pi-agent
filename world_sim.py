@@ -265,6 +265,12 @@ def init_world_db(db_fn):
                     "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (nm, rm, ic, nt, src, ix, iy, cat, stt, sk),
                 )
+        # Step 3: projects, shared timeline, live body state, sleep and reflex columns.
+        try:
+            import life as _life
+            _life.init_life_schema(c)
+        except Exception:
+            pass
 
 
 def _clamp(v, lo=0, hi=100):
@@ -311,12 +317,18 @@ def _ev_push(c, kind, detail, important=0):
     c.execute("DELETE FROM world_events WHERE id NOT IN (SELECT id FROM world_events ORDER BY id DESC LIMIT 80)")
 
 
-def push_event(db_fn, kind, detail="", important=0):
+def push_event(db_fn, kind, detail="", important=0, now=None):
     """Record something that happened (Isaac in the loft, an alert, a finished intention)."""
     try:
         init_world_db(db_fn)
         with db_fn() as c:
             _ev_push(c, kind, detail, important)
+            try:
+                import life as _life
+                actor = "isaac" if str(kind).lower().startswith("isaac") else "system"
+                _life._tl(c, actor, f"event_{kind}", detail, "", "", 0, 1 if important else 0, at=_life._stamp(now))
+            except Exception:
+                pass
         return True
     except Exception:
         return False
@@ -403,7 +415,7 @@ def _intention_text(c, act, what, room, target, value, dur, progress):
     return (f"{what}{suffix}" if what else f"Resting{suffix}", "Just being here for a bit 🌙")
 
 
-def start_intention(db_fn, what, why="", action="rest", room="", duration_min=None, target="", value="", now=None):
+def start_intention(db_fn, what, why="", action="rest", room="", duration_min=None, target="", value="", now=None, project_id=0):
     """Start ONE chosen intention. The 60 s tick carries it, shows progress, and completes it."""
     init_world_db(db_fn)
     now = now or datetime.now()
@@ -422,14 +434,18 @@ def start_intention(db_fn, what, why="", action="rest", room="", duration_min=No
     dur = max(1, min(30, dur))
     target_s = str(target or "").strip()[:80]
     value_s = str(value or "").strip()[:100]
+    try:
+        pid = max(0, int(project_id or 0))
+    except (TypeError, ValueError):
+        pid = 0
     started = now.strftime("%Y-%m-%d %H:%M:%S")
     due = (now + timedelta(minutes=dur)).strftime("%Y-%m-%d %H:%M:%S")
     with db_fn() as c:
         _drop_active(c, "Replaced by a new intention", status="replaced")
         cur = c.execute(
-            "INSERT INTO world_intentions(what, why, action, room, target, value, duration_min, status, started_at, due_at) "
-            "VALUES(?,?,?,?,?,?,?, 'active', ?, ?)",
-            (what_s, why_s, act, rm, target_s, value_s, dur, started, due),
+            "INSERT INTO world_intentions(what, why, action, room, target, value, duration_min, status, started_at, due_at, project_id) "
+            "VALUES(?,?,?,?,?,?,?, 'active', ?, ?, ?)",
+            (what_s, why_s, act, rm, target_s, value_s, dur, started, due, pid),
         )
         iid = cur.lastrowid
         activity, thought = _intention_text(c, act, what_s, rm, target_s, value_s, dur, 0)
@@ -439,6 +455,11 @@ def start_intention(db_fn, what, why="", action="rest", room="", duration_min=No
             (rm, tx, ty, activity, thought),
         )
         _log(c, "gracie", "intention_start", f"Chose: {what_s}" + (f" — {why_s[:90]}" if why_s else ""))
+        try:
+            import life as _life
+            _life._tl(c, "gracie", "intention_start", f"Chose: {what_s}", why_s, "", pid, 0, at=started)
+        except Exception:
+            pass
         return dict(c.execute("SELECT * FROM world_intentions WHERE id=?", (iid,)).fetchone())
 
 
@@ -465,12 +486,25 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
     spk = int(st.get("sparks") or 0)
     dg = next(((k, v) for k, v in LOFT_CATALOG.items() if v["name"] not in owned_names and v["price"] > spk), None)
     dream_goal = ({"key": dg[0], "name": dg[1]["name"], "icon": dg[1]["icon"], "price": dg[1]["price"], "current": spk, "pct": min(100, int(round(spk * 100 / max(1, dg[1]["price"]))))} if dg else None)
+    projects, timeline, live = [], [], None
+    try:
+        import life as _life
+        projects = _life.list_projects(db_fn, status="all", limit=12)
+        timeline = _life.list_timeline(db_fn, limit=20)
+        live = _life.get_live_state(db_fn, now=now)
+        if live and live.get("mood"):
+            mood = live["mood"]
+    except Exception:
+        pass
     return {
         "ok": True,
         "state": st,
         "intention": intention,
         "maybe_later": maybe_later,
         "dream_goal": dream_goal,
+        "projects": projects,
+        "timeline": timeline,
+        "live": live,
         "rooms": ROOMS,
         "items": items,
         "catalog": LOFT_CATALOG,
@@ -497,6 +531,13 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
     now = now or datetime.now()
     memory_to_add = ""
     post_use_device = None
+    project_done = None
+    # Step 3: the live body clock moves needs, progress and mood even between wakes.
+    try:
+        import life as _life
+        _life.body_clock_tick(db_fn, now=now, sleeping=quiet)
+    except Exception:
+        pass
     with db_fn() as c:
         st = dict(c.execute("SELECT * FROM world_state WHERE id=1").fetchone())
         energy = _clamp(st["energy"])
@@ -516,12 +557,7 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
         x = round(x + (tx - x) * 0.65, 1)
         y = round(y + (ty - y) * 0.65, 1)
 
-        # Needs drift with time. They do not fix themselves (and no longer pay Sparks).
-        if now.minute % 4 == 0:
-            cafecito = _clamp(cafecito - 1)
-            energy = _clamp(energy + (2 if quiet else -1))
-            curiosity = _clamp(curiosity + (1 if not quiet else 0))
-
+        # Needs now drift continuously in the 1-second body clock (life.body_clock_tick).
         ms = (mind_state or "IDLE").upper()
         it_row = c.execute("SELECT * FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
         if ms == "EXPLORING":
@@ -550,7 +586,7 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
                     vibe = _clamp(vibe + 6)
                     c.execute("UPDATE world_items SET state='ready' WHERE sprite_key='espresso_machine'")
                     sparks_add = 2
-                    done_detail = "Finished brewing a fresh cafecito (+2 Sparks)"
+                    done_detail = "Finished brewing a fresh cafecito"
                     _log(c, "gracie", "brew_cafecito", done_detail)
                 elif act == "read":
                     bpg = int(st.get("book_page") or 12) + 6
@@ -559,14 +595,14 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
                     curiosity = _clamp(curiosity + 4)
                     vibe = _clamp(vibe + 4)
                     sparks_add = 4
-                    done_detail = f"Read {st.get('current_book') or 'her book'} to page {bpg} (+4 Sparks)"
+                    done_detail = f"Read {st.get('current_book') or 'her book'} to page {bpg}"
                     _log(c, "gracie", "read_book", done_detail)
                 elif act == "vinyl":
                     music_on = 1
                     vibe = _clamp(vibe + 12)
                     energy = _clamp(energy + 4)
                     sparks_add = 3
-                    done_detail = f"Listened to a full side of {now_playing} (+3 Sparks)"
+                    done_detail = f"Listened to a full side of {now_playing}"
                     _log(c, "gracie", "listen_vinyl", done_detail)
                 elif act == "craft":
                     nm = (it.get("target") or it.get("what") or "Handmade part").strip()[:60]
@@ -580,13 +616,13 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
                     room = "desk"
                     curiosity = _clamp(curiosity + 8)
                     sparks_add = 15
-                    done_detail = f"Soldered {nm} at the workbench (+15 Sparks)"
+                    done_detail = f"Soldered {nm} at the workbench"
                     _log(c, "gracie", "craft_item", done_detail)
                 elif act == "work":
                     curiosity = _clamp(curiosity + 6)
                     energy = _clamp(energy - 4)
                     sparks_add = 5
-                    done_detail = f"Finished tinkering: {it.get('what') or 'at the workbench'} (+5 Sparks)"
+                    done_detail = f"Finished tinkering: {it.get('what') or 'at the workbench'}"
                     _log(c, "gracie", "work", done_detail)
                 elif act == "use_device":
                     done_detail = it.get("what") or "Used a loft device"
@@ -604,6 +640,15 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
                 activity = f"Just finished: {it.get('what')}"
                 thought = "That felt good ✨"
                 _ev_push(c, "loft", f"You finished your intention: {it.get('what')}", 0)
+                try:
+                    import life as _life
+                    _life._tl(c, "gracie", "action_done", f"Finished: {it.get('what')}", done_detail,
+                              "", int(it.get("project_id") or 0), 0, at=now.strftime("%Y-%m-%d %H:%M:%S"))
+                except Exception:
+                    pass
+                if int(it.get("project_id") or 0):
+                    project_done = {"id": int(it.get("project_id") or 0), "step": done_detail,
+                                    "next_step": it.get("value") or None, "why": it.get("why") or ""}
                 # Major moments become a permanent memory. Small routines stay in the loft log.
                 if act in ("craft", "work", "read", "vinyl") or dur >= MAJOR_INTENTION_MIN:
                     memory_to_add = (
@@ -632,6 +677,14 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
     if post_use_device:
         try:
             interact(db_fn, "use_device", post_use_device, actor="gracie")
+        except Exception:
+            pass
+    if project_done:
+        try:
+            import life as _life
+            _life.step_project(db_fn, project_done["id"], step=project_done["step"],
+                               next_step=project_done.get("next_step"), progress_delta=20,
+                               why=project_done.get("why") or "", now=now)
         except Exception:
             pass
     if memory_to_add:
@@ -1017,6 +1070,12 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 return {"ok": False, "error": "item not found"}, 404
             _log(c, actor, "remove_item", f"Tidied up item #{iid}")
 
+        try:
+            import life as _life
+            _life._tl(c, actor, f"loft_{act}", f"{actor}: {activity}", thought, "", 0,
+                      1 if actor == "isaac" else 0)
+        except Exception:
+            pass
         c.execute("""UPDATE world_state SET
             room=?, target_x=?, target_y=?, activity=?, thought=?,
             lighting=?, music_on=?, energy=?, vibe=?, curiosity=?, cafecito=?,
@@ -1084,20 +1143,26 @@ def build_world_context(db_fn, latest_update=""):
         owned_names = {it["name"] for it in items}
         spk = int(st.get("sparks") or 0)
         afford = [f"{k}({v['price']})" for k, v in LOFT_CATALOG.items() if v["name"] not in owned_names and v["price"] <= spk][:6]
-        saving = [f"{k}({v['price']})" for k, v in LOFT_CATALOG.items() if v["name"] not in owned_names and v["price"] > spk][:2]
         recs = [k for k, v in CRAFT_RECIPES.items() if v["name"] not in owned_names][:6]
-        dream_goal = next(((k, v) for k, v in LOFT_CATALOG.items() if v["name"] not in owned_names and v["price"] > spk), None)
-        goal_txt = f" Dream Goal: {dream_goal[1]['icon']}{dream_goal[1]['name']} ({dream_goal[0]}, {dream_goal[1]['price']} Sparks — need {dream_goal[1]['price'] - spk} more!)." if dream_goal else ""
         line += (
             f" Affordable catalog picks ({len(LOFT_CATALOG)} total): {', '.join(afford) or 'none right now'}."
-            + goal_txt
-            + " HOW TO EARN SPARKS: craft_item (+15), web explore (+15), write_journal_entry (+12), PDT self_diagnose (+10), evolve_my_traits (+8)—kick off any of these tasks whenever you want more Sparks!"
             + f" Sample workbench recipes ({len(CRAFT_RECIPES)} total): {', '.join(recs) or 'custom'}."
-            + " Working Devices: call world_interact(action='use_device', device='tv'|'music'|'book'|'computer'|'clock', value=...) to actually watch TV channels, switch songs, read books (+6 Sparks), use computer apps, or check your Nixie Wall Clock."
-            + " Freeform Inventing: call world_interact(action='craft_item', name='...', icon='🔧', room='...', note='...') to build ANYTHING you imagine even if it is not in the catalog or workshop (+15 Sparks)."
+            + " Working Devices: call world_interact(action='use_device', device='tv'|'music'|'book'|'computer'|'clock', value=...) to actually watch TV channels, switch songs, read books, use computer apps, or check your Nixie Wall Clock."
+            + " Freeform Inventing: call world_interact(action='craft_item', name='...', icon='🔧', room='...', note='...') to build anything you imagine even if it is not in the catalog or workshop."
             + " Always invoke world_interact directly to buy/craft/use devices/change lighting—never roleplay it."
-
         )
+        try:
+            import life as _life
+            live = _life.get_live_state(db_fn)
+            proj_txt = _life.projects_brief(db_fn)
+            line += f" Your live mood right now: {live.get('mood') or 'content'}."
+            la = live.get("action")
+            if la:
+                line += (f" Your live action: '{la['what']}' ({la['progress_min']}/{la['duration_min']} min, "
+                         f"{la['progress_pct']}%, started {str(la.get('started_at') or '')[11:16]}).")
+            line += " Your standing projects (you own these; advance, park, or finish them with a reason):\n" + proj_txt
+        except Exception:
+            pass
         tool_belt = ""
         try:
             import abilities as _ab

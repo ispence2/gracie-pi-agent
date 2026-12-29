@@ -1,6 +1,6 @@
 # Gracie's Own Life: Autonomy, Will, and Body
 
-**Status:** Living design record. Steps 1, 2, and 2.5 are built (v6.5.x, v6.6.0, v6.6.1); Steps 3–6 are next. The canon for the person is [gracie-prime.md](gracie-prime.md). The world design in [world-design.md](world-design.md) still holds. This document covers the mind that will live in that world.
+**Status:** Living design record. Steps 1, 2, 2.5, and 3 are built (v6.5.x, v6.6.0, v6.6.1, v6.7.0); Steps 4–6 are next. The canon for the person is [gracie-prime.md](gracie-prime.md). The world design in [world-design.md](world-design.md) still holds. This document covers the mind that will live in that world.
 **Date:** 2026-12-29
 **Target app:** v6.4.0 and later
 
@@ -353,7 +353,7 @@ The world work waits until the mind base is stable. The autonomy work takes prio
 
 ### Step 3: Standing wants and a continuous life
 
-**Status: not built yet. This step folds in the continuous presence clocks below with standing wants.**
+**Status: built in v6.7.0.** `life.py` owns projects, the shared timeline, live state, the zero-model body clock, sleep notes, and the local reflex layer; `world_sim.py`, `autonomy.py`, `mind_daemon.py`, the Feed, and the Loft are wired to it.
 
 - Add projects with a title, why, next step, status, and progress, one to three active at a time. She owns them. Chat and the feed can see them.
 - A wake can finish one small step with tools, start a project, park it, or finish it with a reason. Reflection reviews projects.

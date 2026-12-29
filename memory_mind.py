@@ -364,6 +364,13 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
             tk = (rf.get("takeaway") or rf.get("kind") or "note").strip()
             rlines.append(f"- [{rf.get('kind','note')}] {tk}: {(rf.get('summary') or '')[:240]}")
         parts.append("Recent journal & rabbit-hole discoveries (mention these naturally if asked what you checked out):\n" + "\n".join(rlines))
+    try:
+        import life as _life
+        pb = _life.projects_brief(db_fn)
+        if pb:
+            parts.append("Your active projects (yours; you can advance, park, or finish them):\n" + pb)
+    except Exception:
+        pass
     traits = list_gracie_traits(db_fn, limit=22 if not compact else 8)
     if traits:
         tlines = []

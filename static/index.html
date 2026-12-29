@@ -11,11 +11,11 @@
 <meta name="color-scheme" content="dark">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="apple-touch-icon" href="/icon-180.png?v=6.6.1">
-<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=6.6.1">
-<link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png?v=6.6.1">
+<link rel="apple-touch-icon" href="/icon-180.png?v=6.7.0">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=6.7.0">
+<link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png?v=6.7.0">
 <meta name="application-name" content="Gracie">
-<link rel="stylesheet" href="/app.css?v=6.6.1">
+<link rel="stylesheet" href="/app.css?v=6.7.0">
 <title>Gracie</title>
 </head>
 <body>
@@ -24,7 +24,7 @@
   <div class="drawer-backdrop hidden" id="drawerBackdrop" aria-hidden="true"></div>
   <aside class="drawer" id="drawer" aria-label="Navigation menu">
     <div class="drawer-head">
-      <div class="drawer-brand"><img src="/icon-192.png?v=6.6.1" alt=""><span>Gracie</span><small class="ver-pill">v6.6.1</small></div>
+      <div class="drawer-brand"><img src="/icon-192.png?v=6.7.0" alt=""><span>Gracie</span><small class="ver-pill">v6.7.0</small></div>
       <button type="button" class="icon-btn drawer-close" id="drawerClose" aria-label="Close menu"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <button type="button" class="drawer-new" id="drawerNewChat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>New Chat</span></button>
@@ -72,7 +72,7 @@
         <div id="messages"></div>
         <div class="empty hidden" id="chatEmpty">
           <div class="e-gab">
-          <img src="/icon-192.png?v=6.6.1" alt="">
+          <img src="/icon-192.png?v=6.7.0" alt="">
           <h2 id="greet">Hey there.</h2>
           <p>I'm Gracie, right here on BlackPi2. Ask me anything, or tap a quick action below.</p>
           </div>
@@ -202,7 +202,8 @@
     </section>
 
     <!-- WORLD -->
-    <section class="view scroll" id="view-world" aria-label="Gracie's Live 2D World"><div class="pad" id="worldWrap"><div class="card" style="padding:10px;border-color:rgba(139,92,246,.36);margin-bottom:12px"><div class="row" style="margin-bottom:8px"><strong id="worldRoomTitle">Gracie&#39;s Loft</strong><span class="mind-pill" id="worldSkyPill">LIVE 2D SIM</span></div><canvas id="worldCanvas" width="720" height="460" style="width:100%;height:auto;border-radius:14px;display:block;background:#08070f;touch-action:manipulation;cursor:pointer"></canvas><div class="muted" id="worldHint" style="font-size:11.5px;margin-top:6px;text-align:center">Tap Gracie, any room, or an item to interact live — no chat needed</div></div><div class="card" id="worldStatsCard" style="margin-bottom:12px"></div><div class="card world-actions" id="worldActionsCard" style="margin-bottom:12px;padding:10px">
+    <section class="view scroll" id="view-world" aria-label="Gracie's Live 2D World"><div class="pad" id="worldWrap"><div class="card loft-hero"><div class="loft-hero-head"><div class="loft-hero-title"><span class="loft-eyebrow">Gracie&#39;s Loft</span><strong id="worldRoomTitle">The Loft</strong></div><span class="loft-sky-pill" id="worldSkyPill">LIVE</span></div><div class="loft-stage"><canvas id="worldCanvas" width="720" height="460"></canvas></div><div class="loft-hint" id="worldHint">Tap Gracie, any room, or an item to interact live — no chat needed</div></div><div class="card loft-stats" id="worldStatsCard"></div><div class="card world-actions" id="worldActionsCard">
+<div class="loft-card-head"><span class="loft-eyebrow">Loft actions</span></div>
 <div class="world-primary">
 <button type="button" class="btn sm primary" id="wBtnVisit">🚪 Come Over</button>
 <button type="button" class="btn sm" id="wBtnHangTv">🛋️ Watch TV</button>
@@ -453,7 +454,7 @@
 </details>
 </div>
 
-        <div class="foot-note" id="aboutNote">Gracie v6.6.1 runs on the Pi.</div>
+        <div class="foot-note" id="aboutNote">Gracie v6.7.0 runs on the Pi.</div>
         <div class="foot-note" id="displayNote"></div>
       </div>
     </section>
@@ -554,7 +555,7 @@
 </div>
 <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="Photo" tabindex="-1"><img id="lightboxImg" alt=""><button class="btn small" id="lightboxClose">Close</button></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=6.6.1"></script>
+<script src="/app.js?v=6.7.0"></script>
 </body>
 </html>
 

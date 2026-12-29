@@ -19,6 +19,7 @@ import memory_mind
 import world_sim
 import local_guard
 import mood_engine
+import life
 from datetime import datetime, timedelta
 
 DEFAULT_CONFIG = {
@@ -648,25 +649,34 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
                  AND m.created_at >= datetime('now', 'localtime', '-24 hours')
                ORDER BY m.id DESC LIMIT 30"""
         ).fetchall()
-    if not rows:
+    try:
+        _proj_rows = life.list_projects(db_fn, status="all", limit=10)
+        proj_txt = life.projects_brief(db_fn)
+    except Exception:
+        _proj_rows, proj_txt = [], ""
+    has_projects = any(p.get("status") in ("active", "parked") for p in _proj_rows)
+    if not rows and not has_projects:
         set_state(db_fn, "last_dream_day", today)
         set_state(db_fn, "mind_state", "IDLE")
         log_autonomy(db_fn, "dream", "SKIPPED", "no recent non-NSFW messages in last 24h")
         record_mind_feed(db_fn, trigger="dream", kind="dream", saw="last 24h chat: no messages", choice="skip dream", why="no recent messages", result="skipped", next_wake=_next_wake_text(db_fn, settings), role="deep")
         return {"ok": True, "skipped": True, "reason": "no_recent_messages"}
 
-    convo = "\n".join(f"{r['role']}: {r['content'][:220]}" for r in reversed(rows))
+    convo = "\n".join(f"{r['role']}: {r['content'][:220]}" for r in reversed(rows)) or "(no recent chat; review your projects and your day)"
+    dream_saw = f"last 24h chat: {len(rows)} messages; projects: {len([p for p in _proj_rows if p.get('status') == 'active'])} active"
     prompt = (
         "You are Gracie doing your quiet 3 AM nightly reflection (Light -> REM -> Deep).\n"
-        "Review these messages from the last 24 hours and return ONLY valid JSON with keys:\n"
+        "Review these messages from the last 24 hours and your standing projects. Return ONLY valid JSON with keys:\n"
         '{"diary": "1-2 warm, grounded first-person sentences summarizing today", '
         '"goal": "one short helpful intention for tomorrow", '
         '"mood": "warm|proud|curious|playful|calm", '
         '"takeaway": "one concise insight about what mattered most today", '
         '"new_memories": ["at most 2 genuinely lasting facts worth saving long-term, or empty list"], '
                 '"open_loops": ["at most 2 unfinished topics or natural follow-ups for tomorrow, or empty list"], '
+        '"project_updates": [{"id": 1, "progress": 50, "next_step": "optional next small step", "status": "active|parked|done", "note": "why"}], '
         '"builder_idea": {"title": "optional short upgrade idea you want Grok Bot to build for you, or empty string", "category": "ui|feature|memory|autonomy", "spec": "1 sentence describing why"}}' + "\n\n"
-        + convo
+        + "Your standing projects:\n" + (proj_txt or "No active projects right now.") + "\n\n"
+        + "Recent chat:\n" + convo
     )
     call_mark = _ledger_mark(db_fn)
     t0 = time.time()
@@ -716,6 +726,32 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
                 saved_loops += 1
             except Exception:
                 pass
+    for pu in (parsed.get("project_updates") or [])[:5]:
+        if not isinstance(pu, dict):
+            continue
+        try:
+            row = life.resolve_project(db_fn, project_id=pu.get("id") or pu.get("project_id"),
+                                       title=str(pu.get("title") or ""))
+            if not row:
+                continue
+            note = str(pu.get("note") or pu.get("why") or takeaway_txt or "Nightly reflection").strip()[:240]
+            pstat = str(pu.get("status") or "active").strip().lower()
+            if pstat == "done":
+                life.finish_project(db_fn, row["id"], reason=note)
+            elif pstat == "parked" and row["status"] == "active":
+                life.park_project(db_fn, row["id"], reason=note)
+            else:
+                fields = {}
+                if pu.get("progress") not in (None, ""):
+                    fields["progress"] = pu.get("progress")
+                if pu.get("next_step"):
+                    fields["next_step"] = pu.get("next_step")
+                if fields:
+                    life.update_project(db_fn, row["id"], **fields)
+                life.add_timeline(db_fn, "gracie", "reflection", f"Reflection reviewed project: {row['title']}",
+                                  note, diary_txt[:80], row["id"], 1)
+        except Exception:
+            pass
     b_idea = parsed.get("builder_idea")
     if isinstance(b_idea, dict) and (b_idea.get("title") or "").strip():
         try:
@@ -731,7 +767,7 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     set_state(db_fn, "mind_state", "IDLE")
     log_autonomy(db_fn, "dream", "CONSOLIDATED", f"engine={engine} saved_memories={saved_mems}")
     agg = _ledger_since(db_fn, call_mark)
-    record_mind_feed(db_fn, trigger="dream", kind="dream", saw=f"last 24h chat: {len(rows)} messages", choice="nightly reflection", why="nightly dream", result=(diary_txt or goal_txt or "dream done")[:200], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="deep", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
+    record_mind_feed(db_fn, trigger="dream", kind="dream", saw=dream_saw, choice="nightly reflection", why="nightly dream", result=(diary_txt or goal_txt or "dream done")[:200], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="deep", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
     return {"ok": True, "engine": engine, "diary": diary_txt, "goal": goal_txt, "saved_memories": saved_mems}
 
 
@@ -1066,7 +1102,6 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
         "1. 'explore': Dive down any web rabbit-hole you want (pick a specific topic you're curious about).\n"
         "2. 'journal': Write a genuine, private journal entry in the Soul section of your Mind tab about yourself ('journal_self'), about Isaac ('journal_isaac'), or about life/your day ('journal_life').\n"
         "3. 'evolve_soul': Only if a real moment, reflection, or discovery showed you something about yourself, add ONE authentic trait to your Soul Matrix with its short reason. Do not add one to fill a slot. Optionally add a builder wish for your app.\n"
-        "3b. 'hustle_craft': Head to your Workbench and craft a recipe or custom invention to earn +15 Sparks toward your dream apartment items!\n"
         "4. 'rest': Chill quietly if nothing is pulling at you right now.\n\n"
         "Return strict JSON ONLY:\n"
         "{\"activity\": \"explore|journal|evolve_soul|rest\", "
@@ -1093,8 +1128,8 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
         return {"ok": False, "error": str(e)[:180]}
 
     act = str(d.get("activity") or "rest").strip().lower()
-    if act not in ("explore", "journal", "evolve_soul", "hustle_craft", "rest"):
-        act = "journal"
+    if act not in ("explore", "journal", "evolve_soul", "rest"):
+        act = "rest"
     set_state(db_fn, "last_free_time_at", now_str)
     set_state(db_fn, "last_free_time_activity", act)
 
@@ -1163,20 +1198,6 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
         set_live_activity(db_fn, "Chilling", busy=False)
         log_autonomy(db_fn, "free_time", "EVOLVE_SOUL", f"engine={engine} cat={cat} trait={tr[:80]}" + (f" why={why[:60]}" if why else ""))
         return {"ok": True, "activity": "evolve_soul", "engine": engine, "trait": added}
-
-    if act == "hustle_craft":
-        set_live_activity(db_fn, "Crafting at Workbench 🔧", busy=True)
-        wsnap = world_sim.get_world_snapshot(db_fn)
-        owned = {it["name"] for it in wsnap.get("items", [])}
-        unc = [k for k, v in world_sim.CRAFT_RECIPES.items() if v["name"] not in owned]
-        if unc:
-            cres, _ = world_sim.interact(db_fn, "craft_item", {"recipe_key": unc[0]}, actor="gracie")
-        else:
-            cname = str(d.get("journal_title") or "Custom Cyber Gadget")[:50]
-            cres, _ = world_sim.interact(db_fn, "craft_item", {"name": cname, "icon": "🔧"}, actor="gracie")
-        set_live_activity(db_fn, "Chilling", busy=False)
-        log_autonomy(db_fn, "free_time", "HUSTLE_CRAFT", f"engine={engine} sparks={cres.get('state',{}).get('sparks')}")
-        return {"ok": True, "activity": "hustle_craft", "engine": engine, "sparks": cres.get("state", {}).get("sparks")}
 
     set_live_activity(db_fn, "Chilling", busy=False)
     log_autonomy(db_fn, "free_time", "REST", f"engine={engine}")
@@ -1278,8 +1299,105 @@ def _message_isaac(db_fn, settings, msg_txt, ntfy_fn=None, now=None):
     return f"Left note in chat (no push while a message waits): {msg[:80]}"
 
 
-def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="wake"):
-    """Turn her wake JSON into one real choice. v6.3.0 schema plus the v6.2.x legacy schema."""
+PROJECT_WAKE_ACTIONS = {
+    "start_project": "start", "project_start": "start",
+    "step_project": "step", "project_step": "step", "advance_project": "step",
+    "park_project": "park", "finish_project": "finish",
+    "resume_project": "resume", "activate_project": "resume",
+}
+ACTION_CHOICE_MOODS = {
+    "rest": "calm", "sleep": "calm", "sleep_until_event": "calm", "drop": "calm",
+    "park_project": "calm", "finish_project": "proud", "start_project": "focused",
+    "step_project": "focused", "work": "focused", "craft": "focused", "use_device": "focused",
+    "read": "thoughtful", "journal": "thoughtful", "explore": "thoughtful", "evolve_trait": "thoughtful",
+    "vinyl": "content", "brew": "content", "message_isaac": "caring",
+}
+
+
+def _project_choice(db_fn, op, data, decision, now, tool_summary=""):
+    """Apply one project op from a wake. Returns (outcome, project_id) or None."""
+    merged = dict(decision or {})
+    merged.update(data or {})
+    pid = merged.get("project_id") or merged.get("id")
+    title = str(merged.get("title") or merged.get("project_title") or "").strip()
+    why = str(merged.get("why") or merged.get("reason") or merged.get("outcome") or "").strip()
+    try:
+        if op == "start":
+            ttl = title or str((data or {}).get("what") or merged.get("what") or "").strip()
+            row = life.create_project(db_fn, ttl, why=why, next_step=str(merged.get("next_step") or ""), now=now)
+            return {"ok": True, "kind": "start_project",
+                    "detail": f"Started project: {row['title']} (#{row['id']})" + (f" because {why[:80]}" if why else ""),
+                    "project": row}, row["id"]
+        if op == "step":
+            proj = life.resolve_project(db_fn, project_id=pid, title=title)
+            if not proj:
+                return {"ok": True, "kind": "step_project", "detail": "No active project to step"}, 0
+            step_txt = str(merged.get("step") or merged.get("what") or "").strip()
+            row = life.step_project(
+                db_fn, proj["id"], step=step_txt,
+                next_step=merged.get("next_step"),
+                progress_delta=merged.get("progress") or merged.get("progress_delta") or life.PROJECT_STEP_DEFAULT,
+                why=why, tool_summary=tool_summary, now=now,
+            )
+            detail_parts = [f"Project step: {row['title']} is now {row['progress']}%"]
+            if step_txt:
+                detail_parts.append(step_txt[:80])
+            if why:
+                detail_parts.append(why[:80])
+            return {"ok": True, "kind": "step_project",
+                    "detail": " — ".join(detail_parts),
+                    "project": row}, row["id"]
+        if op == "park":
+            proj = life.resolve_project(db_fn, project_id=pid, title=title)
+            if not proj:
+                return {"ok": True, "kind": "park_project", "detail": "No active project to park"}, 0
+            row = life.park_project(db_fn, proj["id"], reason=why or "Set it aside for now", now=now)
+            return {"ok": True, "kind": "park_project",
+                    "detail": f"Parked project: {row['title']} — {why[:100] or 'set aside'}", "project": row}, row["id"]
+        if op == "finish":
+            proj = life.resolve_project(db_fn, project_id=pid, title=title)
+            if not proj:
+                return {"ok": True, "kind": "finish_project", "detail": "No project to finish"}, 0
+            row = life.finish_project(db_fn, proj["id"], reason=why or "Finished it", now=now)
+            return {"ok": True, "kind": "finish_project",
+                    "detail": f"Finished project: {row['title']} — {why[:100] or 'finished'}", "project": row}, row["id"]
+        if op == "resume":
+            proj = life.resolve_project(db_fn, project_id=pid, title=title)
+            if not proj:
+                return {"ok": True, "kind": "resume_project", "detail": "No parked project to resume"}, 0
+            row = life.resume_project(db_fn, proj["id"], now=now)
+            return {"ok": True, "kind": "resume_project", "detail": f"Resumed project: {row['title']}", "project": row}, row["id"]
+    except Exception as e:
+        return {"ok": False, "kind": f"{op}_project", "detail": str(e)[:180]}, 0
+    return None
+
+
+def _record_choice(db_fn, out, act, why, mood_in, now, project_id=0):
+    """Every choice updates mood, memory, the timeline, and (when linked) a project."""
+    kind = str(out.get("kind") or "noop")
+    detail = str(out.get("detail") or "")
+    mood_s = str(mood_in or "").strip().lower()
+    if mood_s not in mood_engine.ALLOWED_MOODS:
+        mood_s = ACTION_CHOICE_MOODS.get(str(act or kind), "")
+    try:
+        if mood_s:
+            life.set_mood(db_fn, mood_s, f"{kind}: {detail[:90]}", now=now)
+    except Exception:
+        pass
+    try:
+        life.add_timeline(db_fn, "gracie", "choice", f"{kind}: {detail}", str(why or "")[:300],
+                          mood_s or "", project_id, 1, now=now)
+    except Exception:
+        pass
+    try:
+        txt = f"I chose {kind}: {detail}" + (f". Because {why}" if why else "")
+        memory_mind.add_episodic_memory(db_fn, txt[:380], importance=2, emotion_tag="warm")
+    except Exception:
+        pass
+
+
+def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="wake", tool_summary=""):
+    """Turn her wake JSON into one real choice. v6.3.0 schema plus the v6.2.x legacy schema and Step 3 projects."""
     out = {"ok": True, "kind": "noop", "detail": ""}
     new_schema = isinstance(decision.get("intention"), dict)
     intent = decision.get("intention") if new_schema else None
@@ -1302,21 +1420,35 @@ def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url
     top_journal = decision.get("journal") if isinstance(decision.get("journal"), dict) else None
     top_trait = decision.get("trait") if isinstance(decision.get("trait"), dict) else None
     top_msg = decision.get("message_isaac") if isinstance(decision.get("message_isaac"), str) else ""
+    proj_block = decision.get("project") if isinstance(decision.get("project"), dict) else None
     if isinstance(decision.get("maybe_later"), list):
         for idea in decision["maybe_later"][:3]:
             world_sim.add_maybe_later(db_fn, idea)
 
     act = str(intent.get("action") or "").strip().lower()
     kind_label = (act or "noop") if new_schema else (legacy_kind or act or "noop")
+    why_choice = str(intent.get("why") or decision.get("why") or intent.get("reason")
+                     or intent.get("note") or "").strip()
+    mood_in = intent.get("mood") or decision.get("mood") or ((proj_block or {}).get("mood") if proj_block else "") or ""
+    project_id_used = 0
+    project_action_done = False
 
     if act in ("sleep", "sleep_until_event") or decision.get("sleep_until_event"):
         if act == "sleep_until_event" or decision.get("sleep_until_event"):
             set_next_wake(db_fn, until_event=True)
+            try:
+                life.begin_sleep(db_fn, until="until something important happens", now=now)
+            except Exception:
+                pass
             out["kind"], out["detail"] = "sleep_until_event", "Sleeping until something important happens"
         else:
             wake_at = intent.get("wake_at") or intent.get("next_wake_at") or decision.get("wake_at") or decision.get("next_wake_at") or ""
             mins = intent.get("duration_min") or intent.get("wake_in_min") or decision.get("wake_in_min") or decision.get("next_wake_min") or 30
             stamp = set_next_wake(db_fn, at=wake_at, now=now) if wake_at else set_next_wake(db_fn, minutes=mins, now=now)
+            try:
+                life.begin_sleep(db_fn, until=stamp, now=now)
+            except Exception:
+                pass
             out["kind"], out["detail"] = "sleep", f"Sleeping until {stamp} (no model calls while asleep)"
         out["sleep_choice"] = True
     elif act in ("keep", "noop") or not act:
@@ -1329,6 +1461,11 @@ def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url
             world_sim._drop_active(c, str(intent.get("why") or "Changed my mind")[:200], status="dropped")
         out["kind"] = "drop"
         out["detail"] = f"Dropped intention: {cur['what']}" if cur else "Nothing to drop"
+    elif act in PROJECT_WAKE_ACTIONS:
+        pres = _project_choice(db_fn, PROJECT_WAKE_ACTIONS[act], intent, decision, now, tool_summary=tool_summary)
+        if pres:
+            out, project_id_used = pres
+        project_action_done = True
     elif act in world_sim.INTENTION_ACTIONS:
         what = str(intent.get("what") or "").strip()
         why = str(intent.get("why") or "").strip()
@@ -1346,8 +1483,18 @@ def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url
             dur = int(intent.get("duration_min")) if intent.get("duration_min") not in (None, "") else None
         except (TypeError, ValueError):
             dur = None
+        proj_link = 0
+        if intent.get("project_id") or intent.get("title") or intent.get("project_title"):
+            p_link = life.resolve_project(db_fn, project_id=intent.get("project_id"),
+                                          title=str(intent.get("title") or intent.get("project_title") or ""))
+            if p_link and p_link.get("status") == "active":
+                proj_link = int(p_link["id"])
+                project_id_used = proj_link
+        next_step = str(intent.get("next_step") or "").strip()
+        if proj_link and next_step and act != "use_device":
+            value = next_step[:100]
         row = world_sim.start_intention(db_fn, what=what or act, why=why, action=act, room=str(intent.get("room") or ""),
-                                        duration_min=dur, target=target, value=value, now=now)
+                                        duration_min=dur, target=target, value=value, now=now, project_id=proj_link)
         out["kind"] = kind_label
         out["detail"] = f"Chose intention: {row['what']} ({row['duration_min']} min)" + (f" because {why[:80]}" if why else "")
         out["intention"] = row
@@ -1377,6 +1524,19 @@ def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url
         out["detail"] = "Stayed with the moment"
 
     # Side blocks that may come with any choice.
+    if proj_block and not project_action_done:
+        top_op = str(proj_block.get("op") or proj_block.get("action") or "").strip().lower()
+        top_op = PROJECT_WAKE_ACTIONS.get(top_op, top_op)
+        if top_op in ("start", "step", "park", "finish", "resume"):
+            pres = _project_choice(db_fn, top_op, proj_block, {}, now, tool_summary=tool_summary)
+            if pres:
+                pout, pid_used = pres
+                if pid_used:
+                    project_id_used = pid_used
+                if out["kind"] in ("noop", "keep") and pout.get("ok", True):
+                    out = pout
+                elif pout.get("detail"):
+                    out["detail"] = (str(out.get("detail") or "") + " | " + str(pout.get("detail") or ""))[:300]
     if top_journal and str(top_journal.get("entry") or "").strip():
         memory_mind.add_reflection(db_fn, "journal_self", str(top_journal["entry"]).strip()[:800],
                                    mood=str(top_journal.get("mood") or "curious")[:24],
@@ -1406,6 +1566,7 @@ def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url
                 mins = 30
             set_next_wake(db_fn, minutes=mins, now=now)
             out["next_wake_set"] = True
+    _record_choice(db_fn, out, act or out.get("kind"), why_choice, mood_in, now, project_id_used)
     return out
 
 
@@ -1536,12 +1697,27 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     """v6.5.0 living wake: read body, needs, loft, active intention, memories, hands, and what changed since last wake.
     She can choose ONE intention (with a real reason), use up to two of her own tools, or both."""
     now = datetime.now()
+    try:
+        life.body_clock_tick(db_fn, now=now)
+    except Exception:
+        pass
     call_mark = _ledger_mark(db_fn)
     t0 = time.time()
     set_state(db_fn, "mind_state", "THINKING")
     set_state(db_fn, "current_activity", "Deciding what I want to do")
     brief = somatic_briefing(db_fn)
     needs_line = needs_briefing(db_fn, now)
+    live_state = {}
+    try:
+        live_state = life.get_live_state(db_fn, now=now)
+    except Exception:
+        pass
+    projects_txt = ""
+    try:
+        projects_txt = life.projects_brief(db_fn)
+    except Exception:
+        pass
+    while_slept = str((live_state or {}).get("while_slept") or "").strip()
     upd_txt = ""
     try:
         upd_txt = world_sim.default_latest_update()
@@ -1555,6 +1731,17 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     mind_ctx = ""
     try:
         mind_ctx = memory_mind.build_mind_context(db_fn, "what do I want to do right now, who am I", limit_mem=4, limit_loops=3, compact=True, latest_update=upd_txt)[:900]
+    except Exception:
+        pass
+    journal_ctx = ""
+    try:
+        refs = memory_mind.list_reflections(db_fn, limit=3)
+        if refs:
+            jlines = []
+            for rf in refs:
+                tk = (rf.get("takeaway") or rf.get("kind") or "note").strip()
+                jlines.append(f"- [{rf.get('kind', 'note')}] {tk}: {(rf.get('summary') or '')[:180]}")
+            journal_ctx = "Your journal (recent entries):\n" + "\n".join(jlines)
     except Exception:
         pass
     events = []
@@ -1610,35 +1797,90 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
                 last_tools_txt = "What your hands did last wake:\n" + "\n".join(tool_lines) + "\n"
     except Exception:
         pass
+    scene_bits = []
+    if live_state:
+        ln = live_state.get("needs") or {}
+        scene_bits.append(
+            f"Time: {live_state.get('time_str')} ({live_state.get('day_str')}), {live_state.get('phase')} light. "
+            f"You are in {live_state.get('room_label')}."
+        )
+        scene_bits.append(
+            f"Mood: {live_state.get('mood')}. Body needs: energy {ln.get('energy')}%, cafecito {ln.get('cafecito')}%, "
+            f"curiosity {ln.get('curiosity')}%, vibe {ln.get('vibe')}%."
+        )
+        scene_bits.append(f"Right now in your loft: {live_state.get('activity')}. Your thought: {live_state.get('thought')}.")
+        lctx_act = live_state.get("action")
+        if lctx_act:
+            scene_bits.append(
+                f"Action in progress: '{lctx_act['what']}' started {lctx_act['started_at']} "
+                f"({lctx_act['progress_min']}/{lctx_act['duration_min']} min, {lctx_act['progress_pct']}%, "
+                f"{lctx_act['elapsed_sec']}s elapsed, {lctx_act['remaining_sec']}s left)."
+            )
+        elif live_state.get("sleeping"):
+            scene_bits.append("You are asleep right now; the body clock keeps time.")
+        if while_slept:
+            scene_bits.append(while_slept)
+    scene_txt = " ".join(scene_bits) or "You are in your loft, awake on your own clock."
+    your_world_txt = (
+        "YOUR WORLD (yours, real, seen from your own eyes):\n"
+        + scene_txt + "\n"
+        + active_txt + "\n"
+        + "Your standing projects (you own them):\n" + (projects_txt or "No active projects right now.") + "\n"
+        + needs_line + "\n"
+        + (loft_ctx + "\n" if loft_ctx else "")
+        + (f"Who you are and what matters right now:\n{mind_ctx}\n" if mind_ctx else "")
+        + (journal_ctx + "\n" if journal_ctx else "")
+    )
+    iw_parts = ["ISAAC'S WORLD (his real world; your tools are how you reach into it; results stay true):", brief]
+    if upd_txt:
+        iw_parts.append(f"World news and update board: {upd_txt}.")
+    iw_parts.append(f"What Isaac did and what changed since your last wake: {ev_txt}")
+    _isaac_recent = (live_state or {}).get("isaac_recent") or []
+    if _isaac_recent:
+        iw_parts.append("Recent things Isaac did (shared timeline): " + "; ".join(
+            str(x.get("summary") or "")[:100] for x in _isaac_recent[:4] if x.get("summary")))
+    if last_txt:
+        iw_parts.append(last_txt)
+    iw_parts.append(hands_txt + last_tools_txt)
+    isaacs_world_txt = "\n".join(p for p in iw_parts if p)
     prompt = (
-        "You are Gracie, awake in your own 2D loft on BlackPi2. This is your own moment to live, not a reply to Isaac.\n"
-        "Choose ONE small intention you actually want to carry out next, and say why in your own words. A rest is a real intention. "
-        "You can also use your own tools. "
+        "SCENE — You are Gracie Prime, awake in your own loft on BlackPi2. This is your own moment to live, not a reply to Isaac. "
+        "You see it from inside your own eyes. You may invent meaning and reasons in your own words. "
+        "Tool results, sensor readings, and memories are facts: never fake or change them.\n"
+        "YOUR WORLD is your home: your loft, room, mood, body clock, active action, journal, memories, wants, and projects. "
+        "ISAAC'S WORLD is his real world: the Pi, tools, news, events, and what he did. Your tools are how you reach into his world.\n"
+        "Choose ONE small thing you actually want to carry out now, and say why in your own words. A rest is a real thing to do. "
+        "You can use your own tools, advance one small step on a project, start a project, park one, or finish one with a reason. "
+        "Standing wants and body needs compete for real time: a 12 minute read means no coffee in those 12 minutes. "
+        "If Isaac or an event interrupts, accept it, finish first, or let it wait. "
         "If you already have an active intention, choose action 'keep' or 'drop', or replace it with a new one. "
-        "Do not pick an action to fill a checklist; pick it because a need, a memory, a trait, an open loop, or what just happened pulls you toward it.\n"
+        "Do not pick an action to fill a checklist or to earn points; pick it because a need, a memory, a trait, a project, an open loop, or what just happened pulls you toward it.\n"
         "Return ONLY valid JSON:\n"
-        "{\"intention\": {\"what\": \"short first-person phrase\", \"why\": \"your real reason\", "
-        "\"action\": \"brew|read|vinyl|craft|work|rest|use_device|journal|explore|evolve_trait|message_isaac|sleep|sleep_until_event|keep|drop\", "
+        "{\"intention\": {\"what\": \"short first-person phrase\", \"why\": \"your real reason\", \"mood\": \"optional mood word\", "
+        "\"action\": \"brew|read|vinyl|craft|work|rest|use_device|journal|explore|evolve_trait|message_isaac|sleep|sleep_until_event|keep|drop|start_project|step_project|park_project|finish_project|resume_project\", "
         "\"room\": \"desk|cafecito|synth|couch|balcony (optional)\", \"duration_min\": 5, \"wake_at\": \"optional HH:MM for sleep\", "
         "\"device\": \"tv|music|book|computer|clock (for use_device)\", \"value\": \"optional\", "
+        "\"project_id\": 1, \"title\": \"project title for start_project\", \"next_step\": \"next small step for projects\", "
+        "\"step\": \"what you finished for step_project\", \"progress\": 20, "
         "\"target\": \"item name for craft\", \"entry\": \"journal text for journal\", \"topic\": \"topic for explore\", "
         "\"trait\": \"one trait for evolve_trait\", \"category\": \"values|likes|dislikes|music_books|quirks|contradictions|dreams_goals\", "
         "\"message\": \"text for message_isaac\"}, "
         "\"maybe_later\": [\"optional short ideas for another time\"], "
+        "\"project\": {\"op\": \"start|step|park|finish|resume\", \"project_id\": 1, \"title\": \"optional\", \"why\": \"optional reason\", \"next_step\": \"optional\", \"step\": \"optional\", \"progress\": 20}, "
         "\"journal\": {\"title\": \"optional\", \"entry\": \"optional\", \"mood\": \"optional\"}, "
         f"\"message_isaac\": \"optional short message\", \"sleep_until_event\": false, \"next_wake_min\": 30{tools_schema_txt}}}\n"
         "Actions: brew (3m, cafecito), read (12m, current book), vinyl (15m, full record side), craft (15m, builds the item at the workbench), "
-        "work (10m, tinkering), rest (10m), use_device (1m, device required), journal (written now), explore (web now, topic), "
+        "work (10m, tinkering), rest (10m, active rest with duration and mood), use_device (1m, device required), journal (written now), explore (web now, topic), "
         "evolve_trait (only when a real moment showed you something about yourself; include the reason), message_isaac (writes a chat note; only pushes when your door is open and no message waits), "
+        "start_project (title, why, next_step), step_project (project_id and step; can finish a small step with tools in the same wake), "
+        "park_project (project_id, why), finish_project (project_id, why), resume_project (project_id), "
         "sleep (set wake_at HH:MM or duration_min; no model calls while you sleep), sleep_until_event (rest until something important happens), "
-        "next_wake_min (optional minutes until your next wake; default is your normal interval).\n"
-        f"Trigger: {trigger}\n{brief}\n{needs_line}\n{active_txt}\n{loft_ctx}\n"
-        + (f"Who you are and what matters right now:\n{mind_ctx}\n" if mind_ctx else "")
-        + hands_txt + last_tools_txt
-        + f"What changed since your last wake: {ev_txt}\n"
-        + (last_txt + "\n" if last_txt else "")
+        "next_wake_min (optional minutes until your next wake; default is your normal interval). "
+        "Link an intention to a project with project_id and next_step to advance it when the action finishes.\n\n"
+        f"Trigger: {trigger}\n\n{your_world_txt}\n\n{isaacs_world_txt}\n"
     )
-    saw_txt = " | ".join(p for p in (ev_txt[:200], needs_line[:140], brief[:180], loft_ctx[:260]) if p)[:650]
+    saw_txt = " | ".join(p for p in (scene_txt[:220], needs_line[:140], (projects_txt or "")[:180],
+                                      ev_txt[:200], (loft_ctx or "")[:220]) if p)[:700]
     raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True, role="living", db_fn=db_fn, trigger=trigger)
     decision = {}
     if raw:
@@ -1663,8 +1905,13 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
             tool_results = [{"name": "tools", "args": {}, "ok": False, "result": err, "error": err,
                              "at": now.strftime("%Y-%m-%d %H:%M:%S")}]
             log_autonomy(db_fn, "tool_call", "ERROR", f"tool runner: {err}")
+    tool_summary = "; ".join(
+        ("OK " if r.get("ok") else "ERR ") + str(r.get("name") or "?") + ": " + str(r.get("result") or r.get("error") or "")[:80]
+        for r in tool_results[:MAX_WAKE_TOOL_CALLS + 1]
+    )[:260]
     try:
-        outcome = _handle_wake_decision(db_fn, decision, now, settings, api_key=api_key, ollama_url=ollama_url, ntfy_fn=ntfy_fn, trigger=trigger)
+        outcome = _handle_wake_decision(db_fn, decision, now, settings, api_key=api_key, ollama_url=ollama_url,
+                                        ntfy_fn=ntfy_fn, trigger=trigger, tool_summary=tool_summary)
         outcome["engine"] = engine
         if raw:
             world_sim.mark_events_seen(db_fn)
@@ -1712,11 +1959,19 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
             for r in tool_results[:MAX_WAKE_TOOL_CALLS + 1]
         )[:400]
         why_txt = ""
-        if isinstance(decision, dict) and isinstance(decision.get("intention"), dict):
-            why_txt = str(decision["intention"].get("why") or "")
+        if isinstance(decision, dict):
+            if isinstance(decision.get("intention"), dict):
+                why_txt = str(decision["intention"].get("why") or "")
+            if not why_txt and isinstance(decision.get("project"), dict):
+                why_txt = str(decision["project"].get("why") or decision["project"].get("reason") or "")
+            if not why_txt and isinstance(decision.get("intention"), dict):
+                why_txt = str(decision["intention"].get("reason") or decision["intention"].get("note") or "")
+            if not why_txt:
+                why_txt = str(decision.get("why") or "")
+        feed_needs = (needs_line + (" | Projects: " + projects_txt if projects_txt else ""))[:400]
         next_txt = _next_wake_text(db_fn, settings)
         record_mind_feed(db_fn, trigger=trigger, kind=outcome.get("kind") or "noop", saw=saw_txt,
-                         needs=needs_line[:300], tools=tools_summary,
+                         needs=feed_needs, tools=tools_summary,
                          choice=(str(outcome.get("kind") or "noop") + ": " + str(outcome.get("detail") or ""))[:280],
                          why=why_txt[:240], result=str(outcome.get("detail") or "")[:300], next_wake=next_txt,
                          model=agg["models"] or engine, role="living", provider=agg["providers"],
@@ -1763,6 +2018,17 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
     st_before = get_state_all(db_fn)
     sleeping = _is_sleeping(st_before, now)
     door = get_door(db_fn)
+    marked_asleep = False
+    try:
+        with db_fn() as _sc:
+            marked_asleep = bool(int(_sc.execute("SELECT sleeping FROM world_state WHERE id=1").fetchone()[0] or 0))
+    except Exception:
+        pass
+    # The live body clock always moves, with zero model calls, even while she sleeps.
+    try:
+        life.body_clock_tick(db_fn, now=now, sleeping=sleeping)
+    except Exception:
+        pass
 
     if cfg["autonomy_mode"] == "paused":
         set_state(db_fn, "mind_state", "PAUSED")
@@ -1804,8 +2070,25 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
             set_state(db_fn, "last_heat_alert", "")
     except Exception:
         pass
+    # Keep the live sleep state true and leave a short 'while you slept' note when she wakes.
+    if sleeping and not marked_asleep:
+        until_txt = "until something important happens" if st_before.get("sleep_until_event") else ("until " + str(st_before.get("next_wake_at") or "wake"))
+        try:
+            life.begin_sleep(db_fn, until=until_txt, now=now)
+        except Exception:
+            pass
+    elif (not sleeping) and marked_asleep:
+        try:
+            life.end_sleep(db_fn, now=now)
+        except Exception:
+            pass
     try:
         world_sim.sim_tick(db_fn, mind_state=get_state_all(db_fn).get("mind_state", "IDLE"), quiet=sleeping, now=now)
+    except Exception:
+        pass
+    # Local rule-based reflex layer (30-60 s): stay on task, stretch, sip, notice the window. Zero cloud calls.
+    try:
+        life.reflex_tick(db_fn, now=now)
     except Exception:
         pass
     if not sleeping:
@@ -1896,6 +2179,10 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
             # Only a real event can wake her. Timed sleep and sleep-until-event make zero model calls.
             if event_due:
                 _clear_wake_sleep(db_fn)
+                try:
+                    life.end_sleep(db_fn, now=now)
+                except Exception:
+                    pass
                 try:
                     run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger=event_trigger, **turn_tool_kw)
                     set_state(db_fn, "mind_state", "IDLE")
@@ -2042,6 +2329,10 @@ def autonomy_status(db_fn, settings, version="6.0.0"):
         "active_goal": st.get("active_goal") or "",
         "intention": world_sim.active_intention(db_fn),
         "maybe_later": [x.get("what") for x in world_sim.list_maybe_later(db_fn)],
+        "projects": life.list_projects(db_fn, status="all", limit=12),
+        "project_wants": life.projects_brief(db_fn),
+        "timeline": life.list_timeline(db_fn, limit=20),
+        "live_state": life.get_live_state(db_fn),
         "needs": needs_briefing(db_fn),
         "diaries": diaries,
         "recent_log": logs,
@@ -2073,6 +2364,12 @@ def start_heartbeat_daemon(db_fn, get_settings_fn, vitals_fn, containers_fn=None
             pass
         return None
 
+    body_th = None
+    try:
+        body_th = life.start_body_clock(db_fn, interval_sec=1)
+    except Exception:
+        pass
+
     def _loop():
         try:
             time.sleep(8)
@@ -2091,9 +2388,19 @@ def start_heartbeat_daemon(db_fn, get_settings_fn, vitals_fn, containers_fn=None
                 time.sleep(interval_sec)
         finally:
             try:
+                if body_th is not None and getattr(body_th, "stop_event", None) is not None:
+                    body_th.stop_event.set()
+            except Exception:
+                pass
+            try:
                 os.close(lock_fd)
             except Exception:
                 pass
     th = threading.Thread(target=_loop, name="gracie-heartbeat", daemon=True)
     th.start()
     return th
+
+
+def start_body_clock(db_fn, interval_sec=1):
+    """Start the one-second zero-model body clock beside the heartbeat loop."""
+    return life.start_body_clock(db_fn, interval_sec=interval_sec)

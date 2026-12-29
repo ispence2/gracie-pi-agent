@@ -90,6 +90,7 @@ def main(argv=None):
         return 0
 
     rc = 0
+    body_th = None
     try:
         server, abilities, autonomy = _load_runtime()
         # Make sure the schema exists. Retry briefly if the web server is migrating at the same time.
@@ -105,6 +106,12 @@ def main(argv=None):
         if last_err is not None:
             raise last_err
         hooks = make_hooks(server)
+        if not args.once:
+            try:
+                # The live body clock runs every second with zero model calls.
+                body_th = autonomy.start_body_clock(server.db, interval_sec=1)
+            except Exception:
+                body_th = None
         try:
             autonomy.log_autonomy(server.db, "mind_daemon", "STARTED",
                                   f"pid={os.getpid()} interval={interval}s version={server.VERSION}")
@@ -146,6 +153,11 @@ def main(argv=None):
         print("[mind] fatal: %s" % (str(e)[:240]), flush=True)
         return 1
     finally:
+        try:
+            if body_th is not None and getattr(body_th, "stop_event", None) is not None:
+                body_th.stop_event.set()
+        except Exception:
+            pass
         try:
             os.close(lock_fd)
         except Exception:
