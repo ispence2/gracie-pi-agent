@@ -16,6 +16,7 @@ MIND_SERVICE="${GRACIE_MIND_SERVICE:-gracie-mind}"
 BRANCH="${GRACIE_BRANCH:-main}"
 RUN_TESTS="${GRACIE_UPDATE_TESTS:-1}"
 BACKUP_KEEP="${GRACIE_BACKUP_KEEP:-5}"
+EXPECTED_VERSION=""
 LOCK_FILE="/run/lock/gracie-update.lock"
 [ -d /run/lock ] && [ -w /run/lock ] || LOCK_FILE="${TMPDIR:-/tmp}/gracie-update.lock"
 
@@ -80,23 +81,51 @@ mind_unit_loaded() { [ "$("$SYSTEMCTL" show -p LoadState --value "$MIND_SERVICE"
 restart_mind() { as_root "$SYSTEMCTL" restart "$MIND_SERVICE"; }
 mind_active() { as_root "$SYSTEMCTL" is-active --quiet "$MIND_SERVICE"; }
 
-# Wait until the service is active and /api/health answers HTTP 200.
-healthy() {
-  local tries="${1:-15}" i=0
-  while [ "$i" -lt "$tries" ]; do
-    if service_active && python3 - "$HEALTH_URL" <<'PY'
-import sys, urllib.request
+expected_version() {
+  python3 - "$REPO_DIR/server.py" <<'PY'
+import re, sys
+try:
+    text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    sys.exit(0)
+m = re.search(r'^VERSION\s*=\s*["\']([^"\']+)["\']', text, re.M)
+if m:
+    print(m.group(1))
+PY
+}
+
+live_version() {
+  python3 - "$HEALTH_URL" <<'PY'
+import json, sys, urllib.request
 try:
     with urllib.request.urlopen(sys.argv[1], timeout=2) as r:
-        sys.exit(0 if r.status == 200 else 1)
+        print((json.loads(r.read().decode() or "{}") or {}).get("version") or "")
+except Exception:
+    pass
+PY
+}
+
+# Wait until the service is active and /api/health answers with the repo's version (not an old process).
+healthy() {
+  local tries="${1:-15}" want="${2:-$EXPECTED_VERSION}" i=0
+  while [ "$i" -lt "$tries" ]; do
+    if service_active && python3 - "$HEALTH_URL" "$want" <<'PY'
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=2) as r:
+        if r.status != 200:
+            sys.exit(1)
+        body = json.loads(r.read().decode() or "{}")
 except Exception:
     sys.exit(1)
+want = sys.argv[2]
+sys.exit(0 if (not want or (isinstance(body, dict) and body.get("version") == want)) else 1)
 PY
     then
       return 0
     fi
-    sleep 2
     i=$((i + 1))
+    if [ "$i" -lt "$tries" ]; then sleep 2; fi
   done
   return 1
 }
@@ -143,7 +172,29 @@ CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 BEFORE="$(git rev-parse HEAD 2>/dev/null)" || fail "cannot read HEAD"
 git fetch --quiet --prune origin "$BRANCH" || fail "git fetch failed (no network?)"
 REMOTE="$(git rev-parse "origin/$BRANCH" 2>/dev/null)" || fail "cannot read origin/$BRANCH"
+EXPECTED_VERSION="$(expected_version)"
 if [ "$BEFORE" = "$REMOTE" ]; then
+  # The code can be current while an old server process is still answering. In that case
+  # restart the app once so /api/health reports the same version as this checkout.
+  LIVE_VERSION="$(live_version)"
+  if [ -n "$EXPECTED_VERSION" ] && [ -n "$LIVE_VERSION" ] && [ "$LIVE_VERSION" != "$EXPECTED_VERSION" ]; then
+    log "code is up to date ($(git rev-parse --short "$BEFORE")) but the running app reports v$LIVE_VERSION, expected v$EXPECTED_VERSION; restarting $SERVICE"
+    MIND_INSTALLED=0
+    if mind_unit_loaded; then
+      MIND_INSTALLED=1
+      restart_mind || fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
+    fi
+    restart_service || fail "could not restart $SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
+    if ! healthy 15 "$EXPECTED_VERSION"; then
+      report_error "stale running app did not restart cleanly: expected v$EXPECTED_VERSION at $HEALTH_URL"
+      fail "running app still does not report v$EXPECTED_VERSION"
+    fi
+    if [ "$MIND_INSTALLED" = "1" ] && ! mind_active; then
+      fail "$MIND_SERVICE is not active after restart"
+    fi
+    log "stale app restarted; now serving v$EXPECTED_VERSION"
+    exit 0
+  fi
   log "already up to date ($(git rev-parse --short "$BEFORE"))"
   exit 0
 fi
@@ -174,6 +225,7 @@ if ! backup_db; then
 fi
 
 # 4) Restart her mind daemon (when installed) and the app; confirm both. Roll back on failure.
+EXPECTED_VERSION="$(expected_version)"
 MIND_INSTALLED=0
 if mind_unit_loaded; then MIND_INSTALLED=1; fi
 if [ "$MIND_INSTALLED" = "1" ]; then
@@ -190,9 +242,10 @@ if ! restart_service; then
   fail "could not restart $SERVICE (is the sudo rule installed?)"
 fi
 if ! healthy 15; then
-  log "$SERVICE is not healthy after restart"
-  report_error "new version did not start: $SERVICE not healthy after restart"
+  log "$SERVICE is not healthy after restart (expected version ${EXPECTED_VERSION:-unknown} at $HEALTH_URL)"
+  report_error "new version did not start: $SERVICE not healthy after restart (expected v${EXPECTED_VERSION:-unknown})"
   rollback "$BEFORE"
+  EXPECTED_VERSION="$(expected_version)"
   if [ "$MIND_INSTALLED" = "1" ]; then restart_mind || true; fi
   restart_service || true
   healthy 10 || log "service is still unhealthy after rollback; check: journalctl -u $SERVICE -n 80"

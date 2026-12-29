@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.5.0")
+        self.assertEqual(server.VERSION, "6.5.1")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.5.0")
+        self.assertEqual(res["ui_version"], "6.5.1")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -735,6 +735,7 @@ class TestGracieV280(unittest.TestCase):
         self.assertIn("no-cache, no-store, must-revalidate", srv)
         self.assertIn("showUpdateBanner", js)
         self.assertIn("h.version !== APP_VERSION", js)
+        self.assertIn("isNewerVersion(h.version, APP_VERSION)", js)
 
 
     def test_v460_autonomous_curiosity_explore(self):
@@ -1874,15 +1875,94 @@ class TestGracieBugfixes(unittest.TestCase):
                        "EnvironmentFile=-<REPO_DIR>/.env", "User=<USER>", "WorkingDirectory=<REPO_DIR>"):
             self.assertIn(needle, unit)
         for needle in ("gracie-mind.service", "MIND_SERVICE", 'enable --now "$MIND_SERVICE"',
-                       "restart $MIND_SERVICE", "visudo -cf"):
+                       "restart $MIND_SERVICE", "visudo -cf", "service_from_update_unit",
+                       "shlex.split(raw)", "verified: the running app reports"):
             self.assertIn(needle, setup)
         for needle in ("MIND_SERVICE", "mind_unit_loaded", "restart_mind", "mind_active", "test_gracie.py",
-                       "src.backup(dst)", "git reset --hard"):
+                       "src.backup(dst)", "git reset --hard", "expected_version", 'body.get("version") == want'):
             self.assertIn(needle, upd)
         if shutil.which("bash"):
             for rel in ("scripts/gracie-update.sh", "scripts/setup-gracie-update.sh"):
                 r = subprocess.run(["bash", "-n", os.path.join(ROOT, rel)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, rel + ": " + r.stderr)
+
+
+    def test_v651_setup_restart_and_banner_guardrails(self):
+        import re, shutil, subprocess, tempfile, threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import server
+        js = _src(ROOT, "static", "app.js")
+        setup_path = os.path.join(ROOT, "scripts", "setup-gracie-update.sh")
+        upd_path = os.path.join(ROOT, "scripts", "gracie-update.sh")
+        setup = _src(ROOT, "scripts", "setup-gracie-update.sh")
+        upd = _src(ROOT, "scripts", "gracie-update.sh")
+        self.assertIn("isNewerVersion(h.version, APP_VERSION)", js)
+        self.assertIn('var ub = $("#updateBanner"); if (ub) ub.remove();', js)
+        if shutil.which("node"):
+            m = re.search(r"function isNewerVersion\(a, b\) \{.*?\n  \}", js, re.S)
+            self.assertTrue(m, "isNewerVersion not found")
+            code = m.group(0) + "\nconsole.log([isNewerVersion('6.5.1','6.5.0'), isNewerVersion('6.4.0','6.5.0'), isNewerVersion('6.5.0','6.5.0'), isNewerVersion('6.10.0','6.9.9')].join(','));"
+            r = subprocess.run(["node", "-e", code], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), "true,false,false,true")
+        # Setup must parse quoted GRACIE_SERVICE values and verify the live version after restart.
+        self.assertIn("EXPECTED_VERSION", setup)
+        self.assertIn("live_version", setup)
+        self.assertIn("the running app reports v$LIVE_VERSION", setup)
+        self.assertIn("app service '$SERVICE' is not installed", setup)
+        self.assertIn("using active app service", setup)
+        # The updater must require the live version to match the repo, and repair a stale
+        # server even when the checkout is already up to date.
+        self.assertIn("expected_version", upd)
+        self.assertIn('body.get("version") == want', upd)
+        self.assertIn("the running app reports v$LIVE_VERSION, expected v$EXPECTED_VERSION", upd)
+        self.assertIn("stale app restarted; now serving v$EXPECTED_VERSION", upd)
+        if shutil.which("bash"):
+            with tempfile.TemporaryDirectory() as td:
+                units = []
+                for name, body in (("u1", "[Service]\nEnvironment=GRACIE_REPO_DIR=/x\nEnvironment=GRACIE_SERVICE=gabriel\n"),
+                                   ("u2", '[Service]\nEnvironment="GRACIE_SERVICE=gabriel"\n'),
+                                   ("u3", '[Service]\nEnvironment=GRACIE_SERVICE="gabriel"\n')):
+                    p = os.path.join(td, name)
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write(body)
+                    units.append(p)
+                cmd = 'eval "$(sed -n \'/^service_from_update_unit() {/,/^}/p\' "$1")"; shift; for f in "$@"; do service_from_update_unit "$f"; echo; done'
+                r = subprocess.run(["bash", "-c", cmd, "_", setup_path] + units, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.split(), ["gabriel", "gabriel", "gabriel"])
+            # Run the real expected_version and healthy functions against a small local /api/health server.
+            versions = {"v": "6.4.0"}
+
+            class H(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    body = json.dumps({"ok": True, "version": versions["v"]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            httpd = HTTPServer(("127.0.0.1", 0), H)
+            th = threading.Thread(target=httpd.serve_forever, daemon=True)
+            th.start()
+            try:
+                env = dict(os.environ, REPO_DIR=ROOT, HEALTH_URL="http://127.0.0.1:%d/api/health" % httpd.server_port)
+                cmd = 'eval "$(sed -n \'/^expected_version() {/,/^}/p\' "$1")"; eval "$(sed -n \'/^healthy() {/,/^}/p\' "$1")"; expected_version; service_active() { return 0; }; if healthy 1 "$2"; then echo MATCH; else echo STALE; fi'
+                r = subprocess.run(["bash", "-c", cmd, "_", upd_path, "6.5.1"], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.split(), [server.VERSION, "STALE"])
+                versions["v"] = server.VERSION
+                r = subprocess.run(["bash", "-c", cmd, "_", upd_path, server.VERSION], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.split(), [server.VERSION, "MATCH"])
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                th.join(timeout=2)
 
 
 class TestErrorReporting(unittest.TestCase):

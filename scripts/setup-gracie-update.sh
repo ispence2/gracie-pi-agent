@@ -10,15 +10,10 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-SERVICE="${GRACIE_SERVICE:-gracie}"
+SERVICE="${GRACIE_SERVICE:-}"
 MIND_SERVICE="${GRACIE_MIND_SERVICE:-gracie-mind}"
 TIMER="gracie-update.timer"
 UNIT_DIR="/etc/systemd/system"
-# Keep the existing app service name if one was installed before (for example gabriel on BlackPi2).
-if [ -z "${GRACIE_SERVICE:-}" ] && [ -f "$UNIT_DIR/gracie-update.service" ]; then
-  PRIOR_SERVICE="$(sed -n 's/^Environment=GRACIE_SERVICE=//p' "$UNIT_DIR/gracie-update.service" | tail -n 1 || true)"
-  if [ -n "$PRIOR_SERVICE" ]; then SERVICE="$PRIOR_SERVICE"; fi
-fi
 
 say() { echo "[setup] $*"; }
 die() { echo "[setup] ERROR: $*" >&2; exit 1; }
@@ -33,6 +28,112 @@ for bin in git python3 systemctl sudo flock visudo; do
 done
 SYSTEMCTL="$(command -v systemctl)"
 
+unit_load_state() { "$SYSTEMCTL" show -p LoadState --value "$1" 2>/dev/null || true; }
+unit_is_active() { "$SYSTEMCTL" is-active --quiet "$1" 2>/dev/null; }
+
+unit_matches_repo() {
+  local unit="$1" wd exec
+  exec="$("$SYSTEMCTL" show -p ExecStart --value "$unit" 2>/dev/null || true)"
+  case "$exec" in *"$REPO_DIR/server.py"*) return 0 ;; esac
+  wd="$("$SYSTEMCTL" show -p WorkingDirectory --value "$unit" 2>/dev/null || true)"
+  wd="${wd#-}"
+  if [ "$wd" = "$REPO_DIR" ]; then
+    case "$exec" in *server.py*) return 0 ;; esac
+  fi
+  return 1
+}
+
+# Read GRACIE_SERVICE from an existing update unit. Handles quotes around the whole
+# Environment= value and around the service name.
+service_from_update_unit() {
+  local f="$1"
+  [ -f "$f" ] || return 0
+  python3 - "$f" <<'PY'
+import shlex, sys
+try:
+    text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    sys.exit(0)
+values = []
+for line in text.splitlines():
+    s = line.strip()
+    if not s.startswith("Environment="):
+        continue
+    raw = s[len("Environment="):].strip()
+    try:
+        parts = shlex.split(raw)
+    except ValueError:
+        parts = raw.split()
+    for part in parts:
+        if part.startswith("GRACIE_SERVICE="):
+            values.append(part.split("=", 1)[1].strip())
+if values and values[-1]:
+    print(values[-1])
+PY
+}
+
+# Keep the existing app service name if one was installed before (for example gabriel on BlackPi2).
+if [ -z "$SERVICE" ]; then
+  PRIOR_UNIT="$("$SYSTEMCTL" show -p FragmentPath --value gracie-update.service 2>/dev/null || true)"
+  [ -n "$PRIOR_UNIT" ] || PRIOR_UNIT="$UNIT_DIR/gracie-update.service"
+  PRIOR_SERVICE="$(service_from_update_unit "$PRIOR_UNIT")"
+  if [ -n "$PRIOR_SERVICE" ]; then
+    if [ "$(unit_load_state "$PRIOR_SERVICE")" = "loaded" ]; then
+      SERVICE="$PRIOR_SERVICE"
+      say "found app service '$SERVICE' in $PRIOR_UNIT"
+    else
+      say "note: $PRIOR_UNIT names '$PRIOR_SERVICE', but that unit is not loaded; looking for the app service"
+    fi
+  fi
+fi
+if [ -z "$SERVICE" ]; then
+  CANDIDATES="gracie gabriel"
+  RUNNING_UNITS="$("$SYSTEMCTL" list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}' | grep -Ei 'gracie|gabriel' || true)"
+  for u in $RUNNING_UNITS; do
+    u="${u%.service}"
+    case "$u" in gracie-update|gracie-mind) continue ;; esac
+    case " $CANDIDATES " in *" $u "*) ;; *) CANDIDATES="$CANDIDATES $u" ;; esac
+  done
+  # Prefer an active unit that runs this repo, then any loaded unit from this repo,
+  # then any active gracie/gabriel unit, then any loaded gracie/gabriel unit.
+  for cand in $CANDIDATES; do
+    if unit_is_active "$cand" && [ "$(unit_load_state "$cand")" = "loaded" ] && unit_matches_repo "$cand"; then
+      SERVICE="$cand"
+      say "using active app service '$SERVICE' (runs from $REPO_DIR)"
+      break
+    fi
+  done
+  if [ -z "$SERVICE" ]; then
+    for cand in $CANDIDATES; do
+      if [ "$(unit_load_state "$cand")" = "loaded" ] && unit_matches_repo "$cand"; then
+        SERVICE="$cand"
+        say "using app service '$SERVICE' (runs from $REPO_DIR)"
+        break
+      fi
+    done
+  fi
+  if [ -z "$SERVICE" ]; then
+    for cand in $CANDIDATES; do
+      if unit_is_active "$cand"; then
+        SERVICE="$cand"
+        say "using active app service '$SERVICE'"
+        break
+      fi
+    done
+  fi
+  if [ -z "$SERVICE" ]; then
+    for cand in $CANDIDATES; do
+      if [ "$(unit_load_state "$cand")" = "loaded" ]; then
+        SERVICE="$cand"
+        say "using installed app service '$SERVICE'"
+        break
+      fi
+    done
+  fi
+fi
+SERVICE="${SERVICE:-gracie}"
+SERVICE="${SERVICE%.service}"
+
 [ -d "$REPO_DIR/.git" ] || die "$REPO_DIR is not a git clone"
 [ "$(stat -c %U "$REPO_DIR")" = "$RUN_USER" ] || die "$REPO_DIR is owned by $(stat -c %U "$REPO_DIR"), not $RUN_USER"
 
@@ -46,7 +147,51 @@ git -C "$REPO_DIR" merge --ff-only --quiet origin/main || die "main is not in sy
 
 [ -f "$REPO_DIR/deploy/gracie-update.service" ] || die "deploy/gracie-update.service is missing; pull main first"
 [ -f "$REPO_DIR/deploy/gracie-mind.service" ] || die "deploy/gracie-mind.service is missing; pull main first"
-[ "$(systemctl show -p LoadState --value "$SERVICE" 2>/dev/null || true)" = "loaded" ] || say "note: $SERVICE is not installed yet; install deploy/gracie.service first"
+if [ "$(unit_load_state "$SERVICE")" != "loaded" ]; then
+  die "app service '$SERVICE' is not installed. Install deploy/gracie.service first, or rerun with GRACIE_SERVICE=<existing service name>."
+fi
+
+# Read one key from .env (last match wins, like systemd EnvironmentFile).
+env_value() {
+  [ -f "$REPO_DIR/.env" ] || return 0
+  local key line out
+  for key in "$@"; do
+    line="$(grep -E "^${key}=" "$REPO_DIR/.env" | tail -n 1 || true)"
+    if [ -n "$line" ]; then
+      out="${line#*=}"
+      out="${out%\"}"; out="${out#\"}"; out="${out%\'}"; out="${out#\'}"
+      if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+    fi
+  done
+}
+
+PORT="$(env_value GRACIE_PORT GABRIEL_PORT)"; PORT="${PORT:-8888}"
+HOST="$(env_value GRACIE_HOST GABRIEL_HOST)"; HOST="${HOST:-127.0.0.1}"
+if [ "$HOST" = "0.0.0.0" ] || [ "$HOST" = "::" ] || [ "$HOST" = "localhost" ]; then
+  HOST="127.0.0.1"
+fi
+HEALTH_URL="http://${HOST}:${PORT}/api/health"
+EXPECTED_VERSION="$(python3 - "$REPO_DIR/server.py" <<'PY'
+import re, sys
+try:
+    text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    sys.exit(0)
+m = re.search(r'^VERSION\s*=\s*["\']([^"\']+)["\']', text, re.M)
+if m:
+    print(m.group(1))
+PY
+)"
+live_version() {
+  python3 - "$HEALTH_URL" <<'PY'
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=2) as r:
+        print((json.loads(r.read().decode() or "{}") or {}).get("version") or "")
+except Exception:
+    pass
+PY
+}
 
 say "installing $UNIT_DIR/gracie-update.service"
 sed "s|<USER>|$RUN_USER|g; s|<REPO_DIR>|$REPO_DIR|g; s|<SERVICE>|$SERVICE|g" "$REPO_DIR/deploy/gracie-update.service" \
@@ -70,10 +215,28 @@ sudo install -m 0440 "$SUDO_TMP" /etc/sudoers.d/gracie-update
 sudo "$SYSTEMCTL" daemon-reload
 sudo "$SYSTEMCTL" enable --now "$TIMER"
 sudo "$SYSTEMCTL" enable --now "$MIND_SERVICE"
-# Her daemon waits for the shared heartbeat lock. Restart the app so its inline fallback lets go.
-if [ "$(systemctl show -p LoadState --value "$SERVICE" 2>/dev/null || true)" = "loaded" ]; then
-  say "restarting $SERVICE so $MIND_SERVICE takes over the heartbeat lock"
-  sudo "$SYSTEMCTL" restart "$SERVICE"
+# Her daemon waits for the shared heartbeat lock. Restart the app so it loads the new code and lets go.
+say "restarting $SERVICE so it loads the new code and $MIND_SERVICE takes over the heartbeat lock"
+sudo "$SYSTEMCTL" restart "$SERVICE" || die "could not restart $SERVICE; check: journalctl -u $SERVICE -n 50"
+
+# Confirm the running process matches this repo. Static files on disk can be new while an old
+# server process still reports an older /api/health version, which leaves the phone in a refresh loop.
+if [ -n "$EXPECTED_VERSION" ]; then
+  LIVE_VERSION=""
+  TRIES=0
+  while [ "$TRIES" -lt 15 ]; do
+    LIVE_VERSION="$(live_version)"
+    if [ "$LIVE_VERSION" = "$EXPECTED_VERSION" ]; then break; fi
+    TRIES=$((TRIES + 1))
+    if [ "$TRIES" -lt 15 ]; then sleep 2; fi
+  done
+  if [ "$LIVE_VERSION" = "$EXPECTED_VERSION" ]; then
+    say "verified: the running app reports v$LIVE_VERSION ($HEALTH_URL)"
+  elif [ -n "$LIVE_VERSION" ]; then
+    die "the running app reports v$LIVE_VERSION but this repo is v$EXPECTED_VERSION. Another service or process is serving $HEALTH_URL. Find it with: systemctl list-units --type=service | grep -Ei 'gracie|gabriel'; ss -ltnp | grep :$PORT. Then rerun with GRACIE_SERVICE=<its service name>."
+  else
+    die "could not read a version from $HEALTH_URL after 30 seconds. Check: systemctl status $SERVICE; journalctl -u $SERVICE -n 50. If the app uses another host or port, set GRACIE_PORT and GRACIE_HOST in .env."
+  fi
 fi
 
 say "done. Checking status:"

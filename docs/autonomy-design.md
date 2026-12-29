@@ -320,7 +320,7 @@ The world work waits until the mind base is stable. The autonomy work takes prio
 
 ### Step 1: Her own daemon and real hands
 
-**Status: built in v6.5.0.** Merge it, then rerun `bash scripts/setup-gracie-update.sh` on the Pi once to install `gracie-mind.service` and hand over the heartbeat lock.
+**Status: built in v6.5.0; restart and live-version checks tightened in v6.5.1.** Merge it, then rerun `bash scripts/setup-gracie-update.sh` on the Pi once to install `gracie-mind.service` and hand over the heartbeat lock. Setup now verifies that the running app reports the repo version, so an old server process cannot be left serving stale `/api/health`.
 
 - Move the heartbeat loop out of `server.py` into its own service and entry point (`mind_daemon.py`, `deploy/gracie-mind.service`).
 - Update the install and update scripts to manage both services. One shared heartbeat lock means only one loop runs. The server keeps only a guarded inline fallback until the daemon service is installed; after setup, the daemon owns the loop.
