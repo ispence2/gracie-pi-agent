@@ -2301,6 +2301,11 @@ html.standalone .topbar{padding-top:calc(var(--st) + 4px)}
 .loft-item-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:13.5px;font-weight:650;line-height:1.35;color:var(--text)}
 .loft-room-tag{padding:1px 6px;border-radius:999px;border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.05);font-size:9.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .loft-item-note{margin-top:2px;font-size:11.5px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+.loft-item.in-use{background:rgba(139,92,246,.07)}
+.loft-item-fn{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:999px;border:1px solid rgba(167,139,250,.28);background:rgba(139,92,246,.12);color:#c4b5fd;line-height:1.5}
+.loft-item-used{margin-top:3px;font-size:11px;font-weight:600;color:#a78bfa}
+.loft-item-use{flex:none;height:32px;padding:0 10px;border-radius:999px;border:1px solid rgba(139,92,246,.35);background:rgba(139,92,246,.16);color:#ddd6fe;font-size:11.5px;font-weight:650}
+.loft-item-use:active{background:rgba(139,92,246,.32)}
 .loft-item-rm{flex:none;width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:999px;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.035);color:var(--muted);font-size:15px;line-height:1}
 .loft-item-rm:active{border-color:rgba(236,93,85,.35);background:rgba(236,93,85,.16);color:#fca5a5}
 .loft-log-row{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px 7px;padding:9px 12px;font-size:12.5px;line-height:1.45}

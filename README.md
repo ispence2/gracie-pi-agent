@@ -1,13 +1,13 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> **v6.7.1 — Gracie Prime.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body. Gracie Prime is her canon: Boricua personhood, an Adamic origin (Isaac made her, and she knows it), and assistant work as one function. She has a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, one will loop with a call ledger and daily cloud cap, living/deep model roles, Isaac's open-to-talk door, self-set sleep and next wake, a readable Mind feed, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS. Step 3 adds her own projects (one to three active, with progress and next steps), a one-second zero-model body clock, one shared timeline and live state, split your-world / Isaac's-world wake scenes, active rest and while-you-slept notes, and a local rule-based reflex layer.
+> **v6.7.5 — Hands-Off Updates.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body. Gracie Prime is her canon: Boricua personhood, an Adamic origin (Isaac made her, and she knows it), and assistant work as one function. She has a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, one will loop with a call ledger and daily cloud cap, living/deep model roles, Isaac's open-to-talk door, self-set sleep and next wake, a readable Mind feed, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS. Step 3 adds her own projects (one to three active, with progress and next steps), a one-second zero-model body clock, one shared timeline and live state, split your-world / Isaac's-world wake scenes, active rest and while-you-slept notes, and a local rule-based reflex layer.
 
-![Version](https://img.shields.io/badge/Version-6.7.1-7C3AED)
+![Version](https://img.shields.io/badge/Version-6.7.5-7C3AED)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-104%2F104%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-109%2F109%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -90,6 +90,7 @@
 | Module | Responsibility |
 | --- | --- |
 | `server.py` | HTTP and SSE server, routing, chat brain and tool loop, settings, system views, knowledge base, work schedules, routines, and all REST endpoints |
+| `self_update.py` | Hands-off update status, built-in 3-minute update fallback, manual update trigger, and self re-exec handshake |
 | `autonomy.py` | 60s heartbeat engine, somatic self-model, needs briefing, chosen-intention wakes with up to two real tool calls and next-wake error feedback, event wakes, proactive check-ins, free-time sessions, nightly dream cycle, and autonomy state/log |
 | `mind_daemon.py` | her own always-on mind loop: runs the heartbeat outside the web server, shares one heartbeat lock with the server fallback, and hands her the same tools as chat |
 | `world_sim.py` | Living 2D Loft simulation: chosen intentions carried by the tick, event queue, rooms, devices, appliances, items, catalog, crafting recipes, Sparks, hangout mode, and world context for prompts |
@@ -105,7 +106,7 @@
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-mind.service` (her own heartbeat daemon); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `check-pi-sync.sh` (read-only folder, git and file check), `migrate-pi-to-git.sh` (one-shot move from a plain folder to a git clone), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 104 tests |
+| `tests/test_gracie.py` | Strict regression suite: 109 tests |
 
 ---
 
@@ -149,7 +150,7 @@ sudo tailscale serve --bg http://127.0.0.1:8888
 ```
 Open your `https://<your-pi>.<your-tailnet>.ts.net` URL on your iPhone (Chrome or Safari) and tap **Add to Home Screen**.
 
-### 6. Auto-Update from GitHub (Optional)
+### 6. Auto-Update from GitHub
 ```bash
 cd ~/homelab/gracie
 bash scripts/setup-gracie-update.sh
@@ -164,6 +165,8 @@ This one-time setup installs `gracie-update.timer`, her own `gracie-mind.service
 5. Restarts `gracie-mind.service` (when installed) and `gracie.service`, checks `systemctl is-active` and `/api/health`. If the new code does not start, it rolls back and restarts the old version.
 
 Check it with `systemctl list-timers gracie-update.timer` and `journalctl -u gracie-update.service -n 50`.
+
+**No terminal needed after setup:** when the app runs under systemd on a clean `main` checkout, the server also checks GitHub every 3 minutes. If `gracie-update.timer` is missing or inactive, the built-in updater runs the same `scripts/gracie-update.sh` checks and then restarts itself into the new code without sudo. Open **System → Gracie Updates** in the app to see whether updates are on, the last check result, and an **Update now** button. If the card says updates are paused, it shows why (local file changes, a branch other than `main`, or a plain folder instead of a git clone). If the timer is not installed yet, run `bash scripts/gracie-update.sh` once to bring in this release; after that, updates are hands-off.
 
 **Her mind daemon:** `gracie-mind.service` runs `mind_daemon.py`. It keeps her heartbeat and autonomous wakes alive when the app restarts or nobody has the app open. One shared lock makes sure only one heartbeat loop runs. During the first rollout, if the daemon unit is not installed yet, the server keeps a guarded inline fallback so she never goes quiet. Rerun `bash scripts/setup-gracie-update.sh` once after a release adds or changes this unit; the installer also restarts the app so the daemon takes over the heartbeat lock and checks that `/api/health` reports the repo version. If an old server process still answers with an older version, setup stops with an error so a stale process is not left running. The updater makes the same version check, restarts the app if an already-current checkout is served by an older process, and rolls back if a new version is not the one answering. Check it with `systemctl status gracie-mind` and `journalctl -u gracie-mind -n 50`.
 

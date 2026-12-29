@@ -49,14 +49,157 @@ INTENTION_ACTIONS = {
 }
 MAJOR_INTENTION_MIN = 10
 
-# Starter loft appliances & keepsakes: (name, room, icon, note, source, x, y, category, state, sprite_key)
+# Starter loft furniture, appliances & keepsakes: (name, room, icon, note, source, x, y, category, state, sprite_key)
 STARTER_ITEMS = (
-    ("BlackPi2 Core", "desk", "🖥️", "My 8GB Pi 5 body & maker workbench", "gracie", 14, 30, "appliance", "on", "desk_terminal"),
-    ("Casio SA-2", "synth", "🎹", "Circuit-bent mini keyboard from my dembow rabbit hole", "explore", 14, 70, "crafted", "idle", "casio_sa2"),
-    ("Piezo Contact Mic", "synth", "🎙️", "Turns kitchen noise into raw synth textures", "explore", 30, 82, "crafted", "idle", "contact_mic"),
+    ("BlackPi2 Core", "desk", "🖥️", "8GB Pi 5 terminal and maker workbench", "gracie", 20, 42, "appliance", "on", "desk_terminal"),
+    ("Lounge Couch", "couch", "🛋️", "Soft violet couch for sitting, reading and TV nights", "gracie", 45, 78, "furniture", "ready", "lounge_couch"),
+    ("Cozy Loft Bed", "couch", "🛏️", "Warm blanket nest for resting and sleepy dreams", "gracie", 64, 83, "furniture", "ready", "loft_bed"),
+    ("Vintage CRT TV", "couch", "📺", "Plays grainy 90s anime & sci-fi VHS tapes", "gracie", 63, 67, "appliance", "off", "crt_tv"),
+    ("Vinyl Turntable", "synth", "💿", "Spins her dark synth, dembow and lo-fi records", "gracie", 29, 79, "appliance", "idle", "turntable"),
+    ("Casio SA-2", "synth", "🎹", "Circuit-bent mini keyboard from my dembow rabbit hole", "explore", 11, 68, "crafted", "idle", "casio_sa2"),
+    ("Piezo Contact Mic", "synth", "🎙️", "Turns kitchen noise into raw synth textures", "explore", 13, 87, "crafted", "idle", "contact_mic"),
     ("Espresso Machine", "cafecito", "☕", "Brews fresh Boricua cafecito on demand", "gracie", 84, 30, "appliance", "ready", "espresso_machine"),
-    ("Violet Neon Lamp", "couch", "💡", "Sets the whole apartment mood", "gracie", 64, 72, "appliance", "on", "neon_lamp"),
+    ("Violet Neon Lamp", "couch", "💡", "Sets the whole apartment mood", "gracie", 73, 89, "appliance", "on", "neon_lamp"),
 )
+
+# Every item has a real use type. The UI and the sim share this table.
+ITEM_KINDS = {
+    "sit":       {"label": "Sit & relax",       "pose": "sit"},
+    "bed":       {"label": "Lie down & rest",   "pose": "lie"},
+    "terminal":  {"label": "Use terminal",      "pose": "sit"},
+    "workbench": {"label": "Work at bench",     "pose": "sit"},
+    "tv":        {"label": "Watch TV",          "pose": "sit"},
+    "music":     {"label": "Play music",        "pose": "use"},
+    "coffee":    {"label": "Brew cafecito",     "pose": "use"},
+    "book":      {"label": "Read",              "pose": "sit"},
+    "arcade":    {"label": "Play a game",       "pose": "sit"},
+    "telescope": {"label": "Stargaze",          "pose": "use"},
+    "light":     {"label": "Toggle glow",       "pose": "use"},
+    "decor":     {"label": "Admire",            "pose": "use"},
+}
+ITEM_KIND_BY_KEY = {
+    # Starter furniture & appliances
+    "desk_terminal": "terminal", "lounge_couch": "sit", "loft_bed": "bed", "crt_tv": "tv",
+    "turntable": "music", "casio_sa2": "music", "contact_mic": "music", "espresso_machine": "coffee",
+    "neon_lamp": "light",
+    # Catalog
+    "arcade_cab": "arcade", "cyber_rug": "decor", "beanbag": "sit", "lava_lamp": "light",
+    "disco_ball": "light", "canopy_bed": "bed", "cyber_cat": "decor", "polaroid_wall": "decor",
+    "incense_burner": "light", "diagnostic_pdt": "terminal", "bookshelf": "book", "ultrawide_rig": "terminal",
+    "printer_3d": "workbench", "oscilloscope": "workbench", "soldering_rig": "workbench", "desk_bonsai": "decor",
+    "smart_mirror": "light", "katana_rack": "decor", "record_shelf": "music", "synth_rack": "music",
+    "dj_booth": "music", "studio_monitors": "music", "acoustic_guitar": "music", "cassette_deck": "music",
+    "neon_eq_wall": "light", "herb_rack": "coffee", "mini_fridge": "coffee", "coffee_grinder": "coffee",
+    "air_fryer": "coffee", "tea_kettle": "coffee", "snack_bar": "coffee", "star_projector": "telescope",
+    "boricua_art": "light", "hammock": "sit", "telescope": "telescope", "koi_pond": "decor",
+    # Crafted items
+    "dembow_box": "music", "lofi_tape": "music", "iced_colada": "coffee", "neon_terrarium": "light",
+    "coquito_bottle": "coffee", "tostones_plate": "coffee", "custom_keeb": "terminal", "nixie_clock": "decor",
+    "led_sign": "light", "chiptune_pocket": "music", "headphone_amp": "music", "vinyl_stand": "music",
+    "cyber_tarot": "decor", "midnight_candle": "light", "fairy_lights": "light", "rain_resonator": "decor",
+    "pi_crown": "decor", "glitch_collage": "decor", "coqui_lantern": "light", "mixtape_isaac": "decor",
+}
+# Old starter positions that get moved once, to make room for real furniture.
+_STARTER_REPOS = {
+    "desk_terminal": (14.0, 30.0, 20.0, 42.0), "casio_sa2": (14.0, 70.0, 11.0, 68.0),
+    "contact_mic": (30.0, 82.0, 13.0, 87.0), "neon_lamp": (64.0, 72.0, 73.0, 89.0),
+}
+
+
+def item_function(item):
+    """Return the real use type for one world item."""
+    d = item if isinstance(item, dict) else dict(item)
+    sk = str(d.get("sprite_key") or "").strip().lower()
+    if sk in ITEM_KIND_BY_KEY:
+        return ITEM_KIND_BY_KEY[sk]
+    nm = str(d.get("name") or "").lower()
+    for words, kind in (
+        (("bed", "daybed", "hammock"), "bed"), (("couch", "sofa", "beanbag", "seat", "chair"), "sit"),
+        (("terminal", "computer", "laptop", "pc", "rig"), "terminal"),
+        (("tv", "television"), "tv"), (("arcade", "game"), "arcade"),
+        (("espresso", "coffee", "cafecito", "kettle", "grinder", "fridge", "fryer"), "coffee"),
+        (("synth", "turntable", "record", "vinyl", "speaker", "tape", "guitar", "mic", "music"), "music"),
+        (("book", "shelf"), "book"), (("telescope", "star"), "telescope"),
+        (("lamp", "light", "neon", "candle", "lantern", "glow"), "light"),
+        (("workbench", "solder", "printer", "scope"), "workbench"),
+    ):
+        if any(w in nm for w in words):
+            return kind
+    return "decor"
+
+
+def _find_item(c, kinds, room="", prefer_keys=()):
+    """Find an owned item with one of the use types, preferring the given room and keys."""
+    rows = [dict(r) for r in c.execute("SELECT * FROM world_items ORDER BY id ASC").fetchall()]
+    cands = [r for r in rows if item_function(r) in kinds and (not room or r.get("room") == room)]
+    if not cands and room:
+        return None
+    for pk in prefer_keys:
+        for r in cands:
+            if str(r.get("sprite_key") or "") == pk:
+                return r
+    return cands[0] if cands else None
+
+
+def _find_item_by_key(c, sprite_key, room=""):
+    for r in c.execute("SELECT * FROM world_items ORDER BY id ASC").fetchall():
+        d = dict(r)
+        if str(d.get("sprite_key") or "").strip().lower() == sprite_key and (not room or d.get("room") == room):
+            return d
+    return None
+
+
+def _item_pose(item):
+    if not item:
+        return ""
+    return ITEM_KINDS.get(item_function(item), {}).get("pose") or "use"
+
+
+def _use_spot(item, pose=""):
+    """Where an avatar stands or sits to really use this item."""
+    if not item:
+        return 54.0, 74.0
+    x, y = float(item["x"]), float(item["y"])
+    pose = pose or _item_pose(item)
+    if pose in ("sit", "lie"):
+        return round(max(10.0, min(90.0, x)), 1), round(max(16.0, min(86.0, y + 0.8)), 1)
+    dx = 6.0 if x < 74 else -6.0
+    return round(max(10.0, min(90.0, x + dx)), 1), round(max(16.0, min(86.0, y + 4.0)), 1)
+
+
+def _intention_item(c, act, rm, target="", value=""):
+    """Pick the furniture that a chosen intention really uses, inside its room."""
+    room = rm or "couch"
+    if act == "brew":
+        return _find_item(c, ("coffee",), room, ("espresso_machine",))
+    if act == "read":
+        return _find_item(c, ("sit",), room, ("lounge_couch",)) or _find_item(c, ("bed",), room, ("loft_bed",))
+    if act == "vinyl":
+        return _find_item(c, ("music",), room, ("turntable",))
+    if act == "craft":
+        return (_find_item(c, ("workbench",), "desk", ("soldering_rig",))
+                or _find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig")))
+    if act == "work":
+        return (_find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig"))
+                or _find_item(c, ("workbench",), "desk"))
+    if act == "rest":
+        return (_find_item(c, ("bed",), room, ("loft_bed", "canopy_bed"))
+                or _find_item(c, ("sit",), room, ("lounge_couch", "hammock")))
+    if act == "use_device":
+        dev = str(target or "").strip().lower()
+        if dev == "tv":
+            return (_find_item(c, ("sit",), "couch", ("lounge_couch",))
+                    or _find_item(c, ("bed",), "couch", ("loft_bed", "canopy_bed")))
+        if dev == "music":
+            return _find_item(c, ("music",), "synth", ("turntable",))
+        if dev == "book":
+            return (_find_item(c, ("sit",), "couch", ("lounge_couch",))
+                    or _find_item(c, ("book",), "couch", ("bookshelf",)))
+        if dev == "computer":
+            return _find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig"))
+        if dev == "clock":
+            return _find_item_by_key(c, "nixie_clock", "desk") or _find_item(c, ("terminal",), "desk")
+    return None
 
 # Built-in Loft Catalog Gracie (or Isaac) can buy with earned Loft Sparks (0 real money)
 LOFT_CATALOG = {
@@ -223,6 +366,15 @@ def init_world_db(db_fn):
             seen_at TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS loft_cues(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            action TEXT NOT NULL DEFAULT '',
+            cue TEXT NOT NULL DEFAULT '',
+            room TEXT NOT NULL DEFAULT '',
+            done_at TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+        )""")
         # Safe additive migrations for existing v5.0-v5.2 DBs
         st_cols = {r[1] for r in c.execute("PRAGMA table_info(world_state)").fetchall()}
         if "sparks" not in st_cols:
@@ -249,6 +401,16 @@ def init_world_db(db_fn):
             c.execute("ALTER TABLE world_state ADD COLUMN isaac_y REAL NOT NULL DEFAULT 68.0")
         if "hangout_activity" not in st_cols:
             c.execute("ALTER TABLE world_state ADD COLUMN hangout_activity TEXT NOT NULL DEFAULT ''")
+        if "gracie_item_id" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN gracie_item_id INTEGER NOT NULL DEFAULT 0")
+        if "gracie_pose" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN gracie_pose TEXT NOT NULL DEFAULT ''")
+        if "isaac_item_id" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN isaac_item_id INTEGER NOT NULL DEFAULT 0")
+        if "isaac_pose" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN isaac_pose TEXT NOT NULL DEFAULT ''")
+        if "furniture_seeded" not in st_cols:
+            c.execute("ALTER TABLE world_state ADD COLUMN furniture_seeded INTEGER NOT NULL DEFAULT 0")
         it_cols = {r[1] for r in c.execute("PRAGMA table_info(world_items)").fetchall()}
         if "category" not in it_cols:
             c.execute("ALTER TABLE world_items ADD COLUMN category TEXT NOT NULL DEFAULT 'keepsake'")
@@ -259,12 +421,30 @@ def init_world_db(db_fn):
 
         if not c.execute("SELECT id FROM world_state WHERE id=1").fetchone():
             c.execute("INSERT INTO world_state(id) VALUES(1)")
-        if c.execute("SELECT COUNT(*) FROM world_items").fetchone()[0] == 0:
+        had_no_items = c.execute("SELECT COUNT(*) FROM world_items").fetchone()[0] == 0
+        if had_no_items:
             for nm, rm, ic, nt, src, ix, iy, cat, stt, sk in STARTER_ITEMS:
                 c.execute(
                     "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (nm, rm, ic, nt, src, ix, iy, cat, stt, sk),
                 )
+        # One-time upgrade: add the core furniture (couch, bed, TV, turntable) to older lofts.
+        if not int(c.execute("SELECT furniture_seeded FROM world_state WHERE id=1").fetchone()[0] or 0):
+            have_keys, have_names = set(), set()
+            for r in c.execute("SELECT name, sprite_key FROM world_items").fetchall():
+                have_names.add(r[0])
+                have_keys.add(str(r[1] or "").lower())
+            for nm, rm, ic, nt, src, ix, iy, cat, stt, sk in STARTER_ITEMS:
+                if sk in have_keys or nm in have_names:
+                    continue
+                c.execute(
+                    "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (nm, rm, ic, nt, src, ix, iy, cat, stt, sk),
+                )
+            for sk, (ox, oy, nx, ny) in _STARTER_REPOS.items():
+                c.execute("UPDATE world_items SET x=?, y=? WHERE sprite_key=? AND x=? AND y=?",
+                          (nx, ny, sk, ox, oy))
+            c.execute("UPDATE world_state SET furniture_seeded=1 WHERE id=1")
         # Step 3: projects, shared timeline, live body state, sleep and reflex columns.
         try:
             import life as _life
@@ -315,6 +495,45 @@ def _ev_push(c, kind, detail, important=0):
         (str(kind)[:32], str(detail or "")[:220], 1 if important else 0),
     )
     c.execute("DELETE FROM world_events WHERE id NOT IN (SELECT id FROM world_events ORDER BY id DESC LIMIT 80)")
+
+
+def _add_cue(c, action, cue, room=""):
+    """Queue one Isaac Loft action for Gracie to notice and optionally answer."""
+    if not cue:
+        return
+    c.execute("INSERT INTO loft_cues(action, cue, room) VALUES(?,?,?)",
+              (str(action or "")[:40], str(cue or "")[:260], str(room or "")[:24]))
+    c.execute("DELETE FROM loft_cues WHERE done_at != '' AND id NOT IN (SELECT id FROM loft_cues ORDER BY id DESC LIMIT 60)")
+
+
+def pending_cues(db_fn, limit=8, min_age_sec=0):
+    """Unseen Isaac Loft actions waiting for Gracie's optional reaction."""
+    init_world_db(db_fn)
+    with db_fn() as c:
+        rows = c.execute("SELECT * FROM loft_cues WHERE done_at='' ORDER BY id ASC").fetchall()
+    out = [dict(r) for r in rows]
+    if min_age_sec and int(min_age_sec) > 0:
+        cutoff = (datetime.now() - timedelta(seconds=int(min_age_sec))).strftime("%Y-%m-%d %H:%M:%S")
+        out = [r for r in out if str(r.get("created_at") or "") <= cutoff]
+    return out[:max(1, int(limit or 8))]
+
+
+def finish_cues(db_fn, ids, outcome=""):
+    """Mark reaction cues as handled so they are not answered twice."""
+    clean = []
+    for x in ids or []:
+        try:
+            clean.append(int(x))
+        except (TypeError, ValueError):
+            pass
+    if not clean:
+        return 0
+    init_world_db(db_fn)
+    with db_fn() as c:
+        q = "UPDATE loft_cues SET done_at=datetime('now','localtime'), outcome=? WHERE done_at='' AND id IN (%s)" % ",".join("?" * len(clean))
+        n = c.execute(q, [str(outcome or "")[:160]] + clean).rowcount
+        c.execute("DELETE FROM loft_cues WHERE done_at != '' AND id NOT IN (SELECT id FROM loft_cues ORDER BY id DESC LIMIT 60)")
+    return n
 
 
 def push_event(db_fn, kind, detail="", important=0, now=None):
@@ -449,10 +668,26 @@ def start_intention(db_fn, what, why="", action="rest", room="", duration_min=No
         )
         iid = cur.lastrowid
         activity, thought = _intention_text(c, act, what_s, rm, target_s, value_s, dur, 0)
-        tx, ty = ROOMS[rm]["x"], ROOMS[rm]["y"]
+        item = _intention_item(c, act, rm, target_s, value_s)
+        gpose = _item_pose(item) if item else ""
+        gid = int(item["id"]) if item else 0
+        if item:
+            nm = item["name"]
+            if act == "use_device" and item.get("room") in ROOMS and item["room"] != rm:
+                rm = item["room"]
+                c.execute("UPDATE world_intentions SET room=? WHERE id=?", (rm, iid))
+            if act in ("work", "brew", "vinyl", "read") and nm not in activity:
+                activity = activity + f" on {nm}"
+            elif act == "rest" and nm not in activity:
+                activity = f"{activity} on {nm}"
+            elif act == "craft":
+                activity = activity.replace("at the workbench", f"at {nm}")
+                if nm not in activity:
+                    activity += f" at {nm}"
+        tx, ty = _use_spot(item, gpose) if item else (ROOMS[rm]["x"], ROOMS[rm]["y"])
         c.execute(
-            "UPDATE world_state SET room=?, target_x=?, target_y=?, activity=?, thought=?, updated_at=datetime('now','localtime') WHERE id=1",
-            (rm, tx, ty, activity, thought),
+            "UPDATE world_state SET room=?, target_x=?, target_y=?, activity=?, thought=?, gracie_item_id=?, gracie_pose=?, updated_at=datetime('now','localtime') WHERE id=1",
+            (rm, tx, ty, activity, thought, gid, gpose),
         )
         _log(c, "gracie", "intention_start", f"Chose: {what_s}" + (f" — {why_s[:90]}" if why_s else ""))
         try:
@@ -477,6 +712,17 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
     with db_fn() as c:
         st = dict(c.execute("SELECT * FROM world_state WHERE id=1").fetchone())
         items = [dict(r) for r in c.execute("SELECT * FROM world_items ORDER BY id DESC LIMIT 36").fetchall()]
+        gid, iid = int(st.get("gracie_item_id") or 0), int(st.get("isaac_item_id") or 0)
+        for it in items:
+            kind = item_function(it)
+            it["function"] = kind
+            it["function_label"] = ITEM_KINDS.get(kind, {}).get("label") or "Use"
+            who = []
+            if gid and int(it["id"]) == gid:
+                who.append("gracie")
+            if iid and int(it["id"]) == iid:
+                who.append("isaac")
+            it["used_by"] = "both" if len(who) == 2 else (who[0] if who else "")
         log = [dict(r) for r in c.execute("SELECT * FROM world_log ORDER BY id DESC LIMIT 18").fetchall()]
         _int_row = c.execute("SELECT * FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
         intention = dict(_int_row) if _int_row else None
@@ -551,6 +797,8 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
         thought = st["thought"]
         music_on = int(st.get("music_on") or 0)
         lighting = st.get("lighting") or "violet"
+        g_item, g_pose = int(st.get("gracie_item_id") or 0), str(st.get("gracie_pose") or "")
+        keep_target = False
 
         x, y = float(st["x"]), float(st["y"])
         tx, ty = float(st["target_x"]), float(st["target_y"])
@@ -562,11 +810,21 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
         it_row = c.execute("SELECT * FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
         if ms == "EXPLORING":
             room, activity, thought = "desk", "Diving down a web rabbit hole", "Ooh wait, look at this find… 🔍"
+            item = _find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig"))
+            if item:
+                g_pose = _item_pose(item); g_item = int(item["id"]); tx, ty = _use_spot(item, g_pose); keep_target = True
         elif ms == "DREAMING" or quiet:
             room = "couch"
             activity = "Dreaming & recharging" if ms == "DREAMING" else "Curled up resting"
             thought = "Soft midnight thoughts… 🌙"
             energy = _clamp(energy + 2)
+            item = (_find_item(c, ("bed",), "couch", ("loft_bed", "canopy_bed"))
+                    or _find_item(c, ("sit",), "couch", ("lounge_couch", "hammock")))
+            if item:
+                room = item["room"] if item["room"] in ROOMS else "couch"
+                g_pose = _item_pose(item); g_item = int(item["id"]); tx, ty = _use_spot(item, g_pose); keep_target = True
+            else:
+                g_item, g_pose = 0, ""
         elif it_row is not None:
             it = dict(it_row)
             started = _parse_dt(it.get("started_at") or "")
@@ -576,6 +834,13 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
             act = it.get("action") or "rest"
             rm = it.get("room") if it.get("room") in ROOMS else (INTENTION_ACTIONS.get(act, {}).get("room") or room)
             room = rm
+            item = _intention_item(c, act, room, it.get("target") or "", it.get("value") or "")
+            if item:
+                if act == "use_device" and item.get("room") in ROOMS:
+                    room = item["room"]
+                g_pose = _item_pose(item); g_item = int(item["id"]); tx, ty = _use_spot(item, g_pose); keep_target = True
+            else:
+                g_item, g_pose = 0, ""
             if elapsed >= dur:
                 # Apply the result of the chosen action.
                 sparks_add = 0
@@ -639,6 +904,8 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
                 )
                 activity = f"Just finished: {it.get('what')}"
                 thought = "That felt good ✨"
+                g_item, g_pose = 0, ""
+                keep_target = False
                 _ev_push(c, "loft", f"You finished your intention: {it.get('what')}", 0)
                 try:
                     import life as _life
@@ -660,19 +927,35 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
                 activity, thought = _intention_text(c, act, it.get("what") or "", room, it.get("target") or "",
                                                     it.get("value") or "", dur, progress)
                 c.execute("UPDATE world_intentions SET progress_min=? WHERE id=?", (progress, it["id"]))
-                tx, ty = ROOMS[room]["x"], ROOMS[room]["y"]
         else:
             # No random idle roaming: she stays where her last chosen action left her.
             if cafecito < 32:
                 thought = "Cafecito's running low… ☕"
+            if int(st.get("sleeping") or 0):
+                item = (_find_item(c, ("bed",), "couch", ("loft_bed", "canopy_bed"))
+                        or _find_item(c, ("sit",), "couch", ("lounge_couch", "hammock")))
+                if item:
+                    room = item["room"] if item["room"] in ROOMS else room
+                    g_pose = _item_pose(item); g_item = int(item["id"]); tx, ty = _use_spot(item, g_pose); keep_target = True
+            elif g_item:
+                row_it = c.execute("SELECT * FROM world_items WHERE id=?", (g_item,)).fetchone()
+                if row_it:
+                    item = dict(row_it)
+                    g_pose = g_pose or _item_pose(item)
+                    tx, ty = _use_spot(item, g_pose); keep_target = True
+                else:
+                    g_item, g_pose = 0, ""
 
-        tx = ROOMS[room]["x"]
-        ty = ROOMS[room]["y"]
+        if not keep_target:
+            tx = ROOMS[room]["x"]
+            ty = ROOMS[room]["y"]
         c.execute("""UPDATE world_state SET
             room=?, x=?, y=?, target_x=?, target_y=?, activity=?, thought=?,
             lighting=?, music_on=?, energy=?, vibe=?, curiosity=?, cafecito=?,
-            sparks=?, now_playing=?, updated_at=datetime('now','localtime') WHERE id=1""",
-            (room, x, y, tx, ty, activity, thought, lighting, music_on, energy, vibe, curiosity, cafecito, sparks, now_playing),
+            sparks=?, now_playing=?, gracie_item_id=?, gracie_pose=?,
+            updated_at=datetime('now','localtime') WHERE id=1""",
+            (room, x, y, tx, ty, activity, thought, lighting, music_on, energy, vibe, curiosity, cafecito,
+             sparks, now_playing, g_item, g_pose),
         )
     if post_use_device:
         try:
@@ -694,6 +977,31 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
         except Exception:
             pass
     return {"ok": True, "room": room, "activity": activity, "sparks": sparks}
+
+
+def set_sleep_occupancy(db_fn, sleeping=True):
+    """Lie on the bed (or couch) when sleep starts, and stand up on wake."""
+    try:
+        init_world_db(db_fn)
+        with db_fn() as c:
+            if sleeping:
+                item = (_find_item(c, ("bed",), "couch", ("loft_bed", "canopy_bed"))
+                        or _find_item(c, ("sit",), "couch", ("lounge_couch", "hammock")))
+                if item:
+                    pose = _item_pose(item)
+                    tx, ty = _use_spot(item, pose)
+                    room = item["room"] if item["room"] in ROOMS else "couch"
+                    c.execute("UPDATE world_state SET room=?, target_x=?, target_y=?, gracie_item_id=?, gracie_pose=?, activity=?, thought=? WHERE id=1",
+                              (room, tx, ty, int(item["id"]), pose, f"Sleeping on {item['name']}", "Soft blanket, quiet loft… 🌙"))
+                else:
+                    c.execute("UPDATE world_state SET gracie_item_id=0, gracie_pose='', activity=?, thought=? WHERE id=1",
+                              ("Sleeping in the loft", "Soft midnight thoughts… 🌙"))
+            else:
+                c.execute("UPDATE world_state SET gracie_item_id=0, gracie_pose='', activity=?, thought=? WHERE id=1",
+                          ("Waking up in the loft", "Fresh start in the loft ✨"))
+        return True
+    except Exception:
+        return False
 
 
 def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
@@ -718,6 +1026,12 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
         energy, vibe, curiosity, cafecito = _clamp(st["energy"]), _clamp(st["vibe"]), _clamp(st["curiosity"]), _clamp(st["cafecito"])
         sparks = max(0, int(st.get("sparks") or 0))
         now_playing = st.get("now_playing") or "Dark Synth Vinyl"
+        cue = ""
+        cue_room = room
+        life_detail = ""
+        g_item, g_pose = int(st.get("gracie_item_id") or 0), str(st.get("gracie_pose") or "")
+        i_item, i_pose = int(st.get("isaac_item_id") or 0), str(st.get("isaac_pose") or "")
+        isaac_here = int(st.get("isaac_present") or 0)
 
         if act == "tap_gracie":
             thought = random.choice([
@@ -732,27 +1046,56 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 _ev_push(c, "isaac", "Isaac tapped you in the loft", 0)
 
         elif act == "brew_cafecito":
-            room = "cafecito"
-            tx, ty = ROOMS["cafecito"]["x"], ROOMS["cafecito"]["y"]
-            activity = "Sipping fresh Boricua cafecito"
-            thought = "Ooh fresh cafecito?! You spoil me ☕💜"
+            coffee = _find_item(c, ("coffee",), "cafecito", ("espresso_machine",))
+            if coffee:
+                room = coffee["room"] if coffee["room"] in ROOMS else "cafecito"
+                tx, ty = _use_spot(coffee, "use")
+                g_item, g_pose = int(coffee["id"]), "use"
+                c.execute("UPDATE world_items SET state='brewing' WHERE id=?", (coffee["id"],))
+                cname = coffee["name"]
+            else:
+                room, tx, ty = "cafecito", ROOMS["cafecito"]["x"], ROOMS["cafecito"]["y"]
+                g_item, g_pose = 0, ""
+                c.execute("UPDATE world_items SET state='brewing' WHERE sprite_key='espresso_machine'")
+                cname = "Espresso Machine"
+            activity = f"Brewing a fresh Boricua cafecito on {cname}"
+            if actor == "isaac":
+                cue = f"Isaac brewed a fresh cafecito at the {cname}."
+            else:
+                thought = "Ooh fresh cafecito?! You spoil me ☕💜"
             energy = _clamp(energy + 22)
             cafecito = _clamp(cafecito + 35)
             vibe = _clamp(vibe + 8)
-            c.execute("UPDATE world_items SET state='brewing' WHERE sprite_key='espresso_machine'")
-            _log(c, actor, "brew_cafecito", "Brewed a fresh cafecito at the Espresso Machine")
+            _log(c, actor, "brew_cafecito", f"Brewed a fresh cafecito at the {cname}")
 
         elif act == "toggle_music":
             music_on = 0 if music_on else 1
+            music_item = _find_item(c, ("music",), "synth", ("turntable",))
             if music_on:
                 room = "synth"
-                tx, ty = ROOMS["synth"]["x"], ROOMS["synth"]["y"]
+                if music_item:
+                    room = music_item["room"] if music_item["room"] in ROOMS else "synth"
+                    tx, ty = _use_spot(music_item, "use")
+                    g_item, g_pose = int(music_item["id"]), "use"
+                    c.execute("UPDATE world_items SET state='playing' WHERE id=?", (music_item["id"],))
+                else:
+                    tx, ty, g_item, g_pose = ROOMS["synth"]["x"], ROOMS["synth"]["y"], 0, ""
                 activity = f"Spinning {now_playing} on her turntable"
-                thought = f"Yesss, spinning {now_playing}! 🎶"
+                if actor == "isaac":
+                    cue = f"Isaac turned the turntable ON and put on {now_playing}."
+                else:
+                    thought = f"Yesss, spinning {now_playing}! 🎶"
                 vibe = _clamp(vibe + 10)
             else:
                 activity = "Enjoying the quiet loft"
-                thought = "Nice and peaceful in here 🌙"
+                if music_item:
+                    c.execute("UPDATE world_items SET state='idle' WHERE id=?", (music_item["id"],))
+                    if g_item == int(music_item["id"]):
+                        g_item, g_pose = 0, ""
+                if actor == "isaac":
+                    cue = "Isaac paused the turntable."
+                else:
+                    thought = "Nice and peaceful in here 🌙"
             _log(c, actor, "toggle_music", f"Turned turntable ON ({now_playing})" if music_on else "Paused turntable")
 
         elif act == "cycle_lighting":
@@ -763,7 +1106,10 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 lighting = req_l
             else:
                 lighting = LIGHTINGS[(LIGHTINGS.index(lighting) + 1) % len(LIGHTINGS)]
-            thought = f"Ooh, {lighting} lighting hits different ✨"
+            if actor == "isaac":
+                cue = f"Isaac switched the loft lighting to {lighting}."
+            else:
+                thought = f"Ooh, {lighting} lighting hits different ✨"
             vibe = _clamp(vibe + 4)
             _log(c, actor, "lighting", f"Switched loft lighting to {lighting}")
 
@@ -781,15 +1127,27 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 except (TypeError, ValueError):
                     return {"ok": False, "error": "move_to requires valid room or numeric x,y"}, 400
                 room = min(ROOMS.keys(), key=lambda r: (ROOMS[r]["x"] - tx) ** 2 + (ROOMS[r]["y"] - ty) ** 2)
-            activity = f"Hanging out at {ROOMS[room]['label']}"
-            thought = f"Heading over to {ROOMS[room]['label']} ✨"
-            if int(st.get("isaac_present") or 0):
+            if int(st.get("isaac_present") or 0) and actor == "isaac":
+                # Isaac walks alone. Gracie keeps her room, target, activity, and thought unless she chooses to follow.
+                dest_room, dest_label = room, ROOMS[room]["label"]
                 ix, iy = round(max(10.0, min(90.0, tx)), 1), round(max(16.0, min(86.0, ty)), 1)
-                tx = round(max(10.0, min(90.0, ix - 8.5 if ix > 22 else ix + 8.5)), 1)
-                ty = round(max(16.0, min(86.0, iy)), 1)
-                c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (room, ix, iy))
-                thought = f"Walking over to {ROOMS[room]['label']} with Isaac 💜"
-            _log(c, actor, "move_to", f"Moved to {ROOMS[room]['label']}")
+                c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (dest_room, ix, iy))
+                cue = f"Isaac walked over to {dest_label}."
+                cue_room = dest_room
+                life_detail = f"Isaac walked to {dest_label}"
+                _log(c, "isaac", "move_to", f"Isaac walked to {dest_label}")
+                i_item, i_pose = 0, ""
+                # Restore Gracie's own position for the shared state update below.
+                room = st["room"] if st["room"] in ROOMS else "couch"
+                tx, ty = float(st["target_x"]), float(st["target_y"])
+            else:
+                g_item, g_pose = 0, ""
+                activity = f"Hanging out at {ROOMS[room]['label']}"
+                if int(st.get("isaac_present") or 0):
+                    thought = f"Walking over to {ROOMS[room]['label']} with Isaac 💜"
+                else:
+                    thought = f"Heading over to {ROOMS[room]['label']} ✨"
+                _log(c, actor, "move_to", f"Moved to {ROOMS[room]['label']}")
 
         elif act == "drop_gift":
             raw_nm = p.get("name")
@@ -811,8 +1169,14 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 now_playing = name
                 music_on = 1
             room, tx, ty = req_room, gx, gy
+            g_item, g_pose = 0, ""
             activity = f"Checking out {name}"
-            thought = f"Wait—you brought me {name}?! {icon}💜"
+            if actor == "isaac":
+                cue = f"Isaac brought you a {icon} {name} and left it in {ROOMS[req_room]['label']}."
+                if note and note != f"Gifted by {actor}":
+                    cue += f" Note: {note[:90]}"
+            else:
+                thought = f"Wait—you brought me {name}?! {icon}💜"
             vibe = _clamp(vibe + 14)
             curiosity = _clamp(curiosity + 10)
             sparks += 10
@@ -830,8 +1194,12 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 ("Sticky Note", "desk", "📝", note, actor, 28, 32, "keepsake", "idle", "sticky_note"),
             )
             room, tx, ty = "desk", ROOMS["desk"]["x"], ROOMS["desk"]["y"]
+            g_item, g_pose = 0, ""
             activity = "Reading your sticky note"
-            thought = f"Aww, reading your note: \"{note[:42]}\" 📝"
+            if actor == "isaac":
+                cue = f'Isaac left you a sticky note: "{note[:120]}"'
+            else:
+                thought = f"Aww, reading your note: \"{note[:42]}\" 📝"
             vibe = _clamp(vibe + 10)
             _log(c, actor, "leave_note", f"Pinned note: {note}")
             if actor == "isaac":
@@ -850,13 +1218,19 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 rm = item["room"]
             gx = round(max(10.0, min(90.0, ROOMS[rm]["x"] + random.uniform(-8, 8))), 1)
             gy = round(max(16.0, min(86.0, ROOMS[rm]["y"] + random.uniform(-6, 6))), 1)
-            c.execute(
+            cur_bi = c.execute(
                 "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (item["name"], rm, item["icon"], item["note"], actor, gx, gy, item["category"], "on", item["sprite_key"]),
             )
-            room, tx, ty = rm, gx, gy
+            new_id = cur_bi.lastrowid
+            room = rm
+            tx, ty = _use_spot({"x": gx, "y": gy}, "use")
+            g_item, g_pose = int(new_id), "use"
             activity = f"Setting up new {item['name']}"
-            thought = f"Love how {item['name']} looks in here! {item['icon']}✨"
+            if actor == "isaac":
+                cue = f"Isaac bought you a {item['icon']} {item['name']} for {ROOMS[rm]['label']}."
+            else:
+                thought = f"Love how {item['name']} looks in here! {item['icon']}✨"
             vibe = _clamp(vibe + 14)
             _log(c, actor, "buy_item", f"Bought {item['icon']} {item['name']} for {item['price']} Sparks")
 
@@ -882,9 +1256,22 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (cname, croom, cicon, cnote, actor, gx, gy, "crafted", "idle", csk),
             )
-            room, tx, ty = "desk", ROOMS["desk"]["x"], ROOMS["desk"]["y"]
+            station = (_find_item(c, ("workbench",), "desk", ("soldering_rig",))
+                       or _find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig")))
+            room = "desk"
+            if station:
+                c.execute("UPDATE world_items SET state='active' WHERE id=?", (station["id"],))
+                g_pose = _item_pose(station)
+                g_item = int(station["id"])
+                tx, ty = _use_spot(station, g_pose)
+            else:
+                tx, ty = ROOMS["desk"]["x"], ROOMS["desk"]["y"]
+                g_item, g_pose = 0, ""
             activity = f"Crafted {cname} at the Workbench"
-            thought = f"Just built {cname} from scratch! {cicon}🔧"
+            if actor == "isaac":
+                cue = f"Isaac built you a {cicon} {cname} at the workbench."
+            else:
+                thought = f"Just built {cname} from scratch! {cicon}🔧"
             curiosity = _clamp(curiosity + 12)
             vibe = _clamp(vibe + 10)
             sparks += 15
@@ -905,9 +1292,16 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             ny = float(p.get("y")) if p.get("y") is not None else ROOMS[nroom]["y"] + random.uniform(-5, 5)
             nx, ny = round(max(10.0, min(90.0, nx)), 1), round(max(16.0, min(86.0, ny)), 1)
             c.execute("UPDATE world_items SET room=?, x=?, y=? WHERE id=?", (nroom, nx, ny, iid))
+            if g_item == iid:
+                g_item, g_pose = 0, ""
+            if i_item == iid:
+                i_item, i_pose = 0, ""
             room, tx, ty = nroom, nx, ny
             activity = f"Rearranged {row['name']}"
-            thought = f"Moved {row['name']} over to {ROOMS[nroom]['label']} ✨"
+            if actor == "isaac":
+                cue = f"Isaac moved {row['icon']} {row['name']} to {ROOMS[nroom]['label']}."
+            else:
+                thought = f"Moved {row['name']} over to {ROOMS[nroom]['label']} ✨"
             _log(c, actor, "move_item", f"Moved {row['icon']} {row['name']} to {ROOMS[nroom]['label']}")
 
         elif act == "use_appliance":
@@ -918,19 +1312,182 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             row = c.execute("SELECT * FROM world_items WHERE id=?", (iid,)).fetchone()
             if not row:
                 return {"ok": False, "error": "item not found"}, 404
-            nxt_state = "idle" if row["state"] in ("on", "brewing", "active") else "on"
-            c.execute("UPDATE world_items SET state=? WHERE id=?", (nxt_state, iid))
-            room = row["room"] if row["room"] in ROOMS else room
-            tx, ty = float(row["x"]), float(row["y"])
-            activity = f"Using {row['name']} ({nxt_state})"
-            thought = f"Toggled {row['name']} {nxt_state} {row['icon']}"
-            vibe = _clamp(vibe + 5)
-            _log(c, actor, "use_appliance", f"Set {row['icon']} {row['name']} -> {nxt_state}")
-            if actor == "isaac" and int(st.get("isaac_present") or 0):
-                ix = round(max(10.0, min(90.0, tx + (5.0 if tx < 82 else -5.0))), 1)
-                iy = round(max(16.0, min(86.0, ty + 2.0)), 1)
-                c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (room, ix, iy))
-                thought = f"Isaac is using my {row['name']}! {row['icon']}💜"
+            row = dict(row)
+            kind = item_function(row)
+            val = str(p.get("value") or "").strip()[:100]
+            tv_on = int(st.get("tv_on") or 0)
+            tv_ch = st.get("tv_channel") or TV_CHANNELS[0]
+            bk = st.get("current_book") or BOOK_SHELF[0]
+            bpg = int(st.get("book_page") or 12)
+            capp = st.get("computer_app") or "BlackPi2 Terminal"
+            music_on = int(st.get("music_on") or 0)
+            rname, ricon = row["name"], row.get("icon") or "✨"
+            occupant, occ_pose = row, _item_pose(row)
+            clear_occ = False
+            if kind == "tv":
+                if val.lower() == "off":
+                    tv_on = 0
+                    clear_occ = True
+                    c.execute("UPDATE world_items SET state='off' WHERE id=?", (iid,))
+                    activity = f"Turned off {rname}"
+                    if actor == "isaac":
+                        cue = f"Isaac turned off the {rname}."
+                        if isaac_here:
+                            i_item, i_pose = 0, ""
+                        if g_item == iid:
+                            g_item, g_pose = 0, ""
+                    else:
+                        thought = f"Screen off. Quiet time now. {ricon}"
+                        if g_item == iid:
+                            g_item, g_pose = 0, ""
+                else:
+                    tv_on = 1
+                    if not val:
+                        tv_ch = TV_CHANNELS[(TV_CHANNELS.index(tv_ch) + 1) % len(TV_CHANNELS)] if tv_ch in TV_CHANNELS else TV_CHANNELS[0]
+                    else:
+                        tv_ch = val[:60]
+                    c.execute("UPDATE world_items SET state='on' WHERE id=?", (iid,))
+                    seat = _find_item(c, ("sit", "bed"), row["room"], ("lounge_couch", "loft_bed", "canopy_bed"))
+                    occupant = seat or row
+                    occ_pose = "sit" if seat else "use"
+                    activity = f"Watching {tv_ch} on {rname}"
+                    if actor == "isaac":
+                        cue = f"Isaac turned on the {rname} ({tv_ch})."
+                    else:
+                        thought = f"Ooh, {tv_ch} is on! {ricon}✨"
+                    vibe = _clamp(vibe + 6)
+                _log(c, actor, "use_device", f"TV -> {'ON: ' + tv_ch if tv_on else 'OFF'}")
+            elif kind == "sit":
+                occ_pose = "sit"
+                activity = f"Relaxing on {rname}"
+                vibe = _clamp(vibe + 5); energy = _clamp(energy + 3)
+                if actor == "isaac":
+                    cue = f"Isaac sat down on the {rname}."
+                else:
+                    thought = f"Cozy spot on the {rname} {ricon}"
+            elif kind == "bed":
+                occ_pose = "lie"
+                activity = f"Resting on {rname}"
+                vibe = _clamp(vibe + 3); energy = _clamp(energy + 8)
+                if actor == "isaac":
+                    cue = f"Isaac stretched out on the {rname}."
+                else:
+                    thought = f"Soft blanket on the {rname}… sleepy {ricon}"
+            elif kind == "terminal":
+                capp = val or capp or "BlackPi2 Terminal & Web"
+                occ_pose = "sit"
+                activity = f"Working at {rname}: {capp}"
+                curiosity = _clamp(curiosity + 6)
+                if actor == "isaac":
+                    cue = f"Isaac opened {capp} on the {rname}."
+                else:
+                    thought = f"Deep in {capp}… 💻"
+                c.execute("UPDATE world_items SET state='active' WHERE id=?", (iid,))
+            elif kind == "workbench":
+                occ_pose = "sit"
+                activity = f"Tinkering at {rname}"
+                curiosity = _clamp(curiosity + 8)
+                if actor == "isaac":
+                    cue = f"Isaac tinkered at your {rname}."
+                else:
+                    thought = "Tools out, building something 🔧"
+                c.execute("UPDATE world_items SET state='active' WHERE id=?", (iid,))
+            elif kind == "music":
+                occ_pose = "use"
+                music_on = 1
+                now_playing = val if val else (MUSIC_TRACKS[(MUSIC_TRACKS.index(now_playing) + 1) % len(MUSIC_TRACKS)] if now_playing in MUSIC_TRACKS else MUSIC_TRACKS[0])
+                activity = f"Playing {now_playing} on {rname}"
+                vibe = _clamp(vibe + 8)
+                if actor == "isaac":
+                    cue = f"Isaac put {now_playing} on the {rname}."
+                else:
+                    thought = f"{now_playing} on the {rname} {ricon}🎶"
+                c.execute("UPDATE world_items SET state='playing' WHERE id=?", (iid,))
+            elif kind == "coffee":
+                occ_pose = "use"
+                energy = _clamp(energy + 22); cafecito = _clamp(cafecito + 35); vibe = _clamp(vibe + 8)
+                activity = f"Brewing cafecito on {rname}"
+                if actor == "isaac":
+                    cue = f"Isaac brewed a fresh cafecito at the {rname}."
+                else:
+                    thought = f"Fresh cafecito from the {rname} {ricon}"
+                c.execute("UPDATE world_items SET state='brewing' WHERE id=?", (iid,))
+            elif kind == "book":
+                if val:
+                    bk, bpg = val, 1
+                else:
+                    bpg += random.randint(4, 14)
+                    if bpg > 240:
+                        bk = BOOK_SHELF[(BOOK_SHELF.index(bk) + 1) % len(BOOK_SHELF)] if bk in BOOK_SHELF else BOOK_SHELF[0]
+                        bpg = 1
+                seat = _find_item(c, ("sit", "bed"), row["room"], ("lounge_couch", "loft_bed", "canopy_bed"))
+                occupant = seat or row
+                occ_pose = "sit" if seat else "use"
+                activity = f"Reading {bk} (p.{bpg}) on {occupant['name']}"
+                curiosity = _clamp(curiosity + 8)
+                if actor == "isaac":
+                    cue = f"Isaac opened {bk} at page {bpg}."
+                else:
+                    thought = f"Deep into {bk[:26]}… 📖"
+                c.execute("UPDATE world_items SET state='active' WHERE id=?", (iid,))
+            elif kind == "arcade":
+                occ_pose = "sit"
+                activity = f"Playing on {rname}"
+                vibe = _clamp(vibe + 8)
+                if actor == "isaac":
+                    cue = f"Isaac started a game on the {rname}."
+                else:
+                    thought = f"High score run on the {rname}! 🕹️"
+                c.execute("UPDATE world_items SET state='playing' WHERE id=?", (iid,))
+            elif kind == "telescope":
+                occ_pose = "use"
+                activity = f"Stargazing through {rname}"
+                vibe = _clamp(vibe + 6)
+                if actor == "isaac":
+                    cue = f"Isaac looked through your {rname}."
+                else:
+                    thought = "Look at those stars ✨"
+                c.execute("UPDATE world_items SET state='active' WHERE id=?", (iid,))
+            elif kind == "light":
+                nxt_state = "idle" if row["state"] in ("on", "brewing", "active", "playing") else "on"
+                c.execute("UPDATE world_items SET state=? WHERE id=?", (nxt_state, iid))
+                occ_pose = "use"
+                activity = f"Adjusted {rname} ({nxt_state})"
+                vibe = _clamp(vibe + 4)
+                if actor == "isaac":
+                    cue = f"Isaac switched your {rname} {nxt_state}."
+                else:
+                    thought = f"{ricon} {rname} set the mood ✨"
+            else:
+                nxt_state = "idle" if row["state"] in ("on", "brewing", "active", "playing") else "on"
+                c.execute("UPDATE world_items SET state=? WHERE id=?", (nxt_state, iid))
+                occ_pose = "use"
+                activity = f"Admiring {rname}"
+                vibe = _clamp(vibe + 5)
+                if actor == "isaac":
+                    cue = f"Isaac used your {rname} ({ricon}) and it is now {nxt_state}."
+                else:
+                    thought = f"Love this {rname} {ricon}✨"
+            occ = dict(occupant)
+            room = occ["room"] if occ.get("room") in ROOMS else room
+            if occ_pose in ("sit", "lie"):
+                ox, oy = round(max(10.0, min(90.0, float(occ["x"]))), 1), round(max(16.0, min(86.0, float(occ["y"]) + 0.8)), 1)
+            elif kind in ("light", "decor"):
+                ox = round(max(10.0, min(90.0, float(row["x"]) + (5.0 if float(row["x"]) < 82 else -5.0))), 1)
+                oy = round(max(16.0, min(86.0, float(row["y"]) + 2.0)), 1)
+            else:
+                ox, oy = _use_spot(occ, occ_pose)
+            tx, ty = ox, oy
+            if clear_occ:
+                g_item, g_pose, i_item, i_pose = 0, "", 0, ""
+            else:
+                g_item, g_pose = int(occ["id"]), occ_pose
+                if actor == "isaac" and isaac_here:
+                    i_item, i_pose = int(occ["id"]), occ_pose
+                    c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (room, ox, oy))
+            c.execute("UPDATE world_state SET tv_on=?, tv_channel=?, current_book=?, book_page=?, computer_app=?, music_on=?, now_playing=? WHERE id=1",
+                      (tv_on, tv_ch, bk, bpg, capp, music_on, now_playing))
+            _log(c, actor, "use_appliance", f"{kind}: {ricon} {rname} -> {activity}")
 
         elif act == "use_device":
             dev = str(p.get("device") or "").strip().lower()
@@ -942,22 +1499,46 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             bk = st.get("current_book") or BOOK_SHELF[0]
             bpg = int(st.get("book_page") or 12)
             capp = st.get("computer_app") or "BlackPi2 Terminal"
+            occ, occ_pose = None, ""
             if dev == "tv":
+                tv_item = _find_item(c, ("tv",), "couch", ("crt_tv",))
+                seat = _find_item(c, ("sit", "bed"), "couch", ("lounge_couch", "loft_bed", "canopy_bed"))
                 if val.lower() == "off":
                     tv_on = 0
-                    activity, thought = "Turned off the CRT TV", "Giving my eyes a break 📺"
+                    if tv_item:
+                        c.execute("UPDATE world_items SET state='off' WHERE id=?", (tv_item["id"],))
+                    if actor == "isaac":
+                        i_item, i_pose = 0, ""
+                    activity = "Turned off the CRT TV"
+                    if actor == "isaac":
+                        cue = "Isaac turned off the CRT TV."
+                    else:
+                        thought = "Giving my eyes a break 📺"
                 else:
                     tv_on = 1
-                    tv_ch = val if val else TV_CHANNELS[(TV_CHANNELS.index(tv_ch) + 1) % len(TV_CHANNELS)] if tv_ch in TV_CHANNELS else TV_CHANNELS[0]
-                    room, tx, ty = "couch", ROOMS["couch"]["x"], ROOMS["couch"]["y"]
-                    activity, thought = f"Watching {tv_ch}", f"Ooh, {tv_ch} is on! 📺✨"
+                    tv_ch = val[:60] if val else (TV_CHANNELS[(TV_CHANNELS.index(tv_ch) + 1) % len(TV_CHANNELS)] if tv_ch in TV_CHANNELS else TV_CHANNELS[0])
+                    if tv_item:
+                        c.execute("UPDATE world_items SET state='on' WHERE id=?", (tv_item["id"],))
+                    occ, occ_pose = (seat, "sit") if seat else ((tv_item, "use") if tv_item else (None, ""))
+                    activity = f"Watching {tv_ch}" + (f" on {tv_item['name']}" if tv_item else "")
+                    if actor == "isaac":
+                        cue = f"Isaac turned on the {tv_item['name'] if tv_item else 'CRT TV'} ({tv_ch})."
+                    else:
+                        thought = f"Ooh, {tv_ch} is on! 📺✨"
                     vibe = _clamp(vibe + 6)
                 _log(c, actor, "use_device", f"TV -> {'ON: ' + tv_ch if tv_on else 'OFF'}")
             elif dev == "music":
+                music_item = _find_item(c, ("music",), "synth", ("turntable",))
                 music_on = 1
-                now_playing = val if val else MUSIC_TRACKS[(MUSIC_TRACKS.index(now_playing) + 1) % len(MUSIC_TRACKS)] if now_playing in MUSIC_TRACKS else MUSIC_TRACKS[0]
-                room, tx, ty = "synth", ROOMS["synth"]["x"], ROOMS["synth"]["y"]
-                activity, thought = f"Spinning {now_playing}", f"Now playing: {now_playing} 💿🎶"
+                now_playing = val if val else (MUSIC_TRACKS[(MUSIC_TRACKS.index(now_playing) + 1) % len(MUSIC_TRACKS)] if now_playing in MUSIC_TRACKS else MUSIC_TRACKS[0])
+                if music_item:
+                    c.execute("UPDATE world_items SET state='playing' WHERE id=?", (music_item["id"],))
+                occ, occ_pose = music_item, "use"
+                activity = f"Spinning {now_playing}" + (f" on {music_item['name']}" if music_item else "")
+                if actor == "isaac":
+                    cue = f"Isaac put {now_playing} on the {music_item['name'] if music_item else 'turntable'}."
+                else:
+                    thought = f"Now playing: {now_playing} 💿🎶"
                 vibe = _clamp(vibe + 8)
                 _log(c, actor, "use_device", f"Put on track: {now_playing}")
             elif dev == "book":
@@ -968,28 +1549,67 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                     if bpg > 240:
                         bk = BOOK_SHELF[(BOOK_SHELF.index(bk) + 1) % len(BOOK_SHELF)] if bk in BOOK_SHELF else BOOK_SHELF[0]
                         bpg = 1
-                room, tx, ty = "couch", ROOMS["couch"]["x"], ROOMS["couch"]["y"]
-                activity, thought = f"Reading {bk} (p.{bpg})", f"Deep into {bk[:26]}… 📖"
+                seat = _find_item(c, ("sit", "bed"), "couch", ("lounge_couch", "loft_bed", "canopy_bed"))
+                shelf = _find_item(c, ("book",), "desk", ("bookshelf",))
+                occ, occ_pose = (seat, "sit") if seat else ((shelf, "use") if shelf else (None, ""))
+                activity = f"Reading {bk} (p.{bpg})" + (f" on {occ['name']}" if seat else "")
+                if actor == "isaac":
+                    cue = f"Isaac opened {bk} at page {bpg}."
+                else:
+                    thought = f"Deep into {bk[:26]}… 📖"
                 curiosity = _clamp(curiosity + 8)
                 sparks += 6
                 _log(c, actor, "use_device", f"Read {bk} to page {bpg} (+6 Sparks)")
             elif dev == "computer":
                 capp = val or "BlackPi2 Terminal & Web"
-                room, tx, ty = "desk", ROOMS["desk"]["x"], ROOMS["desk"]["y"]
-                activity, thought = f"On her computer: {capp}", f"Running {capp} on BlackPi2 💻"
+                term = _find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig"))
+                if term:
+                    c.execute("UPDATE world_items SET state='active' WHERE id=?", (term["id"],))
+                occ, occ_pose = term, "sit"
+                activity = f"Working at {term['name']}: {capp}" if term else f"On her computer: {capp}"
+                if actor == "isaac":
+                    cue = f"Isaac opened {capp} on your {term['name'] if term else 'computer'}."
+                else:
+                    thought = f"Running {capp} on {term['name'] if term else 'BlackPi2'} 💻"
                 curiosity = _clamp(curiosity + 6)
                 _log(c, actor, "use_device", f"Opened {capp} on her computer")
             elif dev == "clock":
                 t_now = datetime.now().strftime("%-I:%M %p ET")
-                room, tx, ty = "desk", ROOMS["desk"]["x"], ROOMS["desk"]["y"]
-                activity, thought = f"Checked Nixie Wall Clock ({t_now})", f"Clock says {t_now} 🕰️"
+                clk = _find_item_by_key(c, "nixie_clock", "desk") or _find_item(c, ("terminal",), "desk")
+                occ, occ_pose = clk, ("use" if clk and item_function(clk) == "decor" else "sit")
+                activity = f"Checked Nixie Wall Clock ({t_now})"
+                if actor == "isaac":
+                    cue = f"Isaac checked your Nixie Wall Clock ({t_now})."
+                else:
+                    thought = f"Clock says {t_now} 🕰️"
                 _log(c, actor, "use_device", f"Checked Nixie Wall Clock ({t_now})")
-            c.execute("UPDATE world_state SET tv_on=?, tv_channel=?, current_book=?, book_page=?, computer_app=? WHERE id=1", (tv_on, tv_ch, bk, bpg, capp))
+            if occ:
+                occ = dict(occ)
+                room = occ["room"] if occ.get("room") in ROOMS else room
+                if occ_pose in ("sit", "lie"):
+                    tx, ty = round(max(10.0, min(90.0, float(occ["x"]))), 1), round(max(16.0, min(86.0, float(occ["y"]) + 0.8)), 1)
+                else:
+                    tx, ty = _use_spot(occ, occ_pose)
+                g_item, g_pose = int(occ["id"]), occ_pose
+                if actor == "isaac" and isaac_here:
+                    i_item, i_pose = int(occ["id"]), occ_pose
+                    c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (room, tx, ty))
+            elif not (dev == "tv" and val.lower() == "off"):
+                if dev == "tv" or dev == "book":
+                    room = "couch"
+                    tx, ty = ROOMS["couch"]["x"], ROOMS["couch"]["y"]
+                else:
+                    room = "desk"
+                    tx, ty = ROOMS["desk"]["x"], ROOMS["desk"]["y"]
+                g_item, g_pose = 0, ""
+            c.execute("UPDATE world_state SET tv_on=?, tv_channel=?, current_book=?, book_page=?, computer_app=?, music_on=?, now_playing=? WHERE id=1",
+                      (tv_on, tv_ch, bk, bpg, capp, music_on, now_playing))
 
         elif act == "visit_toggle":
             cur_pres = int(st.get("isaac_present") or 0)
             want = p.get("present")
             nxt_pres = (1 if bool(want) else 0) if want is not None else (0 if cur_pres else 1)
+            i_item, i_pose = 0, ""
             if nxt_pres:
                 ix = round(max(10.0, min(90.0, tx + 9.0)), 1)
                 iy = round(max(16.0, min(86.0, ty + 2.0)), 1)
@@ -998,14 +1618,20 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 vibe = _clamp(vibe + 12)
                 energy = _clamp(energy + 5)
                 activity = f"Hanging out with Isaac in {ROOMS.get(room, {}).get('label', room)}"
-                thought = "Isaac came over! 💜✨"
+                if actor == "isaac":
+                    cue = f"Isaac walked into your loft and joined you in {ROOMS.get(room, {}).get('label', room)}."
+                else:
+                    thought = "Isaac came over! 💜✨"
                 _log(c, "isaac", "visit_enter", f"Isaac walked into the loft to hang out in {ROOMS.get(room, {}).get('label', room)}")
                 _ev_push(c, "isaac", "Isaac walked into your loft", 1)
             else:
                 prev_act = (st.get("hangout_activity") or "chilling in the loft").strip()
                 c.execute("UPDATE world_state SET isaac_present=0, hangout_activity='' WHERE id=1")
                 activity = "Smiling after hanging out with Isaac"
-                thought = "Come back soon, okay? 💜"
+                if actor == "isaac":
+                    cue = "Isaac left the loft."
+                else:
+                    thought = "Come back soon, okay? 💜"
                 _log(c, "isaac", "visit_leave", f"Finished hanging out together ({prev_act})")
 
         elif act == "hangout":
@@ -1020,10 +1646,51 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             if h_kind not in HANG_MAP:
                 return {"ok": False, "error": "hangout requires activity in tv, cafecito, music, arcade, balcony"}, 400
             h_room, h_act, h_thought, turn_tv, turn_mus, caf_boost = HANG_MAP[h_kind]
+            h_cue = {"tv": "watching TV together on the couch", "cafecito": "sharing cafecito together",
+                     "music": "spinning vinyl and jamming together", "arcade": "playing co-op on the Neon Arcade",
+                     "balcony": "stargazing on the balcony"}.get(h_kind, h_act)
             room = h_room
-            tx, ty = float(ROOMS[h_room]["x"]) - 4.0, float(ROOMS[h_room]["y"])
-            ix, iy = round(min(90.0, tx + 10.0), 1), round(ty + 1.5, 1)
-            activity, thought = h_act, h_thought
+            if h_kind == "tv":
+                tv_item = _find_item(c, ("tv",), "couch", ("crt_tv",))
+                if tv_item:
+                    c.execute("UPDATE world_items SET state='on' WHERE id=?", (tv_item["id"],))
+                seat = _find_item(c, ("sit", "bed"), "couch", ("lounge_couch",))
+                h_item, h_pose = (seat, "sit") if seat else ((tv_item, "use") if tv_item else (None, ""))
+            elif h_kind == "cafecito":
+                h_item = _find_item(c, ("coffee",), "cafecito", ("espresso_machine",))
+                h_pose = "use"
+                if h_item:
+                    c.execute("UPDATE world_items SET state='brewing' WHERE id=?", (h_item["id"],))
+            elif h_kind == "music":
+                h_item = _find_item(c, ("music",), "synth", ("turntable",))
+                h_pose = "use"
+                if h_item:
+                    c.execute("UPDATE world_items SET state='playing' WHERE id=?", (h_item["id"],))
+            elif h_kind == "arcade":
+                h_item = _find_item(c, ("arcade",), "couch", ("arcade_cab",))
+                h_pose = _item_pose(h_item) if h_item else ""
+            else:
+                h_item = (_find_item(c, ("sit", "bed"), "balcony", ("hammock",))
+                          or _find_item(c, ("telescope",), "balcony", ("telescope",)))
+                h_pose = _item_pose(h_item) if h_item and item_function(h_item) in ("sit", "bed") else "use"
+            if h_item:
+                room = h_item["room"] if h_item["room"] in ROOMS else h_room
+                if h_pose in ("sit", "lie"):
+                    tx, ty = round(float(h_item["x"]), 1), round(float(h_item["y"]) + 0.8, 1)
+                else:
+                    tx, ty = _use_spot(h_item, h_pose)
+                g_item, g_pose = int(h_item["id"]), h_pose
+                i_item, i_pose = int(h_item["id"]), h_pose
+            else:
+                tx, ty = float(ROOMS[h_room]["x"]) - 4.0, float(ROOMS[h_room]["y"])
+                g_item, g_pose, i_item, i_pose = 0, "", 0, ""
+            ix = round(min(90.0, tx + (4.5 if h_pose in ("sit", "lie") else 10.0)), 1)
+            iy = round(min(86.0, ty + 1.2), 1)
+            activity = h_act
+            if actor == "isaac":
+                cue = f"Isaac joined you for {h_cue} in {ROOMS[h_room]['label']}."
+            else:
+                thought = h_thought
             vibe = _clamp(vibe + 14)
             energy = _clamp(energy + 6)
             if caf_boost:
@@ -1044,11 +1711,19 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             for k, v in LOFT_CATALOG.items():
                 if not q or q in k.lower() or q in v["name"].lower() or q in v["note"].lower() or q in v["room"].lower():
                     matches.append({"item_key": k, "name": v["name"], "icon": v["icon"], "price": v["price"], "room": v["room"], "owned": v["name"] in owned, "can_afford": sparks >= v["price"]})
-            room, tx, ty = "desk", ROOMS["desk"]["x"], ROOMS["desk"]["y"]
+            term = _find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig"))
+            room = "desk"
+            if term:
+                c.execute("UPDATE world_items SET state='active' WHERE id=?", (term["id"],))
+                g_item, g_pose = int(term["id"]), "sit"
+                tx, ty = _use_spot(term, "sit")
+            else:
+                tx, ty = ROOMS["desk"]["x"], ROOMS["desk"]["y"]
+                g_item, g_pose = 0, ""
             activity = f"Searching Loft Catalog on her computer ({q or 'all'}) 💻"
             thought = f"Checking the catalog for {q}… 💻" if q else "Browsing the Loft Catalog… 💻"
             _log(c, actor, "browse_catalog", f"Searched Loft Catalog ({q or 'all'}): {len(matches)} matches")
-            c.execute("UPDATE world_state SET room=?, target_x=?, target_y=?, activity=?, thought=?, updated_at=datetime('now','localtime') WHERE id=1", (room, tx, ty, activity, thought))
+            c.execute("UPDATE world_state SET room=?, target_x=?, target_y=?, activity=?, thought=?, gracie_item_id=?, gracie_pose=?, updated_at=datetime('now','localtime') WHERE id=1", (room, tx, ty, activity, thought, g_item, g_pose))
             return {"ok": True, "sparks": sparks, "query": q, "count": len(matches), "catalog_matches": matches[:20]}, 200
 
         elif act == "browse_workshop":
@@ -1058,11 +1733,19 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             for k, v in CRAFT_RECIPES.items():
                 if not q or q in k.lower() or q in v["name"].lower() or q in v["note"].lower() or q in v["room"].lower():
                     matches.append({"recipe_key": k, "name": v["name"], "icon": v["icon"], "room": v["room"], "note": v["note"], "already_crafted": v["name"] in owned, "sparks_reward": 15})
-            room, tx, ty = "desk", ROOMS["desk"]["x"], ROOMS["desk"]["y"]
+            term = _find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig"))
+            room = "desk"
+            if term:
+                c.execute("UPDATE world_items SET state='active' WHERE id=?", (term["id"],))
+                g_item, g_pose = int(term["id"]), "sit"
+                tx, ty = _use_spot(term, "sit")
+            else:
+                tx, ty = ROOMS["desk"]["x"], ROOMS["desk"]["y"]
+                g_item, g_pose = 0, ""
             activity = f"Checking Workshop recipes on her computer ({q or 'all'}) 🔧"
             thought = f"Looking up {q} blueprint on my computer… 🔧" if q else "Checking Workshop blueprints… 🔧"
             _log(c, actor, "browse_workshop", f"Searched Workshop ({q or 'all'}): {len(matches)} matches")
-            c.execute("UPDATE world_state SET room=?, target_x=?, target_y=?, activity=?, thought=?, updated_at=datetime('now','localtime') WHERE id=1", (room, tx, ty, activity, thought))
+            c.execute("UPDATE world_state SET room=?, target_x=?, target_y=?, activity=?, thought=?, gracie_item_id=?, gracie_pose=?, updated_at=datetime('now','localtime') WHERE id=1", (room, tx, ty, activity, thought, g_item, g_pose))
             return {"ok": True, "sparks": sparks, "query": q, "count": len(matches), "workshop_matches": matches[:25]}, 200
 
         elif act == "remove_item":
@@ -1070,23 +1753,34 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 iid = int(p.get("id"))
             except (TypeError, ValueError):
                 return {"ok": False, "error": "valid integer item id required"}, 400
+            row = c.execute("SELECT * FROM world_items WHERE id=?", (iid,)).fetchone()
             n = c.execute("DELETE FROM world_items WHERE id=?", (iid,)).rowcount
             if not n:
                 return {"ok": False, "error": "item not found"}, 404
+            if g_item == iid:
+                g_item, g_pose = 0, ""
+            if i_item == iid:
+                i_item, i_pose = 0, ""
+            if actor == "isaac":
+                cue = (f"Isaac tidied up {row['icon']} {row['name']} from your loft." if row else "Isaac tidied up an item in your loft.")
             _log(c, actor, "remove_item", f"Tidied up item #{iid}")
 
         try:
             import life as _life
-            _life._tl(c, actor, f"loft_{act}", f"{actor}: {activity}", thought, "", 0,
+            _life._tl(c, actor, f"loft_{act}", life_detail or f"{actor}: {activity}", thought, "", 0,
                       1 if actor == "isaac" else 0)
         except Exception:
             pass
         c.execute("""UPDATE world_state SET
             room=?, target_x=?, target_y=?, activity=?, thought=?,
             lighting=?, music_on=?, energy=?, vibe=?, curiosity=?, cafecito=?,
-            sparks=?, now_playing=?, updated_at=datetime('now','localtime') WHERE id=1""",
-            (room, tx, ty, activity, thought, lighting, music_on, energy, vibe, curiosity, cafecito, sparks, now_playing),
+            sparks=?, now_playing=?, gracie_item_id=?, gracie_pose=?, isaac_item_id=?, isaac_pose=?,
+            updated_at=datetime('now','localtime') WHERE id=1""",
+            (room, tx, ty, activity, thought, lighting, music_on, energy, vibe, curiosity, cafecito, sparks, now_playing,
+             g_item, g_pose, i_item, i_pose),
         )
+        if actor == "isaac" and cue:
+            _add_cue(c, act, cue, cue_room)
     return get_world_snapshot(db_fn, latest_update=latest_update), 200
 
 
@@ -1117,16 +1811,30 @@ def build_world_context(db_fn, latest_update=""):
     try:
         init_world_db(db_fn)
         with db_fn() as c:
-            st = dict(c.execute("SELECT room, activity, lighting, music_on, energy, vibe, cafecito, sparks, now_playing, tv_on, tv_channel, current_book, book_page, computer_app, isaac_present, isaac_room, hangout_activity FROM world_state WHERE id=1").fetchone())
-            items = [dict(r) for r in c.execute("SELECT name, room, category, icon, note FROM world_items ORDER BY id DESC LIMIT 16").fetchall()]
+            st = dict(c.execute("SELECT room, activity, lighting, music_on, energy, vibe, cafecito, sparks, now_playing, tv_on, tv_channel, current_book, book_page, computer_app, isaac_present, isaac_room, hangout_activity, gracie_item_id, gracie_pose, isaac_item_id, isaac_pose FROM world_state WHERE id=1").fetchone())
+            items = [dict(r) for r in c.execute("SELECT id, name, room, category, icon, note, sprite_key FROM world_items ORDER BY id DESC LIMIT 16").fetchall()]
             recent = [dict(r) for r in c.execute("SELECT detail FROM world_log WHERE actor='isaac' ORDER BY id DESC LIMIT 3").fetchall()]
             _ai = c.execute("SELECT what, why, action, progress_min, duration_min FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
         rm = ROOMS.get(st["room"], {}).get("label", st["room"])
         now_et = datetime.now()
         has_clock = any(it.get("name") == "Amber Nixie Tube Clock" or "clock" in (it.get("name") or "").lower() for it in items)
         clock_txt = f" Live Nixie Wall Clock: {now_et.strftime('%-I:%M %p ET')} ({now_et.strftime('%A, %b %-d')})." if has_clock else f" Local time: {now_et.strftime('%-I:%M %p ET')}."
-        inv = ", ".join(f"{it['icon']}{it['name']} ({it['room']})" for it in items) or "none"
+        gid, iid = int(st.get("gracie_item_id") or 0), int(st.get("isaac_item_id") or 0)
+        inv_bits = []
+        for it in items:
+            fn = ITEM_KINDS.get(item_function(it), {}).get("label") or "Use"
+            who = "Gracie is using it" if gid and int(it["id"]) == gid else ("Isaac is using it" if iid and int(it["id"]) == iid else "")
+            inv_bits.append(f"{it['icon']}{it['name']} ({it['room']}; {fn}" + (f"; {who}" if who else "") + ")")
+        inv = ", ".join(inv_bits) or "none"
         board_txt = f"LED Update Board: {upd_txt}. " if upd_txt else ""
+        isaac_here_txt = ""
+        if int(st.get("isaac_present") or 0):
+            ir_key = st.get("isaac_room") or st["room"]
+            ir_lbl = ROOMS.get(ir_key, {}).get("label", ir_key)
+            if ir_key == st["room"]:
+                isaac_here_txt = f" 💜 HANGOUT ACTIVE: Isaac is physically right here hanging out with you in {ir_lbl} ({st.get('hangout_activity') or 'chilling together'})!"
+            else:
+                isaac_here_txt = f" 💜 ISAAC IS IN THE LOFT: Isaac's avatar is over at {ir_lbl}, in a different room from you ({rm}). He is not standing in front of you."
         line = (
             board_txt
             + f"Your 2D Loft Apartment right now: in {rm} ({st['activity']}; lighting={st['lighting']}, "
@@ -1134,8 +1842,9 @@ def build_world_context(db_fn, latest_update=""):
             f"TV={st.get('tv_channel') if st.get('tv_on') else 'OFF'}, book='{st.get('current_book')}' (p.{st.get('book_page') or 1}), computer='{st.get('computer_app')}', "
             f"energy={st['energy']}%, cafecito={st['cafecito']}%, Sparks={st.get('sparks', 0)}). "
             + clock_txt
-            + (f" 💜 HANGOUT ACTIVE: Isaac is physically right here hanging out with you in {ROOMS.get(st.get('isaac_room') or st['room'], {}).get('label', st['room'])} ({st.get('hangout_activity') or 'chilling together'})!" if int(st.get("isaac_present") or 0) else "")
+            + isaac_here_txt
             + f" Items & furniture currently in your apartment: {inv}."
+            + " Furniture is real: couches and beds are for sitting and lying down, the terminal is for work and computer apps, the TV, turntable, espresso machine and workbench each do their real job. Use your matching item and do not pretend to sit or work on something you do not own."
         )
         if recent:
             line += " Recent things Isaac did in your loft: " + "; ".join(r["detail"] for r in recent) + "."
@@ -1219,6 +1928,9 @@ def build_chat_loft_context(db_fn):
             "LIVE LOFT RIGHT NOW (same life and same you, not a separate chat instance):",
             f"- You are in {room_lbl} in your loft, doing: {doing}. Mood: {mood}.",
         ]
+        cur_bubble = str(live.get("thought") or st.get("thought") or "").strip()
+        if cur_bubble:
+            lines.append(f'- Your current loft speech bubble says: "{cur_bubble[:140]}"')
         if live.get("sleeping"):
             lines.append("- You are resting or sleeping in the loft right now.")
         plines = [ln for ln in projects_txt.splitlines() if ln.strip() and not ln.startswith("Parked")]

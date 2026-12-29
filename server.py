@@ -21,6 +21,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -29,6 +30,7 @@ import mood_engine
 import abilities
 import autonomy
 import world_sim
+import self_update
 import memory_mind
 import local_guard
 import db_layer
@@ -75,7 +77,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.7.1"
+VERSION = "6.7.5"
 LATEST_UPDATE = _readme_release(VERSION)
 
 def _env(key, default=""):
@@ -6439,6 +6441,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(error_log.errors_snapshot(db, limit=q.get("limit", ["50"])[0], settings=get_settings()))
                 if p == "/api/health":
                     return self._json(health())
+                if p == "/api/update":
+                    return self._json(self_update.get_status(APP_DIR, VERSION))
                 if p == "/api/vitals":
                     return self._json(ttl_cached("vitals", 4, lambda: {"vitals": get_pi_vitals(), "services": check_services()}))
                 if p == "/api/containers":
@@ -6768,6 +6772,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"error": "limit must be an integer 1..50"}, 400)
                     res = memory_mind.recall_relevant_memories(db, "" if b.get("query") is None else str(b.get("query")), limit=lim, api_key=gkey, bump_recall=False)
                     return self._json({"ok": True, "memories": res})
+                if p == "/api/update/run":
+                    self._body()
+                    ok, msg, code = self_update.trigger_update(APP_DIR, VERSION, _reexec_self_for_update)
+                    return self._json({"ok": ok, "message": msg, "error": "" if ok else msg,
+                                       "status": self_update.get_status(APP_DIR, VERSION)}, code)
                 if p == "/api/world/interact":
                     b = self._body()
                     if not isinstance(b, dict):
@@ -6776,6 +6785,12 @@ class Handler(BaseHTTPRequestHandler):
                     res, code = world_sim.interact(db, act_name, b, actor="isaac", latest_update=LATEST_UPDATE)
                     if isinstance(res, dict) and code == 200:
                         res["mood"] = current_world_mood()
+                    if code == 200:
+                        try:
+                            if world_sim.pending_cues(db, limit=1):
+                                autonomy.schedule_loft_reaction(db, get_settings, api_key_fn=turbo_key)
+                        except Exception:
+                            pass
                     if code == 200 and act_name in ("visit_toggle", "hangout") and int((res.get("state") or {}).get("isaac_present") or 0) == 1:
                         now_ts = time.time()
                         if now_ts - float(getattr(world_sim, "_last_hangout_ping", 0) or 0) >= 60:
@@ -7174,11 +7189,24 @@ class Handler(BaseHTTPRequestHandler):
         self._route("DELETE")
 
 
+def _reexec_self_for_update():
+    """Replace this process with the new server code after a self-managed update."""
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:  # noqa: BLE001
+        pass
+    os.execv(sys.executable, [sys.executable, "-u", os.path.abspath(__file__)] + sys.argv[1:])
+
+
 def main():
     init_db()
     # Inline fallback only: her own mind daemon normally holds the shared heartbeat lock, so this thread
     # exits at once. If the daemon is not installed yet (first rollout), this keeps her alive.
     autonomy.start_heartbeat_daemon(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, interval_sec=60, version=VERSION, **mind_tool_hooks())
+    # Hands-off fallback: when the systemd update timer is not installed, check GitHub
+    # from inside the server and re-exec into new code after tests and backup pass.
+    self_update.start_auto_update(APP_DIR, VERSION, _reexec_self_for_update)
     media_dl.init(db, _vet_url)
     init_v21()
     init_v22()

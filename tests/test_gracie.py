@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.7.1")
+        self.assertEqual(server.VERSION, "6.7.5")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.7.1")
+        self.assertEqual(res["ui_version"], "6.7.5")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -3004,7 +3004,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 3: Standing wants and a continuous life", doc)
         self.assertIn("built in v6.7.0", doc)
-        self.assertEqual(server.VERSION, "6.7.1")
+        self.assertEqual(server.VERSION, "6.7.5")
 
     def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
         import life, world_sim, memory_mind
@@ -3035,11 +3035,13 @@ class TestStep3ContinuousLife(unittest.TestCase):
         with server.db() as c:
             th = c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0]
         self.assertIn("Talking with Isaac right here", th)
-        # Isaac can walk on the loft floor.
+        # Isaac can walk on the loft floor, and Gracie stays where she is by default.
+        room_before_move, tx_before_move, ty_before_move = st["room"], st["target_x"], st["target_y"]
         res2, code2 = world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
         self.assertEqual(code2, 200)
         self.assertEqual((res2["state"]["isaac_x"], res2["state"]["isaac_y"], res2["state"]["isaac_room"]), (22.0, 62.0, "synth"))
-        self.assertEqual(res2["state"]["room"], "synth")
+        self.assertEqual((res2["state"]["room"], res2["state"]["target_x"], res2["state"]["target_y"]),
+                         (room_before_move, tx_before_move, ty_before_move))
         # Tapping an item while Isaac is in the loft uses it as Isaac and moves his avatar beside it.
         with server.db() as c:
             c.execute("INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -3070,6 +3072,353 @@ class TestStep3ContinuousLife(unittest.TestCase):
             self.assertIn(needle, js)
         self.assertIn("worldPresenceChip", _src(ROOT, "static", "index.html"))
         self.assertIn("loft-stage-chip", _src(ROOT, "static", "app.css"))
+
+    def test_v672_loft_actions_trigger_optional_reactions(self):
+        import world_sim, autonomy, memory_mind, life
+        from datetime import datetime, timedelta
+        from unittest import mock
+        # Moving as Gracie herself (Isaac is not in the loft) does not create an Isaac reaction cue.
+        world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
+        self.assertEqual(world_sim.pending_cues(server.db), [])
+        with server.db() as c:
+            prev_thought = c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0]
+        # Enter, walk to a room, brew coffee, and turn on the TV: every Isaac action queues a cue.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        world_sim.interact(server.db, "move_to", {"x": 78, "y": 36}, actor="isaac")
+        world_sim.interact(server.db, "brew_cafecito", {}, actor="isaac")
+        world_sim.interact(server.db, "use_device", {"device": "tv"}, actor="isaac")
+        cues = world_sim.pending_cues(server.db, limit=10)
+        self.assertEqual(len(cues), 4)
+        cues_txt = " | ".join(c["cue"] for c in cues)
+        for needle in ("walked into your loft", "walked over to Cafecito Kitchenette", "brewed a fresh cafecito", "CRT TV"):
+            self.assertIn(needle, cues_txt)
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0], prev_thought)
+        # Her living model decides what to say; the prompt carries the live scene and the cues.
+        prompts = []
+
+        def fake_llm(prompt, settings, **kw):
+            prompts.append(prompt)
+            return ('{"say": "Fresh cafecito? You spoil me ☕"}', "mock")
+
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+            out = autonomy.run_loft_reaction(server.db, {}, cues=cues)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["reacted"])
+        self.assertEqual(out["say"], "Fresh cafecito? You spoil me ☕")
+        prompt = prompts[0]
+        for needle in ("LOFT REACTION", "brewed a fresh cafecito", "CRT TV", "choose to say nothing at all",
+                       "Isaac is in the loft with you right now", "Right now you are in Chill Lounge"):
+            self.assertIn(needle, prompt)
+        with server.db() as c:
+            th2 = c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0]
+            lr = c.execute("SELECT * FROM world_log WHERE actor='gracie' AND action='loft_reaction' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(th2, out["say"])
+        self.assertEqual(lr["detail"], out["say"])
+        self.assertEqual(world_sim.pending_cues(server.db), [])
+        feed = autonomy.get_mind_feed(server.db, limit=1)
+        self.assertEqual(feed[0]["kind"], "loft_reaction")
+        self.assertIn("reacted in the loft", feed[0]["choice"])
+        # Chat knows her latest Loft bubble line.
+        mctx = memory_mind.build_mind_context(server.db, "what did you just say?", compact=True)
+        self.assertIn("current loft speech bubble says", mctx)
+        self.assertIn(out["say"], mctx)
+        # A reflex thought must not cover a fresh reaction right away.
+        rf = life.reflex_tick(server.db, now=datetime.now() + timedelta(seconds=5))
+        self.assertEqual(rf["thought"], out["say"])
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0], out["say"])
+        # Silence is a real choice: no bubble change and the cue is marked quiet.
+        world_sim.interact(server.db, "cycle_lighting", {"lighting": "midnight"}, actor="isaac")
+        with mock.patch.object(autonomy, "call_autonomy_llm", return_value=('{"say": ""}', "mock")):
+            out2 = autonomy.run_loft_reaction(server.db, {})
+        self.assertTrue(out2["ok"])
+        self.assertFalse(out2["reacted"])
+        self.assertTrue(out2["silent"])
+        self.assertEqual(out2["reason"], "stayed_quiet")
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0], th2)
+            last = c.execute("SELECT * FROM loft_cues ORDER BY id DESC LIMIT 1").fetchone()
+            self.assertTrue(last["done_at"])
+            self.assertEqual(last["outcome"], "quiet")
+        self.assertEqual(autonomy.get_mind_feed(server.db, limit=1)[0]["choice"], "stayed quiet")
+        # While she sleeps, cues are dropped quietly: no model call, no bubble change.
+        world_sim.interact(server.db, "toggle_music", {}, actor="isaac")
+        with server.db() as c:
+            c.execute("UPDATE world_state SET sleeping=1 WHERE id=1")
+        with mock.patch.object(autonomy, "call_autonomy_llm") as llm:
+            out3 = autonomy.run_loft_reaction(server.db, {})
+        self.assertEqual(out3["reason"], "asleep")
+        self.assertFalse(llm.called)
+        with server.db() as c:
+            c.execute("UPDATE world_state SET sleeping=0 WHERE id=1")
+            self.assertEqual(c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0], th2)
+        # Paused mode also leaves her quiet.
+        world_sim.interact(server.db, "cycle_lighting", {"lighting": "cozy"}, actor="isaac")
+        with mock.patch.object(autonomy, "call_autonomy_llm") as llm:
+            out4 = autonomy.run_loft_reaction(server.db, {"autonomy_mode": "paused"})
+        self.assertEqual(out4["reason"], "paused")
+        self.assertFalse(llm.called)
+        # Leaving the loft is a cue too, and a model failure never leaves a stuck cue.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        cues_leave = world_sim.pending_cues(server.db)
+        self.assertTrue(any("left the loft" in c["cue"] for c in cues_leave))
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=RuntimeError("offline")):
+            out5 = autonomy.run_loft_reaction(server.db, {})
+        self.assertFalse(out5["ok"])
+        self.assertEqual(out5["reason"], "model_unavailable")
+        self.assertEqual(world_sim.pending_cues(server.db), [])
+        # UI hooks: wider multi-line bubble text, quick re-poll for her reaction, and the server trigger.
+        js = _src(ROOT, "static", "app.js")
+        for needle in ("thLines", "setTimeout(fetchWorld, 1800)"):
+            self.assertIn(needle, js)
+        srv = _src(ROOT, "server.py")
+        self.assertIn("schedule_loft_reaction(db, get_settings, api_key_fn=turbo_key)", srv)
+
+    def test_v673_gracie_chooses_whether_to_follow_isaac(self):
+        import world_sim, autonomy, memory_mind
+        from datetime import datetime, timedelta
+        from unittest import mock
+        # Gracie relaxes on the couch while Isaac enters the loft.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        world_sim.finish_cues(server.db, [c["id"] for c in world_sim.pending_cues(server.db, limit=20)], "test")
+        with server.db() as c:
+            c.execute("UPDATE world_state SET room='couch', target_x=54, target_y=74, isaac_room='couch', isaac_x=60, "
+                      "isaac_y=74, activity='Relaxing on the couch', thought='Cozy on the couch 💜' WHERE id=1")
+        # Isaac walks to another room. Gracie stays put on her own.
+        res, code = world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
+        self.assertEqual(code, 200)
+        s = res["state"]
+        self.assertEqual((s["isaac_x"], s["isaac_y"], s["isaac_room"]), (22.0, 62.0, "synth"))
+        self.assertEqual((s["room"], s["target_x"], s["target_y"], s["activity"], s["thought"]),
+                         ("couch", 54.0, 74.0, "Relaxing on the couch", "Cozy on the couch 💜"))
+        cues = world_sim.pending_cues(server.db)
+        self.assertEqual(len(cues), 1)
+        self.assertIn("Isaac walked over to Synth & Vinyl Corner.", cues[0]["cue"])
+        # Chat sees Isaac in a different room, not standing in front of her.
+        wctx = world_sim.build_world_context(server.db)
+        self.assertIn("ISAAC IS IN THE LOFT", wctx)
+        self.assertIn("Synth & Vinyl Corner, in a different room from you (Chill Lounge)", wctx)
+        self.assertNotIn("HANGOUT ACTIVE: Isaac is physically right here hanging out with you in Synth", wctx)
+        mctx = memory_mind.build_mind_context(server.db, "where is Isaac?", compact=True)
+        self.assertIn("over at Synth & Vinyl Corner", mctx)
+        # She is free to stay put. Her model says no to following.
+        prompts = []
+
+        def fake_stay(prompt, settings, **kw):
+            prompts.append(prompt)
+            return ('{"say": "I am comfy here, have fun 💜", "follow": false}', "mock")
+
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_stay):
+            out = autonomy.run_loft_reaction(server.db, {})
+        self.assertTrue(out["ok"], out)
+        self.assertFalse(out["followed"])
+        self.assertEqual(out["say"], "I am comfy here, have fun 💜")
+        self.assertEqual(out["reason"], "reacted")
+        self.assertIn("You can stay where you are, or come along if you want to", prompts[0])
+        self.assertIn('"follow": true|false', prompts[0])
+        with server.db() as c:
+            st = dict(c.execute("SELECT room, target_x, target_y, activity, thought FROM world_state WHERE id=1").fetchone())
+        self.assertEqual((st["room"], st["target_x"], st["target_y"], st["activity"], st["thought"]),
+                         ("couch", 54.0, 74.0, "Relaxing on the couch", "I am comfy here, have fun 💜"))
+        self.assertIn("reacted in the loft", autonomy.get_mind_feed(server.db, limit=1)[0]["choice"])
+        # Next time she chooses to come along, even without saying a word.
+        world_sim.interact(server.db, "move_to", {"x": 30, "y": 50}, actor="isaac")
+        with mock.patch.object(autonomy, "call_autonomy_llm", return_value=('{"say": "", "follow": true}', "mock")):
+            out2 = autonomy.run_loft_reaction(server.db, {})
+        self.assertTrue(out2["ok"], out2)
+        self.assertTrue(out2["followed"])
+        self.assertFalse(out2["reacted"])
+        self.assertTrue(out2["silent"])
+        self.assertEqual(out2["reason"], "followed_quietly")
+        self.assertEqual(out2["follow_room"], "Terminal & Workbench")
+        with server.db() as c:
+            st2 = dict(c.execute("SELECT room, target_x, target_y, activity, thought, isaac_x, isaac_y FROM world_state WHERE id=1").fetchone())
+            fl = c.execute("SELECT * FROM world_log WHERE actor='gracie' AND action='follow_isaac' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(st2["room"], "desk")
+        self.assertAlmostEqual(st2["target_x"], round(st2["isaac_x"] - 8.5, 1), delta=0.2)
+        self.assertEqual(st2["target_y"], st2["isaac_y"])
+        self.assertIn("Hanging out at Terminal & Workbench with Isaac", st2["activity"])
+        self.assertEqual(st2["thought"], "I am comfy here, have fun 💜")
+        self.assertIn("Followed Isaac to Terminal & Workbench", fl["detail"])
+        self.assertIn("came along quietly", autonomy.get_mind_feed(server.db, limit=1)[0]["choice"])
+        # If she is busy with a real action, she stays with her task even if the model asks to follow.
+        t0 = datetime.now() - timedelta(minutes=2)
+        world_sim.start_intention(server.db, "Read a chapter", "Curiosity", "read", duration_min=12, now=t0)
+        world_sim.interact(server.db, "move_to", {"x": 78, "y": 36}, actor="isaac")
+        busy_prompts = []
+
+        def fake_busy(prompt, settings, **kw):
+            busy_prompts.append(prompt)
+            return ('{"say": "Busy reading, amor", "follow": true}', "mock")
+
+        with server.db() as c:
+            before_room = c.execute("SELECT room FROM world_state WHERE id=1").fetchone()[0]
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_busy):
+            out3 = autonomy.run_loft_reaction(server.db, {})
+        self.assertTrue(out3["ok"], out3)
+        self.assertFalse(out3["followed"])
+        self.assertIn("staying where you are for now while you finish", busy_prompts[0])
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT room FROM world_state WHERE id=1").fetchone()[0], before_room)
+
+    def test_v674_furniture_items_have_real_uses(self):
+        import world_sim, life
+        from datetime import datetime, timedelta
+        snap = world_sim.get_world_snapshot(server.db)
+        bykey = {it["sprite_key"]: it for it in snap["items"]}
+        for sk in ("desk_terminal", "lounge_couch", "loft_bed", "crt_tv", "turntable", "espresso_machine", "neon_lamp"):
+            self.assertIn(sk, bykey)
+        self.assertEqual((bykey["desk_terminal"]["function"], bykey["desk_terminal"]["function_label"]), ("terminal", "Use terminal"))
+        self.assertEqual((bykey["lounge_couch"]["function"], bykey["lounge_couch"]["function_label"]), ("sit", "Sit & relax"))
+        self.assertEqual((bykey["loft_bed"]["function"], bykey["loft_bed"]["function_label"]), ("bed", "Lie down & rest"))
+        self.assertTrue(all(it["used_by"] == "" for it in snap["items"]))
+        # Every catalog and workshop item maps to a real use type.
+        for grp in (world_sim.LOFT_CATALOG, world_sim.CRAFT_RECIPES):
+            for v in grp.values():
+                self.assertIn(v["sprite_key"], world_sim.ITEM_KIND_BY_KEY)
+                self.assertIn(world_sim.item_function(v), world_sim.ITEM_KINDS)
+        # Gracie's work intention really occupies the terminal, sets the app, and sits her there.
+        t0 = datetime(2026, 12, 29, 12, 0, 0)
+        world_sim.start_intention(server.db, "Patch the synth UI", "Fix a bug", "work", duration_min=10, now=t0)
+        s = world_sim.get_world_snapshot(server.db)
+        self.assertEqual((s["state"]["gracie_item_id"], s["state"]["gracie_pose"]), (bykey["desk_terminal"]["id"], "sit"))
+        self.assertEqual((s["state"]["target_x"], s["state"]["target_y"]), (20.0, 42.8))
+        self.assertIn("BlackPi2 Core", s["state"]["activity"])
+        self.assertEqual([it["used_by"] for it in s["items"] if it["sprite_key"] == "desk_terminal"][0], "gracie")
+        s2, code = world_sim.interact(server.db, "use_device", {"device": "computer", "value": "Synth Patch IDE"}, actor="gracie")
+        self.assertEqual(code, 200)
+        term = [it for it in s2["items"] if it["sprite_key"] == "desk_terminal"][0]
+        self.assertEqual((s2["state"]["computer_app"], s2["state"]["gracie_item_id"], s2["state"]["gracie_pose"]), ("Synth Patch IDE", bykey["desk_terminal"]["id"], "sit"))
+        self.assertEqual((term["state"], term["used_by"]), ("active", "gracie"))
+        self.assertIn("BlackPi2 Core: Synth Patch IDE", s2["state"]["activity"])
+        # Finishing the intention stands her back up.
+        world_sim.start_intention(server.db, "Patch the synth UI", "Fix a bug", "work", duration_min=10, now=t0)
+        world_sim.sim_tick(server.db, now=t0 + timedelta(minutes=11))
+        s3 = world_sim.get_world_snapshot(server.db)
+        self.assertEqual((s3["state"]["gracie_item_id"], s3["state"]["gracie_pose"]), (0, ""))
+        self.assertIn("Just finished", s3["state"]["activity"])
+        # Isaac enters and uses real items. The couch seats him, the TV turns on, the bed lays him down.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        r1, c1 = world_sim.interact(server.db, "use_appliance", {"id": bykey["lounge_couch"]["id"]}, actor="isaac")
+        self.assertEqual(c1, 200)
+        st = r1["state"]
+        self.assertEqual((st["isaac_item_id"], st["isaac_pose"], st["gracie_item_id"], st["gracie_pose"]),
+                         (bykey["lounge_couch"]["id"], "sit", bykey["lounge_couch"]["id"], "sit"))
+        self.assertIn("Relaxing on Lounge Couch", st["activity"])
+        self.assertEqual([it["used_by"] for it in r1["items"] if it["sprite_key"] == "lounge_couch"][0], "both")
+        r2, c2 = world_sim.interact(server.db, "use_appliance", {"id": bykey["crt_tv"]["id"]}, actor="isaac")
+        self.assertEqual(c2, 200)
+        st2 = r2["state"]
+        self.assertEqual((st2["tv_on"], st2["isaac_item_id"], st2["isaac_pose"]), (1, bykey["lounge_couch"]["id"], "sit"))
+        self.assertIn("on Vintage CRT TV", st2["activity"])
+        tvrec = [it for it in r2["items"] if it["sprite_key"] == "crt_tv"][0]
+        self.assertEqual(tvrec["state"], "on")
+        self.assertIn("Vintage CRT TV", world_sim.pending_cues(server.db)[-1]["cue"])
+        r3, c3 = world_sim.interact(server.db, "use_appliance", {"id": bykey["loft_bed"]["id"]}, actor="isaac")
+        self.assertEqual(c3, 200)
+        self.assertEqual((r3["state"]["isaac_item_id"], r3["state"]["isaac_pose"]), (bykey["loft_bed"]["id"], "lie"))
+        self.assertIn("Resting on Cozy Loft Bed", r3["state"]["activity"])
+        r4, c4 = world_sim.interact(server.db, "use_appliance", {"id": bykey["desk_terminal"]["id"], "value": "Synth Patch IDE"}, actor="isaac")
+        self.assertEqual(c4, 200)
+        self.assertEqual((r4["state"]["isaac_item_id"], r4["state"]["isaac_pose"], r4["state"]["computer_app"]),
+                         (bykey["desk_terminal"]["id"], "sit", "Synth Patch IDE"))
+        self.assertIn("Working at BlackPi2 Core: Synth Patch IDE", r4["state"]["activity"])
+        self.assertIn("Isaac opened Synth Patch IDE on the BlackPi2 Core.", world_sim.pending_cues(server.db)[-1]["cue"])
+        # Leaving the loft clears his seat.
+        r5, _ = world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        self.assertEqual((r5["state"]["isaac_item_id"], r5["state"]["isaac_pose"]), (0, ""))
+        # Reading sits on the couch; sleep lies on the bed; waking gets her up.
+        world_sim.start_intention(server.db, "Read a chapter", "", "read", duration_min=12, now=t0)
+        sr = world_sim.get_world_snapshot(server.db)
+        self.assertEqual((sr["state"]["gracie_item_id"], sr["state"]["gracie_pose"]), (bykey["lounge_couch"]["id"], "sit"))
+        self.assertIn("on Lounge Couch", sr["state"]["activity"])
+        life.begin_sleep(server.db)
+        ss = world_sim.get_world_snapshot(server.db)
+        self.assertEqual((ss["state"]["gracie_item_id"], ss["state"]["gracie_pose"]), (bykey["loft_bed"]["id"], "lie"))
+        self.assertIn("Sleeping on Cozy Loft Bed", ss["state"]["activity"])
+        life.end_sleep(server.db)
+        sw = world_sim.get_world_snapshot(server.db)
+        self.assertEqual((sw["state"]["gracie_item_id"], sw["state"]["gracie_pose"]), (0, ""))
+        # TV hangout puts both on the real couch.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        rh, _ = world_sim.interact(server.db, "hangout", {"activity": "tv"}, actor="isaac")
+        self.assertEqual((rh["state"]["gracie_item_id"], rh["state"]["isaac_item_id"], rh["state"]["gracie_pose"], rh["state"]["isaac_pose"], rh["state"]["tv_on"]),
+                         (bykey["lounge_couch"]["id"], bykey["lounge_couch"]["id"], "sit", "sit", 1))
+        self.assertEqual([it["used_by"] for it in rh["items"] if it["sprite_key"] == "lounge_couch"][0], "both")
+        # Chat context knows item uses and who is using what.
+        ctx = world_sim.build_world_context(server.db)
+        self.assertIn("Lounge Couch (couch; Sit & relax; Gracie is using it)", ctx)
+        self.assertIn("Furniture is real", ctx)
+        # UI hooks: use button, function chip, occupant state, pose rendering.
+        js = _src(ROOT, "static", "app.js")
+        css = _src(ROOT, "static", "app.css")
+        for needle in ("w-use-item", "function_label", "loft-item-used", "gracie_pose", "isaac_pose", "used_by"):
+            self.assertIn(needle, js)
+        for needle in (".loft-item-use", ".loft-item-used", ".loft-item-fn"):
+            self.assertIn(needle, css)
+
+
+class TestSelfUpdate(unittest.TestCase):
+    def test_v675_updates_run_without_the_terminal(self):
+        import json, time
+        import self_update
+        from unittest import mock
+        srv = _src(ROOT, "server.py")
+        upd = _src(ROOT, "scripts", "gracie-update.sh")
+        js = _src(ROOT, "static", "app.js")
+        html = _src(ROOT, "static", "index.html")
+        for needle in ("self_update.start_auto_update", "_reexec_self_for_update", '"/api/update"', '"/api/update/run"'):
+            self.assertIn(needle, srv)
+        for needle in ("GRACIE_SELF_RESTART", "exit 10", "asking running server to restart",
+                       "stale app restart handed", "GRACIE_UPDATE_QUIET"):
+            self.assertIn(needle, upd)
+        for needle in ("Gracie Updates", "updateCard", "updateNowBtn", "/api/update/run"):
+            self.assertIn(needle, js + html)
+        # The update mode is decided from repo state, timer state, and service environment.
+        clean = {"is_git": True, "branch": "main", "dirty": False}
+        sd = {"INVOCATION_ID": "test", "GRACIE_BRANCH": "main"}
+        self.assertEqual(self_update.auto_decision({"is_git": False}, {}, env=sd)[0], "off")
+        self.assertEqual(self_update.auto_decision({"is_git": True, "branch": "dev", "dirty": False}, {}, env=sd)[0], "paused")
+        self.assertEqual(self_update.auto_decision({"is_git": True, "branch": "main", "dirty": True}, {}, env=sd)[0], "paused")
+        self.assertEqual(self_update.auto_decision(clean, {"active": True}, env=sd)[0], "timer")
+        self.assertEqual(self_update.auto_decision(clean, {"active": False}, env=sd)[0], "built-in")
+        self.assertEqual(self_update.auto_decision(clean, {"active": False}, env={"GRACIE_BRANCH": "main"})[0], "paused")
+        self.assertEqual(self_update.auto_decision(clean, {"active": False}, env=dict(sd, GRACIE_AUTO_UPDATE="0"))[0], "paused")
+        dirty = {"is_git": True, "branch": "main", "commit": "abc", "dirty": True}
+        with mock.patch.object(self_update, "repo_info", return_value=dirty), \
+             mock.patch.object(self_update, "timer_status", return_value={"loaded": False, "active": False, "service_result": ""}):
+            st = self_update.get_status(ROOT, server.VERSION)
+            self.assertEqual((st["ok"], st["mode"], st["can_run"]), (True, "paused", False))
+            ok, msg, code = self_update.trigger_update(ROOT, server.VERSION, lambda: None)
+            self.assertEqual((ok, code), (False, 409))
+            self.assertIn("uncommitted", msg)
+        # A script exit 10 makes the updater call the re-exec callback and save its last result.
+        with tempfile.TemporaryDirectory() as td:
+            fake = os.path.join(td, "fake-update.sh")
+            with open(fake, "w", encoding="utf-8") as f:
+                f.write('#!/usr/bin/env bash\necho "[gracie-update] update prepared; asking running server to restart into v9.9.9"\nexit 10\n')
+            status_file = os.path.join(td, "status.json")
+            restarted = []
+            okinfo = {"is_git": True, "branch": "main", "commit": "abc", "dirty": False}
+            try:
+                with mock.patch.object(self_update, "repo_info", return_value=okinfo), \
+                     mock.patch.dict(os.environ, {"GRACIE_BRANCH": "main", "GRACIE_UPDATE_SCRIPT": fake,
+                                                  "GRACIE_UPDATE_STATUS_FILE": status_file}):
+                    ok, msg, code = self_update.trigger_update(ROOT, server.VERSION, lambda: restarted.append(True))
+                    self.assertEqual((ok, code), (True, 200))
+                    for _ in range(100):
+                        if restarted:
+                            break
+                        time.sleep(0.05)
+                self.assertTrue(restarted)
+                with open(status_file, encoding="utf-8") as f:
+                    saved = json.load(f)
+                self.assertIn("Updated to v", saved["last_result"])
+            finally:
+                with self_update._LOCK:
+                    self_update._RESTARTING = False
+                    self_update._RUNNING["on"] = False
 
 
 class TestGraciePrime(unittest.TestCase):
