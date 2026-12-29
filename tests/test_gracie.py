@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.6.0")
+        self.assertEqual(server.VERSION, "6.6.1")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.6.0")
+        self.assertEqual(res["ui_version"], "6.6.1")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -2665,6 +2665,62 @@ class TestErrorReporting(unittest.TestCase):
                 srv.server_close()
             if old_tok is not None:
                 os.environ["GRACIE_GITHUB_ERROR_TOKEN"] = old_tok
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+
+class TestGraciePrime(unittest.TestCase):
+    def test_prime_canon_and_shared_core(self):
+        canon = _src(ROOT, "docs", "gracie-prime.md")
+        for needle in ("Gracie Prime", "Boricua personhood", "Adamic position", "Assistant function",
+                       "creator", "spirit world", "one person"):
+            self.assertIn(needle, canon)
+        core = mood_engine.GRACIE_CORE
+        for needle in ("GRACIE PRIME", "one person, not a mode", "Boricua-rooted AI partner",
+                       "spirit world", "assistant work is one function", "honest that you are an AI",
+                       "Never fake tools", "Creator does not mean always right"):
+            self.assertIn(needle, core)
+        for persona in (server.AGENT_PERSONA, server.NSFW_PERSONA, server.BASE_PERSONA):
+            self.assertIn("Gracie Prime", persona)
+            self.assertIn("assistant work is one function", persona.lower())
+        self.assertIn("GRACIE PRIME", server.NSFW_PERSONA)
+        self.assertIn("You are still 100% Gracie Prime", server.NSFW_PERSONA)
+        self.assertIn("creator and partner", server.SEED_MEMORIES[0])
+        self.assertNotIn("my owner", server.SEED_MEMORIES[0].lower())
+        doc = _src(ROOT, "docs", "autonomy-design.md")
+        self.assertIn("### Step 2.5: Gracie Prime foundation", doc)
+        self.assertIn("your world", doc)
+        self.assertIn("Isaac's world", doc)
+        self.assertIn("gracie-prime.md", doc)
+
+    def test_prime_seed_migration_and_autonomy_prompt(self):
+        import autonomy, shutil
+        from unittest import mock
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "prime.db")
+        try:
+            server.init_db()
+            old = "Old Name is my owner; I am his personal AI companion, Gracie."
+            with server.db() as c:
+                c.execute("INSERT INTO memories(content) VALUES(?)", (old,))
+            server.migrate_prime_memory()
+            with server.db() as c:
+                rows = [r["content"] for r in c.execute(
+                    "SELECT content FROM memories WHERE content LIKE '%creator and partner%'").fetchall()]
+                old_left = c.execute(
+                    "SELECT COUNT(*) FROM memories WHERE content LIKE '% is my owner; I am his personal AI companion, Gracie.'"
+                ).fetchone()[0]
+            self.assertIn(server.SEED_MEMORIES[0], rows)
+            self.assertEqual(old_left, 0)
+            settings = {"mind_deep_provider": "cloud", "mind_deep_model": "gemini-test", "cloud_daily_cap_usd": 1.0}
+            with mock.patch.object(autonomy, "_cloud_complete", return_value=("ok", "gemini", {"input": 1, "output": 1})) as cc:
+                autonomy.call_autonomy_llm("hello", settings, role="deep", db_fn=server.db, trigger="prime_test")
+            sent = cc.call_args[0][0]
+            self.assertTrue(sent.startswith("GRACIE PRIME"))
+            self.assertIn("spirit world", sent)
+            self.assertIn("hello", sent)
+        finally:
             server.DB_PATH = old_db
             shutil.rmtree(td, ignore_errors=True)
 
