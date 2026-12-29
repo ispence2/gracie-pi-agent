@@ -27,6 +27,7 @@
 #   GRACIE_ALLOW_LOCAL_EDITS=1      continue even if old files differ from GitHub
 #   GRACIE_HEALTH_URL=http://...    health check URL (default: from app host/port)
 #   GRACIE_HEALTH_TRIES=30          health check tries (2 seconds apart)
+#   GRACIE_BACKUP_DIR=...           folder for the old systemd unit files
 set -uo pipefail
 
 REPO_URL="${GRACIE_REPO_URL:-https://github.com/ispence2/gracie-pi-agent.git}"
@@ -107,13 +108,29 @@ if git -C "$OLD_DIR" rev-parse --git-dir >/dev/null 2>&1; then
   top="$(git -C "$OLD_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" = "$OLD_DIR" ]; then
     br="$(git -C "$OLD_DIR" symbolic-ref --short -q HEAD 2>/dev/null || printf 'detached')"
+    dirty="$(git -C "$OLD_DIR" status --porcelain --untracked-files=no 2>/dev/null | wc -l | tr -d ' ')"
     say "$OLD_DIR is already a git clone (branch: $br). Nothing to migrate."
-    if systemctl is-enabled gracie-update.timer >/dev/null 2>&1; then
-      ok "Auto-update timer (gracie-update.timer) is enabled."
-    else
-      say "To install auto-update: cd $OLD_DIR && GRACIE_SERVICE=$SERVICE bash scripts/setup-gracie-update.sh"
+    if [ "$br" = "$BRANCH" ] && [ "$dirty" = 0 ]; then
+      git -C "$OLD_DIR" fetch --quiet origin "$BRANCH" 2>/dev/null || warn "could not fetch origin $BRANCH (offline?)"
+      counts="$(git -C "$OLD_DIR" rev-list --left-right --count "origin/$BRANCH...HEAD" 2>/dev/null || true)"
+      if [ -n "$counts" ]; then
+        behind="${counts%%[[:space:]]*}"; ahead="${counts##*[[:space:]]}"
+        if [ "$behind" = 0 ] && [ "$ahead" = 0 ]; then
+          ok "It matches origin/$BRANCH."
+        else
+          say "It is $behind commit(s) behind and $ahead commit(s) ahead of origin/$BRANCH."
+        fi
+      fi
+      if systemctl is-enabled gracie-update.timer >/dev/null 2>&1; then
+        ok "Auto-update timer (gracie-update.timer) is enabled."
+      else
+        say "To install auto-update: cd $OLD_DIR && GRACIE_SERVICE=$SERVICE bash scripts/setup-gracie-update.sh"
+      fi
+      exit 0
     fi
-    exit 0
+    warn "It is not a clean clone on branch $BRANCH. Fix that before you install or use auto-update."
+    say "Check: git -C $OLD_DIR status ; git -C $OLD_DIR branch"
+    exit 1
   fi
 fi
 
@@ -156,14 +173,14 @@ REF_BASE="eb4f56f"
 KNOWN=0
 for base in eb4f56f b295d57; do
   git -C "$NEW_DIR" cat-file -e "${base}^{commit}" 2>/dev/null || continue
-  if [ -z "$(git --git-dir="$NEW_DIR/.git" --work-tree="$OLD_DIR" diff --name-only "$base" -- . 2>/dev/null || true)" ]; then
+  if [ -z "$(git -c core.fileMode=false --git-dir="$NEW_DIR/.git" --work-tree="$OLD_DIR" diff --name-only "$base" -- . 2>/dev/null || true)" ]; then
     KNOWN=1; REF_BASE="$base"; break
   fi
 done
 if [ "$KNOWN" = 1 ]; then
   say "The old folder matches the GitHub files at $REF_BASE."
 else
-  DIFFS="$(git --git-dir="$NEW_DIR/.git" --work-tree="$OLD_DIR" diff --name-only eb4f56f -- . 2>/dev/null || true)"
+  DIFFS="$(git -c core.fileMode=false --git-dir="$NEW_DIR/.git" --work-tree="$OLD_DIR" diff --name-only eb4f56f -- . 2>/dev/null || true)"
   warn "The old folder does not match the GitHub v6.2.0 files."
   if [ -n "$DIFFS" ]; then
     warn "Files that differ:"
@@ -331,6 +348,7 @@ rollback() {
       warn "Rollback could not confirm health. Check: sudo systemctl status $SERVICE ; journalctl -u $SERVICE -n 80"
     fi
   else
+    sudo systemctl stop "$SERVICE" 2>/dev/null || true
     warn "$SERVICE was not active before. The old unit is back and the service is stopped."
   fi
   warn "Unit backups: $BACKUP_DIR"
