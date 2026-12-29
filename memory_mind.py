@@ -364,6 +364,13 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
             tk = (rf.get("takeaway") or rf.get("kind") or "note").strip()
             rlines.append(f"- [{rf.get('kind','note')}] {tk}: {(rf.get('summary') or '')[:240]}")
         parts.append("Recent journal & rabbit-hole discoveries (mention these naturally if asked what you checked out):\n" + "\n".join(rlines))
+    try:
+        import life as _life
+        pb = _life.projects_brief(db_fn)
+        if pb:
+            parts.append("Your active projects (yours; you can advance, park, or finish them):\n" + pb)
+    except Exception:
+        pass
     traits = list_gracie_traits(db_fn, limit=22 if not compact else 8)
     if traits:
         tlines = []
@@ -372,14 +379,16 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
             why_t = f" (because {(tr.get('reason') or '')[:120]})" if tr.get("reason") else ""
             tlines.append(f"- [{star}{tr.get('category') or 'personality'}] {tr['trait']}{why_t}")
         parts.append("Your self-built identity (only what you earned through real moments; ★ = most like you today):\n" + "\n".join(tlines))
-    if not compact:
-        try:
-            import world_sim as _ws
-            wctx = _ws.build_world_context(db_fn, latest_update=latest_update)
-            if wctx:
-                parts.append(wctx)
-        except Exception:
-            pass
+    try:
+        import world_sim as _ws
+        if compact:
+            lctx = _ws.build_chat_loft_context(db_fn)
+        else:
+            lctx = _ws.build_world_context(db_fn, latest_update=latest_update)
+        if lctx:
+            parts.append(lctx)
+    except Exception:
+        pass
     return "\n\n".join(parts)
 
 

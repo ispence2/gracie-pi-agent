@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.6.1";
+  var APP_VERSION = "6.7.1";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -3314,7 +3314,7 @@
     return null;
   }
   var _wData = null, _wRaf = 0, _wPoll = 0, _wGx = 54, _wGy = 74, _wIx = 62, _wIy = 74, _wBound = false, _wActive = false;
-  var _wLastDraw = 0, _wFetching = false, _wClockTxt = "", _wClockAt = 0;
+  var _wLastDraw = 0, _wFetching = false, _wLocalAt = 0, _wClockTxt = "", _wClockAt = 0;
   // v6.3.0: only touch the World cards when their HTML really changed
   function setWorldHtml(el, html) { if (!el || el._wH === html) return; el._wH = html; el.innerHTML = html; }
   var _wLighting = {
@@ -3330,6 +3330,7 @@
     api("/api/world/interact", { method: "POST", body: payload }).then(function (d) {
       if (d && d.ok) {
         _wData = d;
+        _wLocalAt = Date.now();
         _wMicroDx = 0; _wMicroDy = 0;
         renderWorldCards();
         if (okMsg) toast(okMsg);
@@ -3343,7 +3344,13 @@
     api("/api/world").then(function (d) {
       _wFetching = false;
       if (!d || !d.ok) return;
-      if (!_wData && d.state) { _wGx = Number(d.state.x) || 54; _wGy = Number(d.state.y) || 74; _wIx = Number(d.state.isaac_x) || 62; _wIy = Number(d.state.isaac_y) || 74; }
+      // Do not let an older in-flight poll overwrite a fresh tap / action result.
+      if (Date.now() - _wLocalAt < 1200) return;
+      if (!_wData && d.state) {
+        _wGx = Number(d.state.x) || 54; _wGy = Number(d.state.y) || 74;
+        _wIx = d.state.isaac_x != null ? Number(d.state.isaac_x) : 62;
+        _wIy = d.state.isaac_y != null ? Number(d.state.isaac_y) : 74;
+      }
       _wData = d;
       renderWorldCards();
     }).catch(function () { _wFetching = false; });
@@ -3354,37 +3361,86 @@
     var st = _wData.state, rooms = _wData.rooms || {};
     var rLbl = (rooms[st.room] && rooms[st.room].label) || st.room || "Loft";
     var rt = $("#worldRoomTitle"), sp = $("#worldSkyPill");
-    if (rt) rt.textContent = "Gracie's Loft · " + rLbl;
+    if (rt) rt.textContent = rLbl;
     var wx = _wData.weather || {}; var wxTxt = wx.temp_f != null ? (" · " + Math.round(wx.temp_f) + "°F " + (wx.cond || "")) : "";
     if (sp) sp.textContent = String(_wData.sky || "live").toUpperCase() + wxTxt.toUpperCase();
     var mBtn = $("#wBtnMusic");
     if (mBtn) mBtn.textContent = st.music_on ? "🎵 Synth: ON" : "🔇 Synth: OFF";
     var vBtn = $("#wBtnVisit");
     if (vBtn) vBtn.textContent = st.isaac_present ? "🚪 Head Out" : "🚪 Come Over";
+    var chip = $("#worldPresenceChip");
+    if (chip) {
+      if (st.isaac_present) {
+        var irLbl = (rooms[st.isaac_room] && rooms[st.isaac_room].label) || st.isaac_room || (rooms[st.room] && rooms[st.room].label) || "";
+        chip.innerHTML = '<i class="loft-chip-dot"></i><span>Isaac is here' + (irLbl ? ' · ' + esc(irLbl) : '') + '</span>';
+        chip.classList.remove("hidden");
+      } else {
+        chip.classList.add("hidden");
+        chip.innerHTML = "";
+      }
+    }
+    var hint = $("#worldHint");
+    if (hint) hint.textContent = st.isaac_present
+      ? "Tap the floor to walk as Isaac. Tap Gracie, a room, or an item to interact."
+      : "Tap Gracie, any room, or an item to interact live — or tap Come Over to step inside.";
 
     var sc = $("#worldStatsCard");
     if (sc) {
-      var bar = function (lbl, val, col) {
-        var v = Math.max(0, Math.min(100, Number(val) || 0));
-        return '<div style="margin-bottom:6px"><div class="row" style="font-size:12px;margin-bottom:3px"><span>' + esc(lbl) + '</span><span class="muted">' + v + '%</span></div>' +
-          '<div style="height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden"><div style="height:100%;width:' + v + '%;background:' + col + ';border-radius:999px;transition:width .4s"></div></div></div>';
+      var _clampPct = function (val) { return Math.max(0, Math.min(100, Number(val) || 0)); };
+      var _loftNeed = function (ic, lbl, val, col) {
+        var v = _clampPct(val);
+        return '<div class="loft-need"><div class="loft-need-top"><span>' + ic + ' ' + esc(lbl) + '</span><strong>' + v + '%</strong></div>' +
+          '<div class="loft-meter"><i style="width:' + v + '%;background:' + col + '"></i></div></div>';
       };
-      setWorldHtml(sc,
-        '<div class="row" style="font-size:13px;margin-bottom:8px"><span><strong>Now:</strong> ' + esc(st.activity || "Chilling") + '</span><span class="mind-pill" style="margin-left:6px">⚡ ' + esc(st.sparks != null ? st.sparks : 120) + ' Sparks</span></div>' +'<div class="muted" style="font-size:11.5px;margin-bottom:8px;line-height:1.5">💿 <strong>' + esc(st.music_on ? (st.now_playing || "Dark Synth Vinyl") : "Paused") + '</strong> · 📺 <strong>' + esc(st.tv_on ? (st.tv_channel || "ON") : "TV Off") + '</strong><br>📖 <strong>' + esc((st.current_book || "Neuromancer").slice(0, 26)) + '</strong> (p.' + esc(st.book_page || 1) + ') · 🖥️ <strong>' + esc(st.computer_app || "BlackPi2 Terminal") + '</strong></div>' +
-        bar("⚡ Energy", st.energy, "#a78bfa") +
-        bar("✨ Vibe", st.vibe, "#f59e0b") +
-        bar("🔍 Curiosity", st.curiosity, "#38bdf8") +
-        bar("☕ Cafecito", st.cafecito, "#f472b6") +(_wData.dream_goal ? ('<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)"><div class="row" style="font-size:12px;margin-bottom:4px"><span>🎯 Saving for: <strong>' + esc(_wData.dream_goal.icon) + ' ' + esc(_wData.dream_goal.name) + '</strong></span><span class="muted">⚡ ' + esc(_wData.dream_goal.current) + '/' + esc(_wData.dream_goal.price) + '</span></div><div style="height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden"><div style="height:100%;width:' + esc(_wData.dream_goal.pct) + '%;background:linear-gradient(90deg,#8b5cf6,#f59e0b);border-radius:999px;transition:width .4s"></div></div></div>') : ""));
+      var _wLive = _wData.live || {};
+      var _wAction = _wLive.action || null;
+      var _wHasAct = !!(_wAction && _wAction.what);
+      var _wPct = _wHasAct ? _clampPct(_wAction.progress_pct) : 0;
+      var _wNowTitle = _wHasAct ? String(_wAction.what) : String(st.activity || "Chilling in the loft");
+      if (!_wHasAct && _wNowTitle.toLowerCase().indexOf("chose intention:") === 0) _wNowTitle = _wNowTitle.slice(16).trim();
+      var _wLeftMin = _wHasAct ? Math.max(0, Math.ceil((Number(_wAction.remaining_sec) || 0) / 60)) : 0;
+      var _wDurMin = _wHasAct ? Math.max(1, Number(_wAction.duration_min) || 1) : 0;
+      var _wNowMeta = _wHasAct ? ((_wPct >= 100 ? "Finishing up" : _wLeftMin + " min left") + " · " + _wDurMin + "-min session") : "Quiet moment in the loft";
+      var _wMood = String(_wLive.mood || "content");
+      var _wNowHtml = '<div class="loft-now">' +
+        '<div class="loft-now-top"><span class="loft-eyebrow">Right now</span>' +
+          '<div class="loft-now-pills"><span class="loft-mood">' + esc(_wMood) + '</span><span class="loft-sparks">⚡ ' + esc(st.sparks != null ? st.sparks : 120) + ' Sparks</span></div></div>' +
+        '<div class="loft-now-title">' + esc(_wNowTitle) + '</div>' +
+        '<div class="loft-now-meta">' + esc(_wNowMeta) + (_wHasAct ? ' · <strong>' + esc(_wPct) + '% done</strong>' : '') + '</div>' +
+        (_wHasAct ? '<div class="loft-meter loft-meter-now"><i style="width:' + _wPct + '%"></i></div>' : '') +
+        '</div>';
+      var _wInfoHtml = '<div class="loft-info-grid">' +
+        '<div class="loft-info"><span class="loft-info-ic">💿</span><div><div class="loft-info-k">Music</div><div class="loft-info-v">' + esc(st.music_on ? (st.now_playing || "Dark Synth Vinyl") : "Paused") + '</div></div></div>' +
+        '<div class="loft-info"><span class="loft-info-ic">📺</span><div><div class="loft-info-k">TV</div><div class="loft-info-v">' + esc(st.tv_on ? (st.tv_channel || "On") : "Off") + '</div></div></div>' +
+        '<div class="loft-info"><span class="loft-info-ic">📖</span><div><div class="loft-info-k">Reading · p.' + esc(st.book_page || 1) + '</div><div class="loft-info-v">' + esc(String(st.current_book || "Neuromancer").split(" — ")[0].slice(0, 24)) + '</div></div></div>' +
+        '<div class="loft-info"><span class="loft-info-ic">🖥️</span><div><div class="loft-info-k">Terminal</div><div class="loft-info-v">' + esc(st.computer_app || "BlackPi2 Terminal") + '</div></div></div>' +
+        '</div>';
+      var _wNeedsHtml = '<div class="loft-section"><span class="loft-eyebrow">Body &amp; mood</span><div class="loft-needs">' +
+        _loftNeed("⚡", "Energy", st.energy, "#a78bfa") +
+        _loftNeed("✨", "Vibe", st.vibe, "#f59e0b") +
+        _loftNeed("🔍", "Curiosity", st.curiosity, "#38bdf8") +
+        _loftNeed("☕", "Cafecito", st.cafecito, "#f472b6") +
+        '</div></div>';
+      var _wPr = (_wLive.projects || [])[0];
+      var _wProjHtml = _wPr ? ('<div class="loft-project"><div class="loft-project-top"><span class="loft-eyebrow">Working on</span><span class="loft-project-pct">' + _clampPct(_wPr.progress) + '%</span></div>' +
+        '<div class="loft-project-title">📌 ' + esc(_wPr.title) + '</div>' +
+        '<div class="loft-meter loft-meter-project"><i style="width:' + _clampPct(_wPr.progress) + '%"></i></div>' +
+        (_wPr.next_step ? '<div class="loft-project-next"><span>Next</span><div>' + esc(_wPr.next_step) + '</div></div>' : '') + '</div>') : '';
+      var _wGoal = _wData.dream_goal || null;
+      var _wGoalHtml = _wGoal ? ('<div class="loft-goal"><div class="loft-goal-top"><span class="loft-eyebrow">Saving for</span><span class="loft-goal-sparks">⚡ ' + esc(_wGoal.current) + ' / ' + esc(_wGoal.price) + '</span></div>' +
+        '<div class="loft-goal-title">' + esc(_wGoal.icon) + ' ' + esc(_wGoal.name) + '</div>' +
+        '<div class="loft-meter loft-meter-goal"><i style="width:' + _clampPct(_wGoal.pct) + '%"></i></div></div>') : '';
+      setWorldHtml(sc, _wNowHtml + _wInfoHtml + _wNeedsHtml + ((_wProjHtml || _wGoalHtml) ? '<div class="loft-highlights">' + _wProjHtml + _wGoalHtml + '</div>' : ''));
     }
 
     var ib = $("#worldItemsBox");
     if (ib) {
       var items = _wData.items || [];
-      setWorldHtml(ib, '<div class="sec-h" style="margin:6px 0 8px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">In Her Loft (' + items.length + ')</div>' +
-        '<div class="card">' + (items.length ? items.map(function (it) {
-          return '<div class="row" style="padding:6px 0;border-top:1px solid rgba(255,255,255,.06);font-size:13px;align-items:flex-start"><div style="flex:1"><strong>' + esc(it.icon || "✨") + ' ' + esc(it.name) + '</strong> <span class="muted" style="font-size:11px">(' + esc(it.room) + ')</span>' +
-            (it.note ? '<div class="muted" style="font-size:12px;margin-top:2px">' + esc(it.note) + '</div>' : '') + '</div><button type="button" class="btn sm w-rm-item" data-id="' + esc(it.id) + '" style="padding:2px 7px;font-size:11px" title="Tidy up">×</button></div>';
-        }).join("") : '<div class="muted" style="font-size:12.5px">No items yet.</div>') + '</div>');
+      setWorldHtml(ib, '<div class="loft-sec-head"><span class="loft-eyebrow">In her loft</span><span class="loft-count">' + items.length + '</span></div>' +
+        '<div class="card loft-items">' + (items.length ? items.map(function (it) {
+          return '<div class="loft-item"><div class="loft-item-icon">' + esc(it.icon || "✨") + '</div><div class="loft-item-body"><div class="loft-item-title">' + esc(it.name || "Item") + '<span class="loft-room-tag">' + esc(it.room || "loft") + '</span></div>' +
+            (it.note ? '<div class="loft-item-note">' + esc(it.note) + '</div>' : '') + '</div><button type="button" class="loft-item-rm w-rm-item" data-id="' + esc(it.id) + '" title="Tidy up" aria-label="Tidy up ' + esc(it.name || "item") + '">×</button></div>';
+        }).join("") : '<div class="loft-empty">No items yet.</div>') + '</div>');
     }
 
     var cp = $("#worldCatalogPanel");
@@ -3408,10 +3464,13 @@
     var lb = $("#worldLogBox");
     if (lb) {
       var log = _wData.log || [];
-      setWorldHtml(lb, '<div class="sec-h" style="margin:6px 0 8px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Loft Activity</div>' +
-        '<div class="card">' + (log.length ? log.slice(0, 8).map(function (l) {
-          return '<div style="padding:5px 0;border-top:1px solid rgba(255,255,255,.06);font-size:12.5px"><span class="muted" style="font-size:11px">' + esc((l.created_at || "").slice(11, 16)) + '</span> · <strong>' + esc(l.actor) + ':</strong> ' + esc(l.detail) + '</div>';
-        }).join("") : '<div class="muted" style="font-size:12.5px">Quiet in the loft so far.</div>') + '</div>');
+      setWorldHtml(lb, '<div class="loft-sec-head"><span class="loft-eyebrow">Loft activity</span>' + (log.length ? '<span class="loft-count">' + log.length + '</span>' : '') + '</div>' +
+        '<div class="card loft-log">' + (log.length ? log.slice(0, 8).map(function (l) {
+          var actor = String(l.actor || "loft");
+          var aLow = actor.toLowerCase();
+          var aCls = aLow.indexOf("isaac") >= 0 ? " is-isaac" : (aLow.indexOf("gracie") >= 0 ? " is-gracie" : "");
+          return '<div class="loft-log-row"><span class="loft-log-time">' + esc((l.created_at || "").slice(11, 16)) + '</span><span class="loft-log-actor' + aCls + '">' + esc(actor) + '</span><div class="loft-log-text">' + esc(l.detail) + '</div></div>';
+        }).join("") : '<div class="loft-empty">Quiet in the loft so far.</div>') + '</div>');
     }
   }
 
@@ -3634,8 +3693,14 @@
     ctx.beginPath(); ctx.arc(gxPx, gyPx - 14 + bob, 13.5, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
     }
 
-    var th = String(st.thought || "Chilling 💜").slice(0, 44);
+    var thFull = String(st.thought || "Chilling 💜").replace(/\s+/g, " ").trim() || "Chilling 💜";
     ctx.font = "500 13px system-ui, -apple-system, sans-serif";
+    var thChars = Array.from(thFull).slice(0, 44);
+    var th = thChars.join("");
+    while (thChars.length > 1 && ctx.measureText(th + "…").width > 276) {
+      thChars.pop();
+      th = thChars.join("").replace(/\s+$/, "") + "…";
+    }
     var bw = Math.min(300, ctx.measureText(th).width + 24);
     var bx = Math.max(12, Math.min(W - bw - 12, gxPx - bw / 2));
     var by = Math.max(14, gyPx - 66 + bob);
@@ -3651,30 +3716,49 @@
       var ity = Number(st.isaac_y != null ? st.isaac_y : _wGy + 2);
       if (!isFinite(_wIx)) _wIx = itx;
       if (!isFinite(_wIy)) _wIy = ity;
-      _wIx += (itx - _wIx) * 0.10;
-      _wIy += (ity - _wIy) * 0.10;
+      _wIx += (itx - _wIx) * 0.12;
+      _wIy += (ity - _wIy) * 0.12;
       var ixPx = (_wIx / 100) * W, iyPx = (_wIy / 100) * H;
-      var ibob = Math.sin(t * 3.1 + 1.2) * 2.2;
-      ctx.fillStyle = "rgba(0,0,0,0.42)";
-      ctx.beginPath(); ctx.ellipse(ixPx, iyPx + 24, 15, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+      var ibob = Math.sin(t * 3.1 + 1.2) * 2.4;
+      var iHalo = ctx.createRadialGradient(ixPx, iyPx + ibob, 4, ixPx, iyPx + ibob, 44);
+      iHalo.addColorStop(0, "rgba(96,165,250,0.46)");
+      iHalo.addColorStop(1, "rgba(96,165,250,0)");
+      ctx.fillStyle = iHalo;
+      ctx.beginPath(); ctx.arc(ixPx, iyPx + ibob, 42, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "rgba(0,0,0,0.48)";
+      ctx.beginPath(); ctx.ellipse(ixPx, iyPx + 28, 20, 7, 0, 0, Math.PI * 2); ctx.fill();
       var iSpr = getWorldSprite("isaac_idle");
       if (iSpr) {
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(iSpr, ixPx - 24, iyPx - 32 + ibob, 48, 48);
+        ctx.drawImage(iSpr, ixPx - 28, iyPx - 36 + ibob, 56, 56);
       } else {
         ctx.fillStyle = "#2563eb";
-        ctx.beginPath(); ctx.roundRect(ixPx - 12, iyPx - 2 + ibob, 24, 22, 8); ctx.fill();
+        ctx.beginPath(); ctx.roundRect(ixPx - 16, iyPx - 2 + ibob, 32, 28, 11); ctx.fill();
+        ctx.strokeStyle = "rgba(147,197,253,0.85)"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(ixPx - 16, iyPx - 2 + ibob, 32, 28, 11); ctx.stroke();
         ctx.fillStyle = "#18181b";
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 15 + ibob, 14, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 17 + ibob, 19, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#8d5524";
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 12 + ibob, 12, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 14 + ibob, 15.5, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#18181b";
-        ctx.beginPath(); ctx.arc(ixPx - 4, iyPx - 13 + ibob, 1.9, 0, Math.PI * 2); ctx.arc(ixPx + 4, iyPx - 13 + ibob, 1.9, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = "#fde68a"; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 9.5 + ibob, 3.4, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+        ctx.beginPath(); ctx.arc(ixPx - 5.2, iyPx - 15 + ibob, 2.2, 0, Math.PI * 2); ctx.arc(ixPx + 5.2, iyPx - 15 + ibob, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = "#fde68a"; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 11 + ibob, 4.2, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
       }
-      ctx.font = "600 10px system-ui"; ctx.fillStyle = "rgba(191,219,254,0.92)";
-      ctx.fillText("Isaac", ixPx - 13, iyPx + 36);
+      // Phone-friendly name tag so Isaac's avatar is easy to spot on the loft floor.
+      ctx.font = "700 13px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "left";
+      var itag = "Isaac · you";
+      var itw = ctx.measureText(itag).width + 14;
+      var itx0 = Math.max(4, Math.min(W - itw - 4, ixPx - itw / 2));
+      var ity0 = Math.min(H - 22, iyPx + 31);
+      ctx.fillStyle = "rgba(30,64,175,0.94)";
+      ctx.beginPath(); ctx.roundRect(itx0, ity0, itw, 19, 9); ctx.fill();
+      ctx.strokeStyle = "rgba(147,197,253,0.75)"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(itx0, ity0, itw, 19, 9); ctx.stroke();
+      ctx.fillStyle = "#eff6ff";
+      ctx.fillText(itag, itx0 + 7, ity0 + 13.5);
+      ctx.textAlign = "center";
       ctx.font = "14px system-ui";
       ctx.fillText("💜", (gxPx + ixPx) / 2 - 6, Math.min(gyPx, iyPx) - 24 - ((t * 14) % 18));
     }
@@ -3701,20 +3785,50 @@
     _wBound = true;
     var cv = $("#worldCanvas");
     if (cv) {
-      cv.addEventListener("click", function (ev) {
+      var wTapAt = 0, wTouchStart = null;
+      var handleWorldTap = function (clientX, clientY) {
         var r = cv.getBoundingClientRect();
-        var px = ((ev.clientX - r.left) / r.width) * 100;
-        var py = ((ev.clientY - r.top) / r.height) * 100;
+        if (!r.width || !r.height) return;
+        var px = ((clientX - r.left) / r.width) * 100;
+        var py = ((clientY - r.top) / r.height) * 100;
+        px = Math.max(0, Math.min(100, px)); py = Math.max(0, Math.min(100, py));
         _wRipples.push({ x: (px / 100) * cv.width, y: (py / 100) * cv.height, t: performance.now() * 0.001 });
+        var st = (_wData && _wData.state) || {};
+        var isaacHere = !!st.isaac_present;
         var dist = Math.hypot(px - _wGx, py - _wGy);
         var hitItem = null;
         ((_wData && _wData.items) || []).forEach(function (it) {
-          if (!hitItem && Math.hypot(px - Number(it.x), py - Number(it.y)) < 7.5) hitItem = it;
+          if (!hitItem && Math.hypot(px - Number(it.x), py - Number(it.y)) < 8.5) hitItem = it;
         });
-        if (dist < 11) worldInteract("tap_gracie", {}, "Tapped Gracie 💜");
-        else if (hitItem) worldInteract("move_to", { x: Math.round(Number(hitItem.x)), y: Math.round(Number(hitItem.y)) }, (hitItem.icon || "✨") + " " + hitItem.name + (hitItem.note ? " — " + hitItem.note : ""));
-        else worldInteract("move_to", { x: Math.round(px), y: Math.round(py) });
+        if (dist < 11) {
+          worldInteract("tap_gracie", {}, "Tapped Gracie 💜");
+        } else if (hitItem) {
+          if (isaacHere) worldInteract("use_appliance", { id: Number(hitItem.id) }, (hitItem.icon || "✨") + " " + hitItem.name + " toggled");
+          else worldInteract("move_to", { x: Math.round(Number(hitItem.x)), y: Math.round(Number(hitItem.y)) }, (hitItem.icon || "✨") + " " + hitItem.name + (hitItem.note ? " — " + hitItem.note : ""));
+        } else {
+          worldInteract("move_to", { x: Math.round(px), y: Math.round(py) });
+        }
+      };
+      cv.addEventListener("click", function (ev) {
+        if (Date.now() - wTapAt < 450) return;
+        wTapAt = Date.now();
+        handleWorldTap(ev.clientX, ev.clientY);
       });
+      // Explicit touch fallback keeps tap-to-move reliable in iOS standalone PWAs.
+      cv.addEventListener("touchstart", function (ev) {
+        var t0 = ev.changedTouches && ev.changedTouches[0];
+        wTouchStart = t0 ? { x: t0.clientX, y: t0.clientY } : null;
+      }, { passive: true });
+      cv.addEventListener("touchend", function (ev) {
+        var t0 = ev.changedTouches && ev.changedTouches[0];
+        if (!t0 || !wTouchStart) return;
+        var dx = t0.clientX - wTouchStart.x, dy = t0.clientY - wTouchStart.y;
+        wTouchStart = null;
+        if (Math.hypot(dx, dy) > 14) return; // scrolling, not a tap
+        if (Date.now() - wTapAt < 450) return;
+        wTapAt = Date.now();
+        handleWorldTap(t0.clientX, t0.clientY);
+      }, { passive: true });
     }
     var bMore = $("#wBtnMore"), morePan = $("#worldMore");
     if (bMore && morePan) bMore.addEventListener("click", function () {
@@ -3852,6 +3966,9 @@
       var roles = st.roles || {};
       var cap = st.cloud_cap || {};
       var feed = st.feed || [];
+      var projects = st.projects || [];
+      var liveState = st.live_state || {};
+      var activeProjects = projects.filter(function (p) { return p.status === "active"; });
       var html = '<div class="card mind-feed-head">' +
         '<div class="row"><strong>Open to talk</strong><span class="mind-pill">' + (doorOpen ? "Open" : "Not now") + '</span></div>' +
         '<div class="mind-actions">' +
@@ -3862,7 +3979,9 @@
           (doorOpen ? "She may send a push when something matters." : "Quiet door: no pushes. She can still leave notes in chat.") +
         '</div>' +
         '<div class="muted" style="font-size:12px;margin-top:6px">' +
-          (st.sleeping ? "Sleeping" : "Awake") + (st.next_wake ? " · next wake: " + esc(st.next_wake) : "") +
+          (st.sleeping ? "Sleeping" : "Awake") + ' · mood: ' + esc(liveState.mood || "content") +
+          (liveState.action ? ' · ' + esc(liveState.action.what || "") + ' (' + esc(liveState.action.progress_pct || 0) + '%)' : '') +
+          (st.next_wake ? " · next wake: " + esc(st.next_wake) : "") +
           ' · cloud today: $' + Number(cap.spent_usd || 0).toFixed(4) + ' / $' + Number(cap.cap_usd || 0).toFixed(2) + (cap.capped ? " (cap reached)" : "") +
         '</div>' +
         '<div class="muted" style="font-size:11.5px;margin-top:6px">Living: ' + esc((roles.living && roles.living.provider) || "cloud") + ' · ' + esc((roles.living && roles.living.model) || "") + '<br>Deep: ' + esc((roles.deep && roles.deep.provider) || "cloud") + ' · ' + esc((roles.deep && roles.deep.model) || "") + '</div>' +
@@ -3877,8 +3996,23 @@
           '<div class="row-end"><button type="button" class="pill" data-feed-save>Save models</button></div>' +
         '</details>' +
       '</div>';
+      if (projects.length) {
+        html += '<div class="card mind-feed-projects">' +
+          '<div class="row" style="min-height:0;padding:8px 14px"><strong>Her projects</strong><span class="mind-pill">' + activeProjects.length + '/3 active</span></div>' +
+          projects.slice(0, 6).map(function (p) {
+            var pct = Math.max(0, Math.min(100, Number(p.progress) || 0));
+            return '<div style="margin:0 14px;padding:8px 0;border-top:1px solid rgba(255,255,255,.07)">' +
+              '<div class="row" style="min-height:0;padding:0;gap:8px;align-items:flex-start;justify-content:space-between"><strong style="min-width:0;overflow-wrap:anywhere">' + esc(p.title || "Project") + '</strong><span class="muted" style="font-size:11.5px;flex:none;white-space:nowrap">' + esc(p.status || "") + ' · ' + pct + '%</span></div>' +
+              '<div style="height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin:5px 0 4px"><div style="height:100%;width:' + pct + '%;background:linear-gradient(90deg,#8b5cf6,#f59e0b);border-radius:999px"></div></div>' +
+              (p.why ? '<div class="muted" style="font-size:11.5px;line-height:1.45">Why: ' + esc(p.why) + '</div>' : '') +
+              (p.next_step ? '<div class="muted" style="font-size:11.5px;line-height:1.45">Next: ' + esc(p.next_step) + '</div>' : '') +
+              (p.outcome && p.status !== "active" ? '<div class="muted" style="font-size:11.5px;line-height:1.45">Outcome: ' + esc(p.outcome) + '</div>' : '') +
+            '</div>';
+          }).join("") +
+        '</div>';
+      }
       if (!feed.length) {
-        html += '<div class="card muted" style="font-size:13px">No mind steps yet. Her next wake, dream, or check-in will show here.</div>';
+        html += '<div class="card muted" style="font-size:13px;padding:12px 14px">No mind steps yet. Her next wake, dream, or check-in will show here.</div>';
       } else {
         feed.forEach(function (f) {
           html += '<div class="card mind-feed-item">' +
@@ -3896,7 +4030,7 @@
       }
       el.innerHTML = html;
     }).catch(function (err) {
-      el.innerHTML = '<div class="card muted" style="font-size:13px">Could not load the feed: ' + esc((err && err.message) || "error") + '</div>';
+      el.innerHTML = '<div class="card muted" style="font-size:13px;padding:12px 14px">Could not load the feed: ' + esc((err && err.message) || "error") + '</div>';
     });
   }
 

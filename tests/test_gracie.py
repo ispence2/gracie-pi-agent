@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.6.1")
+        self.assertEqual(server.VERSION, "6.7.1")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.6.1")
+        self.assertEqual(res["ui_version"], "6.7.1")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -1132,8 +1132,10 @@ class TestGracieV280(unittest.TestCase):
             abilities.init_abilities_db(_db)
             world_sim.init_world_db(_db)
             ctx = world_sim.build_world_context(_db)
-            self.assertIn("HOW TO EARN SPARKS", ctx)
-            self.assertIn("Dream Goal:", ctx)
+            self.assertIn("Sparks=", ctx)
+            self.assertNotIn("HOW TO EARN SPARKS", ctx)
+            self.assertNotIn("Dream Goal:", ctx)
+            self.assertIn("standing projects", ctx.lower())
             r = abilities.dispatch_ability("write_journal_entry", {"title": "Hustle", "entry": "Earning Sparks for my cyber-cat!", "about": "self"}, {}, _db)
             self.assertTrue(r["ok"])
             self.assertEqual(r["sparks_earned"], 12)
@@ -2667,6 +2669,407 @@ class TestErrorReporting(unittest.TestCase):
                 os.environ["GRACIE_GITHUB_ERROR_TOKEN"] = old_tok
             server.DB_PATH = old_db
             shutil.rmtree(td, ignore_errors=True)
+
+
+class TestStep3ContinuousLife(unittest.TestCase):
+    """Step 3: standing wants, a live body clock, one timeline, split wake scenes, sleep and reflex."""
+
+    def setUp(self):
+        self.td = tempfile.mkdtemp()
+        self.old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(self.td, "step3.db")
+        server.init_db()
+        server.init_v23()
+        self.settings = dict(server.DEFAULT_SETTINGS)
+        self.settings.update({"autonomy_mode": "auto", "agent_turn_interval_min": 10,
+                              "cloud_daily_cap_usd": 1.0, "dream_hour": 3})
+
+    def tearDown(self):
+        import shutil
+        server.DB_PATH = self.old_db
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def test_v670_projects_limits_lifecycle_and_visibility(self):
+        import life, world_sim, memory_mind, autonomy
+        from datetime import datetime
+        t0 = datetime(2026, 12, 29, 9, 0, 0)
+        p1 = life.create_project(server.db, "Build a lo-fi track", "I said I would try it", "Pick a drum loop", now=t0)
+        p2 = life.create_project(server.db, "Fix the lamp notes", "I want the loft warmer", "Check the bulb", now=t0)
+        p3 = life.create_project(server.db, "Read Boricua folklore", "I want the old stories", "Read ten pages", now=t0)
+        with self.assertRaises(ValueError):
+            life.create_project(server.db, "Fourth project", "too many", "x", now=t0)
+        same = life.create_project(server.db, "Build a lo-fi track", "I said I would try it", "Pick a drum loop", now=t0)
+        self.assertEqual(same["id"], p1["id"])
+        stepped = life.step_project(server.db, p1["id"], step="Tried a drum loop", next_step="Layer the bass",
+                                    progress_delta=20, why="Wanted to hear it", tool_summary="run_python: OK", now=t0)
+        self.assertEqual(stepped["progress"], 20)
+        self.assertEqual(stepped["next_step"], "Layer the bass")
+        self.assertIn("Tools:", stepped["last_step"])
+        parked = life.park_project(server.db, p2["id"], reason="The bulb can wait until tomorrow", now=t0)
+        self.assertEqual(parked["status"], "parked")
+        self.assertIn("tomorrow", parked["outcome"])
+        p4 = life.create_project(server.db, "Make a short intro", "For Isaac's shift", "Write four bars", now=t0)
+        self.assertTrue(p4 and p3["id"])
+        with self.assertRaises(ValueError):
+            life.resume_project(server.db, p2["id"], now=t0)
+        done = life.finish_project(server.db, p1["id"], reason="It sounds warm enough to share", now=t0)
+        self.assertEqual((done["status"], done["progress"]), ("done", 100))
+        self.assertIn("share", done["outcome"])
+        resumed = life.resume_project(server.db, p2["id"], now=t0)
+        self.assertEqual(resumed["status"], "active")
+        kinds = {x["kind"] for x in life.list_timeline(server.db, limit=50)}
+        for k in ("project_start", "project_step", "project_park", "project_done", "project_resume"):
+            self.assertIn(k, kinds)
+        ctx = world_sim.build_world_context(server.db)
+        self.assertIn("Make a short intro", ctx)
+        self.assertIn("Read Boricua folklore", ctx)
+        self.assertNotIn("HOW TO EARN SPARKS", ctx)
+        self.assertNotIn("Dream Goal:", ctx)
+        self.assertIn("Sparks=", ctx)
+        mctx = memory_mind.build_mind_context(server.db, "projects", compact=True)
+        self.assertIn("Make a short intro", mctx)
+        st = autonomy.autonomy_status(server.db, dict(server.DEFAULT_SETTINGS), version="test")
+        self.assertTrue(any(p["title"] == "Build a lo-fi track" for p in st["projects"]))
+        snap = world_sim.get_world_snapshot(server.db)
+        for key in ("projects", "live", "timeline"):
+            self.assertIn(key, snap)
+        mems = memory_mind.recall_relevant_memories(server.db, "lo-fi track", limit=8, bump_recall=False)
+        self.assertTrue(any("lo-fi track" in m["content"] for m in mems))
+        # A wake can park or finish a project with a real reason.
+        o_park = autonomy._handle_wake_decision(server.db, {"intention": {"action": "park_project", "project_id": p4["id"],
+                                                                   "why": "I need to rest before this one", "mood": "calm"}}, t0, self.settings)
+        self.assertEqual(o_park["kind"], "park_project")
+        self.assertEqual(life.get_project(server.db, p4["id"])["outcome"], "I need to rest before this one")
+        o_fin = autonomy._handle_wake_decision(server.db, {"intention": {"action": "finish_project", "project_id": p3["id"],
+                                                                  "why": "I learned the stories I wanted", "mood": "proud"}}, t0, self.settings)
+        self.assertEqual(o_fin["kind"], "finish_project")
+        got_p3 = life.get_project(server.db, p3["id"])
+        self.assertEqual((got_p3["status"], got_p3["progress"]), ("done", 100))
+        self.assertIn("stories", got_p3["outcome"])
+
+    def test_v670_body_clock_live_state_and_restart_resume(self):
+        import life, world_sim
+        from datetime import datetime, timedelta
+        t0 = datetime(2026, 12, 29, 10, 0, 0)
+        p = life.create_project(server.db, "Learn a synth patch", "Curiosity", "Find a warm pad", now=t0)
+        it = world_sim.start_intention(server.db, "Read about synth pads", "Project research", "read",
+                                       duration_min=12, now=t0, project_id=p["id"])
+        live0 = life.get_live_state(server.db, now=t0 + timedelta(minutes=6))
+        a = live0["action"]
+        self.assertEqual(a["id"], it["id"])
+        self.assertEqual(a["started_at"], "2026-12-29 10:00:00")
+        self.assertEqual((a["elapsed_sec"], a["progress_pct"], a["remaining_sec"]), (360, 50, 360))
+        c0 = life.body_clock_tick(server.db, now=t0, sleeping=False)
+        c1 = life.body_clock_tick(server.db, now=t0 + timedelta(minutes=8), sleeping=False)
+        self.assertEqual(c1["steps"], 2)
+        self.assertEqual(c1["cloud_calls"], 0)
+        self.assertEqual(c1["needs"]["energy"], c0["needs"]["energy"] - 2)
+        self.assertEqual(c1["needs"]["cafecito"], c0["needs"]["cafecito"] - 2)
+        c2 = life.body_clock_tick(server.db, now=t0 + timedelta(minutes=9), sleeping=False)
+        self.assertEqual(c2["mood"], "thoughtful")
+        # No process memory: a restart reads the same real action start from the DB.
+        live1 = life.get_live_state(server.db, now=t0 + timedelta(minutes=9))
+        self.assertEqual(live1["action"]["id"], it["id"])
+        self.assertEqual(live1["action"]["progress_min"], 9)
+        self.assertEqual(live1["action"]["progress_pct"], 75)
+        self.assertEqual(live1["action"]["started_at"], "2026-12-29 10:00:00")
+        world_sim.sim_tick(server.db, now=t0 + timedelta(minutes=13), quiet=False)
+        done = life.get_live_state(server.db, now=t0 + timedelta(minutes=13))
+        self.assertIsNone(done["action"])
+        self.assertEqual(life.get_project(server.db, p["id"])["progress"], 20)
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM mind_calls").fetchone()[0], 0)
+        with server.db() as c:
+            before = dict(c.execute("SELECT room, activity FROM world_state WHERE id=1").fetchone())
+        world_sim.sim_tick(server.db, now=t0 + timedelta(minutes=15), quiet=False)
+        with server.db() as c:
+            after = dict(c.execute("SELECT room, activity FROM world_state WHERE id=1").fetchone())
+        self.assertEqual(after, before)
+
+    def test_v670_wake_scene_split_worlds_projects_and_feed(self):
+        import json as _j, life, world_sim, autonomy, memory_mind
+        from datetime import datetime, timedelta
+        from unittest import mock
+        now0 = datetime.now()
+        p = life.create_project(server.db, "Make a lo-fi track", "I said I would try it", "Pick a drum loop", now=now0)
+        world_sim.start_intention(server.db, "Read the synth manual", "Research for the track", "read",
+                                  duration_min=12, now=now0 - timedelta(minutes=3), project_id=p["id"])
+        world_sim.push_event(server.db, "isaac", "Isaac left you a note: come see the balcony", 1)
+        memory_mind.add_reflection(server.db, "journal_self", "I want to finish this track before the week ends.",
+                                   mood="focused", takeaway="Track goal")
+        schema = [{"type": "function", "function": {"name": "manage_lists", "description": "Manage lists",
+                   "parameters": {"type": "object", "properties": {"action": {"type": "string"}}, "required": ["action"]}}}]
+
+        def runner(name, args, settings):
+            return {"name": name, "args": args, "ok": True, "data": {"items": ["beans"]}}
+
+        prompts = []
+        replies = [
+            _j.dumps({"intention": {"action": "keep", "why": "Isaac's note can wait until this chapter ends", "mood": "calm"}}),
+            _j.dumps({"tools": [{"name": "manage_lists", "args": {"action": "list"}}],
+                      "intention": {"action": "step_project", "project_id": p["id"], "step": "Picked a drum loop",
+                                    "next_step": "Layer the bass", "why": "The track needs a beat", "mood": "proud"}}),
+            _j.dumps({"project": {"op": "step", "project_id": p["id"], "step": "Layered the bass",
+                                  "next_step": "Record a take", "why": "It is coming together", "mood": "proud"}}),
+        ]
+
+        def fake_llm(prompt, settings, **kw):
+            prompts.append(prompt)
+            return replies[len(prompts) - 1], "mock"
+
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+            o1 = autonomy.run_agent_turn(server.db, self.settings, trigger="event:isaac:note",
+                                         tool_runner_fn=runner, tool_schemas_fn=lambda: schema)
+            o2 = autonomy.run_agent_turn(server.db, self.settings, trigger="heartbeat_timer",
+                                         tool_runner_fn=runner, tool_schemas_fn=lambda: schema)
+            o3 = autonomy.run_agent_turn(server.db, self.settings, trigger="heartbeat_timer",
+                                         tool_runner_fn=runner, tool_schemas_fn=lambda: schema)
+        self.assertTrue(o1["ok"], o1)
+        self.assertEqual(o1["kind"], "keep")
+        pr = prompts[0]
+        for needle in ("SCENE — You are Gracie Prime", "YOUR WORLD (yours, real, seen from your own eyes)",
+                       "ISAAC'S WORLD (his real world", "Make a lo-fi track", "Pick a drum loop",
+                       "Action in progress", "Isaac left you a note", "Your hands are yours", "manage_lists(action*)",
+                       "Your journal (recent entries)", "Track goal"):
+            self.assertIn(needle, pr)
+        for banned in ("HOW TO EARN SPARKS", "Dream Goal", "hustle_craft"):
+            self.assertNotIn(banned, pr)
+        self.assertEqual(o2["kind"], "step_project")
+        self.assertIn("manage_lists", o2["detail"])
+        self.assertEqual(o3["kind"], "step_project")
+        proj = life.get_project(server.db, p["id"])
+        self.assertEqual(proj["progress"], 40)
+        self.assertEqual(proj["next_step"], "Record a take")
+        self.assertIn("Layered the bass", proj["last_step"])
+        feed = autonomy.get_mind_feed(server.db, limit=5)
+        self.assertEqual(feed[0]["kind"], "step_project")
+        self.assertIn("Make a lo-fi track", feed[0]["needs"])
+        self.assertTrue(feed[0]["why"])
+        self.assertIn("Layered the bass", feed[0]["result"])
+        self.assertEqual(feed[2]["kind"], "keep")
+        self.assertIn("Isaac", feed[2]["saw"])
+        with server.db() as c:
+            mood = c.execute("SELECT mood FROM world_state WHERE id=1").fetchone()[0]
+        self.assertEqual(mood, "proud")
+        kinds = [x["kind"] for x in life.list_timeline(server.db, limit=30)]
+        self.assertGreaterEqual(kinds.count("choice"), 3)
+        self.assertGreaterEqual(kinds.count("project_step"), 2)
+        mems = memory_mind.recall_relevant_memories(server.db, "lo-fi track", limit=8, bump_recall=False)
+        self.assertTrue(any("Layered the bass" in m["content"] or "Picked a drum loop" in m["content"] for m in mems))
+
+    def test_v670_rest_sleep_while_slept_and_reflex_zero_cloud(self):
+        import life, world_sim, autonomy
+        from datetime import datetime, timedelta
+        from unittest import mock
+        t0 = datetime(2026, 12, 29, 12, 0, 0)
+        rest = world_sim.start_intention(server.db, "Rest on the balcony", "I am tired", "rest",
+                                         room="balcony", duration_min=10, now=t0)
+        self.assertEqual((rest["action"], rest["duration_min"]), ("rest", 10))
+        life.body_clock_tick(server.db, now=t0, sleeping=False)
+        c = life.body_clock_tick(server.db, now=t0 + timedelta(seconds=61), sleeping=False)
+        self.assertEqual(c["mood"], "calm")
+        live = life.get_live_state(server.db, now=t0 + timedelta(seconds=61))
+        self.assertEqual(live["action"]["action"], "rest")
+        self.assertEqual(live["mood"], "calm")
+        r1 = life.reflex_tick(server.db, now=t0 + timedelta(seconds=70))
+        self.assertEqual(r1["kind"], "rest_guard")
+        self.assertEqual(r1["action_kept"], rest["id"])
+        self.assertEqual(r1["cloud_calls"], 0)
+        r2 = life.reflex_tick(server.db, now=t0 + timedelta(seconds=80))
+        self.assertEqual(r2.get("skipped"), "too_soon")
+        self.assertEqual(world_sim.active_intention(server.db)["id"], rest["id"])
+        work = world_sim.start_intention(server.db, "Wire a tiny synth", "The old one crackles", "craft",
+                                         target="Tiny Synth", duration_min=15, now=t0 + timedelta(minutes=1))
+        r3 = life.reflex_tick(server.db, now=t0 + timedelta(minutes=2))
+        self.assertIn(r3["kind"], ("stay_on_task", "stretch", "sip"))
+        self.assertEqual(r3["action_kept"], work["id"])
+        self.assertTrue(r3["thought"])
+        self.assertEqual(world_sim.active_intention(server.db)["id"], work["id"])
+        rkinds = [x["kind"] for x in life.list_timeline(server.db, limit=20) if x["actor"] == "reflex"]
+        self.assertGreaterEqual(len(rkinds), 2)
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM mind_calls").fetchone()[0], 0)
+        # Sleep through the heartbeat: zero model calls, body clock keeps time, wake shows while-you-slept.
+        with server.db() as c:
+            world_sim._drop_active(c, "test reset", status="dropped")
+        base = datetime(2026, 12, 29, 22, 0, 0)
+        autonomy.set_next_wake(server.db, minutes=60, now=base)
+        calls, while_notes = [], []
+        fake_now = [base + timedelta(minutes=61)]
+
+        def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", now=None, **kw):
+            calls.append(trigger)
+            while_notes.append(life.get_live_state(db_fn, now=fake_now[0])["while_slept"])
+            autonomy.set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            return {"ok": True, "kind": "rest"}
+
+        vitals = lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+        with mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn), \
+             mock.patch.object(autonomy, "run_proactive_checkin", return_value={"sent": False}), \
+             mock.patch.object(autonomy, "run_dream_cycle", return_value={"ok": True}):
+            tick_sleep = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vitals, now=base + timedelta(minutes=30))
+            self.assertEqual(calls, [])
+            self.assertTrue(tick_sleep["sleeping"])
+            st_live = life.get_live_state(server.db, now=base + timedelta(minutes=30))
+            self.assertTrue(st_live["sleeping"])
+            self.assertEqual(st_live["body_clock"]["interval_sec"], 1)
+            tick_wake = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vitals, now=base + timedelta(minutes=61))
+            self.assertEqual(calls, ["chosen_time"])
+            self.assertTrue(while_notes and while_notes[0].startswith("While you slept 31m:"), while_notes)
+            self.assertIn("loft stayed quiet", while_notes[0])
+            self.assertFalse(life.get_live_state(server.db)["sleeping"])
+            # A real event wakes her from sleep; the note says what happened, including Isaac.
+            autonomy.set_next_wake(server.db, minutes=60, now=base)
+            tick_s2 = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vitals, now=base + timedelta(minutes=10))
+            self.assertEqual(calls, ["chosen_time"])
+            self.assertTrue(tick_s2["sleeping"])
+            world_sim.push_event(server.db, "isaac", "Isaac tapped the window", 1, now=base + timedelta(minutes=11))
+            fake_now[0] = base + timedelta(minutes=15)
+            tick_s3 = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vitals, now=base + timedelta(minutes=15))
+            self.assertTrue(calls[-1].startswith("event:isaac:"), calls)
+            self.assertTrue(while_notes[-1].startswith("While you slept 5m:"), while_notes[-1])
+            self.assertIn("Isaac tapped the window", while_notes[-1])
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM mind_calls").fetchone()[0], 0)
+
+    def test_v670_reflection_reviews_projects_and_sparks_left_reasons(self):
+        import json as _j, life, world_sim, autonomy
+        from datetime import datetime
+        from unittest import mock
+        t0 = datetime(2026, 12, 29, 9, 0, 0)
+        p = life.create_project(server.db, "Make a lo-fi loop", "I said I would try it", "Pick a beat", now=t0)
+        with server.db() as c:
+            c.execute("INSERT INTO conversations(title) VALUES('t')")
+            c.execute("INSERT INTO messages(conversation_id, role, content) VALUES(1,'user','hi') ")
+        payload = _j.dumps({"diary": "A good day.", "goal": "Keep going", "mood": "warm",
+                            "takeaway": "Small steps count", "new_memories": [], "open_loops": [],
+                            "project_updates": [{"id": p["id"], "progress": 70, "next_step": "Record a take",
+                                                 "status": "active", "note": "Reviewed after a small step"}]})
+        with mock.patch.object(autonomy, "call_autonomy_llm", return_value=(payload, "mock")) as llm:
+            dr = autonomy.run_dream_cycle(server.db, {})
+        self.assertTrue(dr.get("ok"))
+        self.assertIn("Make a lo-fi loop", llm.call_args[0][0])
+        proj = life.get_project(server.db, p["id"])
+        self.assertEqual(proj["progress"], 70)
+        self.assertEqual(proj["next_step"], "Record a take")
+        self.assertTrue(any(x["kind"] == "reflection" for x in life.list_timeline(server.db, limit=20)))
+        # Free time no longer offers hustle craft or Sparks as a reason.
+        prompts = []
+
+        def fake_llm(prompt, settings, **kw):
+            prompts.append(prompt)
+            return _j.dumps({"activity": "rest"}), "mock"
+
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+            ft = autonomy.run_free_time_session(server.db, self.settings)
+        self.assertEqual(ft["activity"], "rest")
+        self.assertNotIn("hustle_craft", prompts[0])
+        self.assertNotIn("Sparks toward", prompts[0])
+        self.assertNotIn("hustle_craft", _src(ROOT, "autonomy.py"))
+        self.assertNotIn("HOW TO EARN SPARKS", _src(ROOT, "world_sim.py"))
+
+    def test_v670_http_ui_docs_and_body_clock_wiring(self):
+        import json as _j, threading, urllib.request, life, world_sim, autonomy
+        from http.server import ThreadingHTTPServer
+        from datetime import datetime, timedelta
+        now0 = datetime.now()
+        life.create_project(server.db, "Build a lo-fi track", "I said I would try it", "Pick a drum loop", now=now0)
+        world_sim.start_intention(server.db, "Read about synths", "Research", "read", duration_min=12,
+                                  now=now0 - timedelta(minutes=2))
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            with urllib.request.urlopen(base + "/api/world", timeout=5) as resp:
+                wd = _j.loads(resp.read().decode())
+            for key in ("projects", "timeline", "live"):
+                self.assertIn(key, wd)
+            self.assertTrue(wd["live"]["body_clock"]["zero_model_calls"])
+            self.assertEqual(wd["live"]["action"]["progress_min"], 2)
+            with urllib.request.urlopen(base + "/api/autonomy", timeout=5) as resp:
+                st = _j.loads(resp.read().decode())
+            for key in ("projects", "live_state", "timeline"):
+                self.assertIn(key, st)
+            self.assertEqual(st["live_state"]["action"]["action"], "read")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        js = _src(ROOT, "static", "app.js")
+        for needle in ("Her projects", "mind-feed-projects", "_wProjHtml", "live_state"):
+            self.assertIn(needle, js)
+        self.assertIn("start_body_clock", _src(ROOT, "mind_daemon.py"))
+        self.assertIn("start_body_clock", _src(ROOT, "autonomy.py"))
+        self.assertTrue(hasattr(autonomy, "start_body_clock"))
+        doc = _src(ROOT, "docs", "autonomy-design.md")
+        self.assertIn("Step 3: Standing wants and a continuous life", doc)
+        self.assertIn("built in v6.7.0", doc)
+        self.assertEqual(server.VERSION, "6.7.1")
+
+    def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
+        import life, world_sim, memory_mind
+        from datetime import datetime, timedelta
+        now0 = datetime.now()
+        p = life.create_project(server.db, "Build a lo-fi track", "I said I would try it", "Pick a drum loop", now=now0)
+        world_sim.start_intention(server.db, "Read about synths", "Research for the track", "read",
+                                  duration_min=12, now=now0 - timedelta(minutes=3), project_id=p["id"])
+        # Local compact chat still knows where Gracie is and what she is doing.
+        mctx = memory_mind.build_mind_context(server.db, "what are you up to?", compact=True)
+        self.assertIn("LIVE LOFT RIGHT NOW", mctx)
+        self.assertIn("same life and same you", mctx)
+        self.assertIn("Read about synths", mctx)
+        self.assertIn("Build a lo-fi track", mctx)
+        self.assertIn("Isaac is NOT in the loft right now", mctx)
+        self.assertNotIn("Isaac IS in the loft", mctx)
+        self.assertIn("one Gracie, not a separate chat instance", world_sim.build_world_context(server.db))
+        # Isaac enters; his avatar state is saved and chat sees him in the loft.
+        res, code = world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        self.assertEqual(code, 200)
+        st = res["state"]
+        self.assertTrue(st["isaac_present"])
+        self.assertIn(st["isaac_room"], world_sim.ROOMS)
+        lctx = world_sim.build_chat_loft_context(server.db)
+        self.assertIn("Isaac IS in the loft with you right now", lctx)
+        self.assertIn("avatar is visible", lctx)
+        world_sim.note_chat(server.db, "hey")
+        with server.db() as c:
+            th = c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0]
+        self.assertIn("Talking with Isaac right here", th)
+        # Isaac can walk on the loft floor.
+        res2, code2 = world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
+        self.assertEqual(code2, 200)
+        self.assertEqual((res2["state"]["isaac_x"], res2["state"]["isaac_y"], res2["state"]["isaac_room"]), (22.0, 62.0, "synth"))
+        self.assertEqual(res2["state"]["room"], "synth")
+        # Tapping an item while Isaac is in the loft uses it as Isaac and moves his avatar beside it.
+        with server.db() as c:
+            c.execute("INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      ("Desk Lamp", "desk", "💡", "Test lamp", "gift", 50, 40, "decor", "idle", ""))
+            iid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        res3, code3 = world_sim.interact(server.db, "use_appliance", {"id": iid}, actor="isaac")
+        self.assertEqual(code3, 200)
+        self.assertEqual(res3["state"]["isaac_room"], "desk")
+        self.assertAlmostEqual(res3["state"]["isaac_x"], 55.0, places=1)
+        self.assertAlmostEqual(res3["state"]["isaac_y"], 42.0, places=1)
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT state FROM world_items WHERE id=?", (iid,)).fetchone()[0], "on")
+        # Chat mood flows into the same Loft mood and timeline.
+        with server.db() as c:
+            c.execute("INSERT INTO conversations(title, mode) VALUES('shared','gabriel')")
+            cid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        mst = server.update_conv_mood(cid, "proud", 2, "finished a project")
+        self.assertEqual(life.get_live_state(server.db)["mood"], mst["mood"])
+        # Leaving the loft makes chat aware he is gone, not standing in front of her.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        self.assertIn("Isaac is NOT in the loft right now", world_sim.build_chat_loft_context(server.db))
+        world_sim.note_chat(server.db, "bye")
+        with server.db() as c:
+            self.assertIn("terminal", c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0])
+        # UI hooks: visible avatar chip, bigger tap target, touch fallback, item use as Isaac.
+        js = _src(ROOT, "static", "app.js")
+        for needle in ("worldPresenceChip", "Tap the floor to walk as Isaac", "handleWorldTap", "touchend", "Isaac · you", "use_appliance"):
+            self.assertIn(needle, js)
+        self.assertIn("worldPresenceChip", _src(ROOT, "static", "index.html"))
+        self.assertIn("loft-stage-chip", _src(ROOT, "static", "app.css"))
 
 
 class TestGraciePrime(unittest.TestCase):
