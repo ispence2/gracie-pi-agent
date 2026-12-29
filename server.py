@@ -75,7 +75,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.7.0"
+VERSION = "6.7.1"
 LATEST_UPDATE = _readme_release(VERSION)
 
 def _env(key, default=""):
@@ -2994,6 +2994,13 @@ def update_conv_mood(cid, new_mood, req_level=None, reason="", tool_turn=False):
                 )
         except Exception:  # noqa: BLE001
             pass
+    try:
+        import life as _life
+        live = _life.get_live_state(db) or {}
+        if live.get("mood") != nxt["mood"]:
+            _life.set_mood(db, nxt["mood"], "Chat with Isaac: " + (nxt.get("reason") or reason or "mood")[:90])
+    except Exception:  # noqa: BLE001
+        pass
     return nxt
 
 
@@ -3056,6 +3063,8 @@ def respond(text, conversation_id=None, attachments=None):
             autonomy.mark_user_engaged(db)
             try:
                 world_sim.push_event(db, "isaac_chat", str(text)[:160], 0)
+                if mode != "nsfw":
+                    world_sim.note_chat(db, str(text))
             except Exception:
                 pass
             engine = "turbo" if mode != "nsfw" and turbo_ready(settings) else "local"
@@ -3348,9 +3357,25 @@ def health():
     except Exception:  # noqa: BLE001
         kb = None
     s = get_settings()
+    act_state = autonomy.get_state_all(db)
+    cur_activity = act_state.get("current_activity") or "Chilling"
+    cur_busy = act_state.get("activity_busy") in ("1", 1, True)
+    try:
+        import life as _life
+        live = _life.get_live_state(db) or {}
+        la = live.get("action") or {}
+        if la.get("what"):
+            cur_activity = la["what"]
+            cur_busy = True
+        elif live.get("activity"):
+            cur_activity = live["activity"]
+        if live.get("sleeping"):
+            cur_activity = "Sleeping in the loft"
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": db_ok and o["reachable"], "version": VERSION,
-                        "current_activity": (autonomy.get_state_all(db).get("current_activity") or "Chilling"),
-                        "activity_busy": (autonomy.get_state_all(db).get("activity_busy") in ("1", 1, True)), "db": db_ok, "ollama": o,
+                        "current_activity": cur_activity,
+                        "activity_busy": cur_busy, "db": db_ok, "ollama": o,
             "model": s["model"], "engine": engine_info(s), "brain_mode": brain_mode(s), "nsfw_model": s.get("nsfw_model"),
             "mode_label": BRAIN_MODES[brain_mode(s)], "knowledge": kb,
             "scheduler": {"last_tick": SCHED_STATE["last_tick"]}, "skills": skills_count(), "auto_context": bool(s.get("auto_context", True)), "temp_unit": get_temp_unit(s)}

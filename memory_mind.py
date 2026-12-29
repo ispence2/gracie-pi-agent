@@ -379,14 +379,16 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
             why_t = f" (because {(tr.get('reason') or '')[:120]})" if tr.get("reason") else ""
             tlines.append(f"- [{star}{tr.get('category') or 'personality'}] {tr['trait']}{why_t}")
         parts.append("Your self-built identity (only what you earned through real moments; ★ = most like you today):\n" + "\n".join(tlines))
-    if not compact:
-        try:
-            import world_sim as _ws
-            wctx = _ws.build_world_context(db_fn, latest_update=latest_update)
-            if wctx:
-                parts.append(wctx)
-        except Exception:
-            pass
+    try:
+        import world_sim as _ws
+        if compact:
+            lctx = _ws.build_chat_loft_context(db_fn)
+        else:
+            lctx = _ws.build_world_context(db_fn, latest_update=latest_update)
+        if lctx:
+            parts.append(lctx)
+    except Exception:
+        pass
     return "\n\n".join(parts)
 
 

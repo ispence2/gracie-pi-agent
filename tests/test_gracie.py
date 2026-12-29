@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.7.0")
+        self.assertEqual(server.VERSION, "6.7.1")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.7.0")
+        self.assertEqual(res["ui_version"], "6.7.1")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -3004,7 +3004,72 @@ class TestStep3ContinuousLife(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 3: Standing wants and a continuous life", doc)
         self.assertIn("built in v6.7.0", doc)
-        self.assertEqual(server.VERSION, "6.7.0")
+        self.assertEqual(server.VERSION, "6.7.1")
+
+    def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
+        import life, world_sim, memory_mind
+        from datetime import datetime, timedelta
+        now0 = datetime.now()
+        p = life.create_project(server.db, "Build a lo-fi track", "I said I would try it", "Pick a drum loop", now=now0)
+        world_sim.start_intention(server.db, "Read about synths", "Research for the track", "read",
+                                  duration_min=12, now=now0 - timedelta(minutes=3), project_id=p["id"])
+        # Local compact chat still knows where Gracie is and what she is doing.
+        mctx = memory_mind.build_mind_context(server.db, "what are you up to?", compact=True)
+        self.assertIn("LIVE LOFT RIGHT NOW", mctx)
+        self.assertIn("same life and same you", mctx)
+        self.assertIn("Read about synths", mctx)
+        self.assertIn("Build a lo-fi track", mctx)
+        self.assertIn("Isaac is NOT in the loft right now", mctx)
+        self.assertNotIn("Isaac IS in the loft", mctx)
+        self.assertIn("one Gracie, not a separate chat instance", world_sim.build_world_context(server.db))
+        # Isaac enters; his avatar state is saved and chat sees him in the loft.
+        res, code = world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        self.assertEqual(code, 200)
+        st = res["state"]
+        self.assertTrue(st["isaac_present"])
+        self.assertIn(st["isaac_room"], world_sim.ROOMS)
+        lctx = world_sim.build_chat_loft_context(server.db)
+        self.assertIn("Isaac IS in the loft with you right now", lctx)
+        self.assertIn("avatar is visible", lctx)
+        world_sim.note_chat(server.db, "hey")
+        with server.db() as c:
+            th = c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0]
+        self.assertIn("Talking with Isaac right here", th)
+        # Isaac can walk on the loft floor.
+        res2, code2 = world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
+        self.assertEqual(code2, 200)
+        self.assertEqual((res2["state"]["isaac_x"], res2["state"]["isaac_y"], res2["state"]["isaac_room"]), (22.0, 62.0, "synth"))
+        self.assertEqual(res2["state"]["room"], "synth")
+        # Tapping an item while Isaac is in the loft uses it as Isaac and moves his avatar beside it.
+        with server.db() as c:
+            c.execute("INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      ("Desk Lamp", "desk", "💡", "Test lamp", "gift", 50, 40, "decor", "idle", ""))
+            iid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        res3, code3 = world_sim.interact(server.db, "use_appliance", {"id": iid}, actor="isaac")
+        self.assertEqual(code3, 200)
+        self.assertEqual(res3["state"]["isaac_room"], "desk")
+        self.assertAlmostEqual(res3["state"]["isaac_x"], 55.0, places=1)
+        self.assertAlmostEqual(res3["state"]["isaac_y"], 42.0, places=1)
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT state FROM world_items WHERE id=?", (iid,)).fetchone()[0], "on")
+        # Chat mood flows into the same Loft mood and timeline.
+        with server.db() as c:
+            c.execute("INSERT INTO conversations(title, mode) VALUES('shared','gabriel')")
+            cid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        mst = server.update_conv_mood(cid, "proud", 2, "finished a project")
+        self.assertEqual(life.get_live_state(server.db)["mood"], mst["mood"])
+        # Leaving the loft makes chat aware he is gone, not standing in front of her.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        self.assertIn("Isaac is NOT in the loft right now", world_sim.build_chat_loft_context(server.db))
+        world_sim.note_chat(server.db, "bye")
+        with server.db() as c:
+            self.assertIn("terminal", c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0])
+        # UI hooks: visible avatar chip, bigger tap target, touch fallback, item use as Isaac.
+        js = _src(ROOT, "static", "app.js")
+        for needle in ("worldPresenceChip", "Tap the floor to walk as Isaac", "handleWorldTap", "touchend", "Isaac · you", "use_appliance"):
+            self.assertIn(needle, js)
+        self.assertIn("worldPresenceChip", _src(ROOT, "static", "index.html"))
+        self.assertIn("loft-stage-chip", _src(ROOT, "static", "app.css"))
 
 
 class TestGraciePrime(unittest.TestCase):

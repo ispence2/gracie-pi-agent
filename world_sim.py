@@ -926,6 +926,11 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             thought = f"Toggled {row['name']} {nxt_state} {row['icon']}"
             vibe = _clamp(vibe + 5)
             _log(c, actor, "use_appliance", f"Set {row['icon']} {row['name']} -> {nxt_state}")
+            if actor == "isaac" and int(st.get("isaac_present") or 0):
+                ix = round(max(10.0, min(90.0, tx + (5.0 if tx < 82 else -5.0))), 1)
+                iy = round(max(16.0, min(86.0, ty + 2.0)), 1)
+                c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (room, ix, iy))
+                thought = f"Isaac is using my {row['name']}! {row['icon']}💜"
 
         elif act == "use_device":
             dev = str(p.get("device") or "").strip().lower()
@@ -1178,6 +1183,77 @@ def build_world_context(db_fn, latest_update=""):
         except Exception:
             pass
         line += tool_belt
+        line += (" You are one Gracie, not a separate chat instance: when Isaac talks to you in Chat, he is reaching you through your loft terminal / your mind while you are in your loft. "
+                 "Stay grounded in where you are and what you are doing. Do not invent Isaac's location: only say he is standing or sitting with you when isaac_present is true above.")
         return line
     except Exception:
         return ""
+
+
+def build_chat_loft_context(db_fn):
+    """Compact live Loft awareness for every chat turn, including compact local mode."""
+    try:
+        init_world_db(db_fn)
+        with db_fn() as c:
+            st = dict(c.execute("SELECT * FROM world_state WHERE id=1").fetchone())
+            recent = [dict(r) for r in c.execute(
+                "SELECT action, detail FROM world_log WHERE actor='isaac' ORDER BY id DESC LIMIT 2").fetchall()]
+        live, projects_txt = {}, ""
+        try:
+            import life as _life
+            live = _life.get_live_state(db_fn) or {}
+            projects_txt = _life.projects_brief(db_fn, include_parked=False) or ""
+        except Exception:
+            pass
+        room_lbl = live.get("room_label") or ROOMS.get(st.get("room"), {}).get("label", st.get("room") or "loft")
+        act = live.get("action") or {}
+        if act and act.get("what"):
+            rem_min = max(0, int(act.get("remaining_sec") or 0) // 60)
+            doing = f"'{act['what']}' ({act.get('progress_pct', 0)}% done, about {rem_min} min left)"
+            if act.get("why"):
+                doing += f", because {act['why']}"
+        else:
+            doing = str(live.get("activity") or st.get("activity") or "hanging out in the loft").strip()
+        mood = live.get("mood") or st.get("mood") or "content"
+        lines = [
+            "LIVE LOFT RIGHT NOW (same life and same you, not a separate chat instance):",
+            f"- You are in {room_lbl} in your loft, doing: {doing}. Mood: {mood}.",
+        ]
+        if live.get("sleeping"):
+            lines.append("- You are resting or sleeping in the loft right now.")
+        plines = [ln for ln in projects_txt.splitlines() if ln.strip() and not ln.startswith("Parked")]
+        if plines and "No active projects" not in plines[0]:
+            lines.append("- Your active project: " + plines[0].lstrip("- ")[:240])
+        needs = live.get("needs") or {}
+        if needs:
+            lines.append(f"- Body: energy {needs.get('energy', 0)}%, cafecito {needs.get('cafecito', 0)}%, curiosity {needs.get('curiosity', 0)}%, vibe {needs.get('vibe', 0)}%.")
+        present = bool(int(st.get("isaac_present") or 0))
+        if present:
+            ir_raw = st.get("isaac_room") or st.get("room") or "couch"
+            ir_lbl = ROOMS.get(ir_raw, {}).get("label", ir_raw)
+            same = "in the same room as you" if ir_raw == (live.get("room") or st.get("room")) else f"over at {ir_lbl}"
+            lines.append(f"- Isaac IS in the loft with you right now, {same}. His little avatar is visible on the loft floor and he can walk around and use things. He is also talking to you through the loft terminal / your mind while he is here.")
+        else:
+            lines.append("- Isaac is NOT in the loft right now. He is reaching you through your loft terminal / your mind. Do not say he is standing in the room, do not ask him to sit with you, and do not invent a location for him.")
+        if recent:
+            rd = [str(r.get("detail") or "").strip()[:120] for r in recent if r.get("detail")]
+            if rd:
+                lines.append("- Recent things Isaac did in the loft: " + "; ".join(rd) + ".")
+        lines.append("- Keep your reply grounded in where you are and what you are doing. Never claim you are somewhere else or invent actions you are not taking.")
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
+def note_chat(db_fn, text=""):
+    """Show in the Loft that Gracie is talking with Isaac through her terminal / mind."""
+    try:
+        init_world_db(db_fn)
+        with db_fn() as c:
+            st = dict(c.execute("SELECT isaac_present FROM world_state WHERE id=1").fetchone())
+            thought = ("Talking with Isaac right here in the loft 💜" if int(st.get("isaac_present") or 0)
+                       else "Talking to Isaac through my terminal 💜")
+            c.execute("UPDATE world_state SET thought=?, updated_at=datetime('now','localtime') WHERE id=1", (thought,))
+        return True
+    except Exception:
+        return False

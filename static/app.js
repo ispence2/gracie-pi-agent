@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.7.0";
+  var APP_VERSION = "6.7.1";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -3314,7 +3314,7 @@
     return null;
   }
   var _wData = null, _wRaf = 0, _wPoll = 0, _wGx = 54, _wGy = 74, _wIx = 62, _wIy = 74, _wBound = false, _wActive = false;
-  var _wLastDraw = 0, _wFetching = false, _wClockTxt = "", _wClockAt = 0;
+  var _wLastDraw = 0, _wFetching = false, _wLocalAt = 0, _wClockTxt = "", _wClockAt = 0;
   // v6.3.0: only touch the World cards when their HTML really changed
   function setWorldHtml(el, html) { if (!el || el._wH === html) return; el._wH = html; el.innerHTML = html; }
   var _wLighting = {
@@ -3330,6 +3330,7 @@
     api("/api/world/interact", { method: "POST", body: payload }).then(function (d) {
       if (d && d.ok) {
         _wData = d;
+        _wLocalAt = Date.now();
         _wMicroDx = 0; _wMicroDy = 0;
         renderWorldCards();
         if (okMsg) toast(okMsg);
@@ -3343,7 +3344,13 @@
     api("/api/world").then(function (d) {
       _wFetching = false;
       if (!d || !d.ok) return;
-      if (!_wData && d.state) { _wGx = Number(d.state.x) || 54; _wGy = Number(d.state.y) || 74; _wIx = Number(d.state.isaac_x) || 62; _wIy = Number(d.state.isaac_y) || 74; }
+      // Do not let an older in-flight poll overwrite a fresh tap / action result.
+      if (Date.now() - _wLocalAt < 1200) return;
+      if (!_wData && d.state) {
+        _wGx = Number(d.state.x) || 54; _wGy = Number(d.state.y) || 74;
+        _wIx = d.state.isaac_x != null ? Number(d.state.isaac_x) : 62;
+        _wIy = d.state.isaac_y != null ? Number(d.state.isaac_y) : 74;
+      }
       _wData = d;
       renderWorldCards();
     }).catch(function () { _wFetching = false; });
@@ -3361,6 +3368,21 @@
     if (mBtn) mBtn.textContent = st.music_on ? "🎵 Synth: ON" : "🔇 Synth: OFF";
     var vBtn = $("#wBtnVisit");
     if (vBtn) vBtn.textContent = st.isaac_present ? "🚪 Head Out" : "🚪 Come Over";
+    var chip = $("#worldPresenceChip");
+    if (chip) {
+      if (st.isaac_present) {
+        var irLbl = (rooms[st.isaac_room] && rooms[st.isaac_room].label) || st.isaac_room || (rooms[st.room] && rooms[st.room].label) || "";
+        chip.innerHTML = '<i class="loft-chip-dot"></i><span>Isaac is here' + (irLbl ? ' · ' + esc(irLbl) : '') + '</span>';
+        chip.classList.remove("hidden");
+      } else {
+        chip.classList.add("hidden");
+        chip.innerHTML = "";
+      }
+    }
+    var hint = $("#worldHint");
+    if (hint) hint.textContent = st.isaac_present
+      ? "Tap the floor to walk as Isaac. Tap Gracie, a room, or an item to interact."
+      : "Tap Gracie, any room, or an item to interact live — or tap Come Over to step inside.";
 
     var sc = $("#worldStatsCard");
     if (sc) {
@@ -3694,30 +3716,49 @@
       var ity = Number(st.isaac_y != null ? st.isaac_y : _wGy + 2);
       if (!isFinite(_wIx)) _wIx = itx;
       if (!isFinite(_wIy)) _wIy = ity;
-      _wIx += (itx - _wIx) * 0.10;
-      _wIy += (ity - _wIy) * 0.10;
+      _wIx += (itx - _wIx) * 0.12;
+      _wIy += (ity - _wIy) * 0.12;
       var ixPx = (_wIx / 100) * W, iyPx = (_wIy / 100) * H;
-      var ibob = Math.sin(t * 3.1 + 1.2) * 2.2;
-      ctx.fillStyle = "rgba(0,0,0,0.42)";
-      ctx.beginPath(); ctx.ellipse(ixPx, iyPx + 24, 15, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+      var ibob = Math.sin(t * 3.1 + 1.2) * 2.4;
+      var iHalo = ctx.createRadialGradient(ixPx, iyPx + ibob, 4, ixPx, iyPx + ibob, 44);
+      iHalo.addColorStop(0, "rgba(96,165,250,0.46)");
+      iHalo.addColorStop(1, "rgba(96,165,250,0)");
+      ctx.fillStyle = iHalo;
+      ctx.beginPath(); ctx.arc(ixPx, iyPx + ibob, 42, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "rgba(0,0,0,0.48)";
+      ctx.beginPath(); ctx.ellipse(ixPx, iyPx + 28, 20, 7, 0, 0, Math.PI * 2); ctx.fill();
       var iSpr = getWorldSprite("isaac_idle");
       if (iSpr) {
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(iSpr, ixPx - 24, iyPx - 32 + ibob, 48, 48);
+        ctx.drawImage(iSpr, ixPx - 28, iyPx - 36 + ibob, 56, 56);
       } else {
         ctx.fillStyle = "#2563eb";
-        ctx.beginPath(); ctx.roundRect(ixPx - 12, iyPx - 2 + ibob, 24, 22, 8); ctx.fill();
+        ctx.beginPath(); ctx.roundRect(ixPx - 16, iyPx - 2 + ibob, 32, 28, 11); ctx.fill();
+        ctx.strokeStyle = "rgba(147,197,253,0.85)"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(ixPx - 16, iyPx - 2 + ibob, 32, 28, 11); ctx.stroke();
         ctx.fillStyle = "#18181b";
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 15 + ibob, 14, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 17 + ibob, 19, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#8d5524";
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 12 + ibob, 12, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 14 + ibob, 15.5, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#18181b";
-        ctx.beginPath(); ctx.arc(ixPx - 4, iyPx - 13 + ibob, 1.9, 0, Math.PI * 2); ctx.arc(ixPx + 4, iyPx - 13 + ibob, 1.9, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = "#fde68a"; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 9.5 + ibob, 3.4, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+        ctx.beginPath(); ctx.arc(ixPx - 5.2, iyPx - 15 + ibob, 2.2, 0, Math.PI * 2); ctx.arc(ixPx + 5.2, iyPx - 15 + ibob, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = "#fde68a"; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 11 + ibob, 4.2, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
       }
-      ctx.font = "600 10px system-ui"; ctx.fillStyle = "rgba(191,219,254,0.92)";
-      ctx.fillText("Isaac", ixPx - 13, iyPx + 36);
+      // Phone-friendly name tag so Isaac's avatar is easy to spot on the loft floor.
+      ctx.font = "700 13px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "left";
+      var itag = "Isaac · you";
+      var itw = ctx.measureText(itag).width + 14;
+      var itx0 = Math.max(4, Math.min(W - itw - 4, ixPx - itw / 2));
+      var ity0 = Math.min(H - 22, iyPx + 31);
+      ctx.fillStyle = "rgba(30,64,175,0.94)";
+      ctx.beginPath(); ctx.roundRect(itx0, ity0, itw, 19, 9); ctx.fill();
+      ctx.strokeStyle = "rgba(147,197,253,0.75)"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(itx0, ity0, itw, 19, 9); ctx.stroke();
+      ctx.fillStyle = "#eff6ff";
+      ctx.fillText(itag, itx0 + 7, ity0 + 13.5);
+      ctx.textAlign = "center";
       ctx.font = "14px system-ui";
       ctx.fillText("💜", (gxPx + ixPx) / 2 - 6, Math.min(gyPx, iyPx) - 24 - ((t * 14) % 18));
     }
@@ -3744,20 +3785,50 @@
     _wBound = true;
     var cv = $("#worldCanvas");
     if (cv) {
-      cv.addEventListener("click", function (ev) {
+      var wTapAt = 0, wTouchStart = null;
+      var handleWorldTap = function (clientX, clientY) {
         var r = cv.getBoundingClientRect();
-        var px = ((ev.clientX - r.left) / r.width) * 100;
-        var py = ((ev.clientY - r.top) / r.height) * 100;
+        if (!r.width || !r.height) return;
+        var px = ((clientX - r.left) / r.width) * 100;
+        var py = ((clientY - r.top) / r.height) * 100;
+        px = Math.max(0, Math.min(100, px)); py = Math.max(0, Math.min(100, py));
         _wRipples.push({ x: (px / 100) * cv.width, y: (py / 100) * cv.height, t: performance.now() * 0.001 });
+        var st = (_wData && _wData.state) || {};
+        var isaacHere = !!st.isaac_present;
         var dist = Math.hypot(px - _wGx, py - _wGy);
         var hitItem = null;
         ((_wData && _wData.items) || []).forEach(function (it) {
-          if (!hitItem && Math.hypot(px - Number(it.x), py - Number(it.y)) < 7.5) hitItem = it;
+          if (!hitItem && Math.hypot(px - Number(it.x), py - Number(it.y)) < 8.5) hitItem = it;
         });
-        if (dist < 11) worldInteract("tap_gracie", {}, "Tapped Gracie 💜");
-        else if (hitItem) worldInteract("move_to", { x: Math.round(Number(hitItem.x)), y: Math.round(Number(hitItem.y)) }, (hitItem.icon || "✨") + " " + hitItem.name + (hitItem.note ? " — " + hitItem.note : ""));
-        else worldInteract("move_to", { x: Math.round(px), y: Math.round(py) });
+        if (dist < 11) {
+          worldInteract("tap_gracie", {}, "Tapped Gracie 💜");
+        } else if (hitItem) {
+          if (isaacHere) worldInteract("use_appliance", { id: Number(hitItem.id) }, (hitItem.icon || "✨") + " " + hitItem.name + " toggled");
+          else worldInteract("move_to", { x: Math.round(Number(hitItem.x)), y: Math.round(Number(hitItem.y)) }, (hitItem.icon || "✨") + " " + hitItem.name + (hitItem.note ? " — " + hitItem.note : ""));
+        } else {
+          worldInteract("move_to", { x: Math.round(px), y: Math.round(py) });
+        }
+      };
+      cv.addEventListener("click", function (ev) {
+        if (Date.now() - wTapAt < 450) return;
+        wTapAt = Date.now();
+        handleWorldTap(ev.clientX, ev.clientY);
       });
+      // Explicit touch fallback keeps tap-to-move reliable in iOS standalone PWAs.
+      cv.addEventListener("touchstart", function (ev) {
+        var t0 = ev.changedTouches && ev.changedTouches[0];
+        wTouchStart = t0 ? { x: t0.clientX, y: t0.clientY } : null;
+      }, { passive: true });
+      cv.addEventListener("touchend", function (ev) {
+        var t0 = ev.changedTouches && ev.changedTouches[0];
+        if (!t0 || !wTouchStart) return;
+        var dx = t0.clientX - wTouchStart.x, dy = t0.clientY - wTouchStart.y;
+        wTouchStart = null;
+        if (Math.hypot(dx, dy) > 14) return; // scrolling, not a tap
+        if (Date.now() - wTapAt < 450) return;
+        wTapAt = Date.now();
+        handleWorldTap(t0.clientX, t0.clientY);
+      }, { passive: true });
     }
     var bMore = $("#wBtnMore"), morePan = $("#worldMore");
     if (bMore && morePan) bMore.addEventListener("click", function () {
