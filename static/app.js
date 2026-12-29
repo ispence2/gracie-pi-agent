@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.7.1";
+  var APP_VERSION = "6.7.5";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -902,6 +902,54 @@
       "<p>iOS then reconnects Tailscale by itself, so Gracie and your apps just open. The Tailscale app only needs to stay installed.</p></details>";
     $("#tailnetBox").innerHTML = html;
   }
+  function updateTime(ts) {
+    if (!ts) return "";
+    try { return new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
+    catch (e) { return ""; }
+  }
+  function renderUpdate(u) {
+    var box = $("#updateCard"), modeEl = $("#updateMode");
+    if (!box || !u) return;
+    var mode = u.mode || "paused";
+    var dot = mode === "timer" || mode === "built-in" ? "ok" : mode === "paused" ? "warn" : "bad";
+    if (modeEl) modeEl.textContent = "v" + (u.version || APP_VERSION) + " · " + (u.mode_label || "Updates");
+    var html = '<div class="row"><div class="row-main"><div class="row-l">' + esc(u.mode_label || "Updates") +
+      '</div><div class="row-sub" style="white-space:normal">' + esc(u.message || "") +
+      '</div></div><span class="status"><span class="dot ' + dot + ' inline"></span>' + esc(u.branch || (u.is_git ? "git" : "folder")) + "</span></div>";
+    var last = u.last_error || u.last_result;
+    if (last) {
+      html += '<div class="row"><div class="row-main"><div class="row-l">Last check</div><div class="row-sub" style="white-space:normal">' +
+        esc(last) + (u.last_check ? " · " + esc(updateTime(u.last_check)) : "") + "</div></div></div>";
+    }
+    if (u.running || u.restarting) {
+      html += '<div class="row"><div class="row-main"><div class="row-l">' + (u.restarting ? "Restarting Gracie…" : "Updating Gracie…") +
+        '</div><div class="row-sub">Tests, database backup, then restart. This can take a minute.</div></div></div>';
+    }
+    var can = u.can_run && !u.running && !u.restarting;
+    html += '<div class="row"><div class="row-main"><div class="row-sub" style="white-space:normal">' +
+      esc(u.run_reason || "Manual check: pulls main, runs tests, backs up the database, then restarts.") +
+      '</div></div><button type="button" class="btn small gold" id="updateNowBtn"' + (can ? "" : " disabled") + ">" +
+      (u.running || u.restarting ? "Updating…" : "Update now") + "</button></div>";
+    box.innerHTML = html;
+    if (u.version && u.version !== APP_VERSION) loadHealth();
+  }
+  function loadUpdate(silent) {
+    clearTimeout(state.updatePoll);
+    return api("/api/update").then(function (u) {
+      renderUpdate(u);
+      if (u && (u.running || u.restarting)) {
+        state.updatePoll = setTimeout(function () { if (state.tab === "system") loadUpdate(true); }, 3000);
+      }
+      return u;
+    }).catch(function (e) {
+      var box = $("#updateCard");
+      if (box) box.innerHTML = '<div class="row"><span class="muted">Checking updates…</span></div>';
+      if (!silent) toast("Update status failed: " + e.message);
+      if (state.tab === "system") {
+        state.updatePoll = setTimeout(function () { if (state.tab === "system") loadUpdate(true); }, 3000);
+      }
+    });
+  }
   function loadSystem(silent) {
     var btn = $("#refreshBtn"); if (!silent) btn.style.opacity = ".4";
     var pv = Promise.all([api("/api/vitals"), api("/api/ollama")]).then(function (r) {
@@ -932,10 +980,18 @@
     }).catch(function (e) { if (!silent) toast("Vitals failed: " + e.message); });
     var pa = api("/api/apps").then(renderApps).catch(function (e) { $("#appsList").innerHTML = '<div class="row"><span class="muted">Couldn\'t check apps: ' + esc(e.message) + "</span></div>"; });
     var pt = api("/api/tailscale").then(renderTailnet).catch(function (e) { $("#tailnetBox").innerHTML = '<div class="foot-note">Couldn\'t read Tailscale: ' + esc(e.message) + "</div>"; });
-    return Promise.all([pv, pa, pt]).then(function () { btn.style.opacity = ""; });
+    var pu = loadUpdate(true);
+    return Promise.all([pv, pa, pt, pu]).then(function () { btn.style.opacity = ""; });
   }
   $("#view-system").addEventListener("click", function (e) {
-    var l = e.target.closest("[data-logs]"), r = e.target.closest("[data-restart]");
+    var l = e.target.closest("[data-logs]"), r = e.target.closest("[data-restart]"), up = e.target.closest("#updateNowBtn");
+    if (up) {
+      if (!confirm("Update Gracie now? She runs the tests, backs up the database, then restarts.")) return;
+      up.disabled = true; up.textContent = "Starting…";
+      api("/api/update/run", { method: "POST", body: {} })
+        .then(function (j) { toast(j.message || "Update started."); loadUpdate(true); })
+        .catch(function (e2) { toast(e2.message || "Update failed"); loadUpdate(true); });
+    }
     if (l) openLogs(l.dataset.logs);
     if (r) {
       var n = r.dataset.restart;
@@ -3334,6 +3390,9 @@
         _wMicroDx = 0; _wMicroDy = 0;
         renderWorldCards();
         if (okMsg) toast(okMsg);
+        // Her reaction may arrive a moment later; poll twice so the bubble updates quickly.
+        window.setTimeout(fetchWorld, 1800);
+        window.setTimeout(fetchWorld, 3800);
       }
     }).catch(function (e) { toast("Loft error: " + (e && e.message ? e.message : "failed")); });
   }
@@ -3436,10 +3495,15 @@
     var ib = $("#worldItemsBox");
     if (ib) {
       var items = _wData.items || [];
+      var isaacHereNow = !!(_wData.state && _wData.state.isaac_present);
       setWorldHtml(ib, '<div class="loft-sec-head"><span class="loft-eyebrow">In her loft</span><span class="loft-count">' + items.length + '</span></div>' +
         '<div class="card loft-items">' + (items.length ? items.map(function (it) {
-          return '<div class="loft-item"><div class="loft-item-icon">' + esc(it.icon || "✨") + '</div><div class="loft-item-body"><div class="loft-item-title">' + esc(it.name || "Item") + '<span class="loft-room-tag">' + esc(it.room || "loft") + '</span></div>' +
-            (it.note ? '<div class="loft-item-note">' + esc(it.note) + '</div>' : '') + '</div><button type="button" class="loft-item-rm w-rm-item" data-id="' + esc(it.id) + '" title="Tidy up" aria-label="Tidy up ' + esc(it.name || "item") + '">×</button></div>';
+          var usedBy = it.used_by === "both" ? "Gracie & Isaac are here" : (it.used_by === "gracie" ? "Gracie is using it" : (it.used_by === "isaac" ? "Isaac is using it" : ""));
+          var fnLbl = it.function_label || "";
+          return '<div class="loft-item' + (usedBy ? ' in-use' : '') + '"><div class="loft-item-icon">' + esc(it.icon || "✨") + '</div><div class="loft-item-body"><div class="loft-item-title">' + esc(it.name || "Item") + '<span class="loft-room-tag">' + esc(it.room || "loft") + '</span>' + (fnLbl ? '<span class="loft-item-fn">' + esc(fnLbl) + '</span>' : '') + '</div>' +
+            (it.note ? '<div class="loft-item-note">' + esc(it.note) + '</div>' : '') + (usedBy ? '<div class="loft-item-used">● ' + esc(usedBy) + '</div>' : '') + '</div>' +
+            (isaacHereNow ? '<button type="button" class="loft-item-use w-use-item" data-id="' + esc(it.id) + '" title="Use ' + esc(it.name || "item") + '" aria-label="Use ' + esc(it.name || "item") + '">Use</button>' : '') +
+            '<button type="button" class="loft-item-rm w-rm-item" data-id="' + esc(it.id) + '" title="Tidy up" aria-label="Tidy up ' + esc(it.name || "item") + '">×</button></div>';
         }).join("") : '<div class="loft-empty">No items yet.</div>') + '</div>');
     }
 
@@ -3585,21 +3649,6 @@
       }
     });
 
-    // Drawn 2D Appliances: Dual Monitors on Desk, Steaming Espresso Machine, Spinning Vinyl Turntable
-    ctx.fillStyle = "#1e1b4b"; ctx.fillRect(54, 166, 46, 28); ctx.strokeStyle = "#8b5cf6"; ctx.lineWidth = 1.5; ctx.strokeRect(54, 166, 46, 28);
-    ctx.fillStyle = "#0f172a"; ctx.fillRect(108, 170, 38, 24); ctx.strokeStyle = "#f59e0b"; ctx.strokeRect(108, 170, 38, 24);
-    // Espresso steam particles on Cafecito Bar
-    ctx.fillStyle = "rgba(255,255,255,0.22)";
-    for (var sti = 0; sti < 3; sti++) {
-      ctx.beginPath(); ctx.arc(604 + Math.sin(t * 2 + sti) * 4, 170 - ((t * 14 + sti * 11) % 24), 3, 0, Math.PI * 2); ctx.fill();
-    }
-    // Spinning Vinyl Record on Synth Deck
-    ctx.save(); ctx.translate(206, 368); ctx.rotate(st.music_on ? t * 2.4 : 0);
-    ctx.fillStyle = "#09090b"; ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = "#a78bfa"; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 1.4); ctx.stroke();
-    ctx.fillStyle = "#f59e0b"; ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
-
     // Live Glowing Amber Nixie Tube Wall Clock (renders real Georgia ET time once Gracie crafts nixie_clock!)
     var hasNixie = ((_wData && _wData.items) || []).some(function (it) { return it.sprite_key === "nixie_clock" || /nixie|clock/i.test(it.name || ""); });
     if (hasNixie) {
@@ -3621,34 +3670,79 @@
       ctx.shadowBlur = 0;
     }
 
-    // Live Animated CRT TV Screen when TV is ON
-    if (st.tv_on) {
-      ctx.fillStyle = "#090d1a";
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.roundRect(458, 308, 62, 42, 6); ctx.fill(); ctx.stroke();
-      // Animated scanlines / retro glow
-      for (var tvl = 0; tvl < 5; tvl++) {
-        ctx.fillStyle = tvl % 2 ? "rgba(56,189,248,0.35)" : "rgba(167,139,250,0.35)";
-        ctx.fillRect(463, 314 + tvl * 6 + ((t * 8) % 3), 52, 2.5);
-      }
-      ctx.fillStyle = "#bae6fd"; ctx.font = "600 9px monospace";
-      ctx.fillText("TV LIVE", 470, 344);
-    }
-
-    // Render Keepsakes & Placed Furniture (uses /sprites/<sprite_key>.png if present, else crisp emoji)
+    // Render real furniture & appliances at their own spots. Used items glow and show who is there.
     ctx.imageSmoothingEnabled = false;
     var items = (_wData && _wData.items) || [];
     ctx.font = "20px system-ui, sans-serif";
+    ctx.textAlign = "center";
     items.slice(0, 18).forEach(function (it) {
       var px = (Number(it.x) / 100) * W, py = (Number(it.y) / 100) * H;
-      var spr = getWorldSprite(it.sprite_key);
-      if (spr) ctx.drawImage(spr, px - 16, py - 16, 32, 32);
-      else ctx.fillText(it.icon || "✨", px - 10, py + 8);
+      var sk = String(it.sprite_key || "");
+      var spr = getWorldSprite(sk);
+      if (it.used_by) {
+        ctx.save();
+        ctx.strokeStyle = it.used_by === "isaac" ? "rgba(96,165,250,0.88)" : (it.used_by === "both" ? "rgba(244,114,182,0.9)" : "rgba(167,139,250,0.9)");
+        ctx.fillStyle = it.used_by === "isaac" ? "rgba(96,165,250,0.15)" : "rgba(139,92,246,0.17)";
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(px, py + 8, 24, 12, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+      if (spr) {
+        ctx.drawImage(spr, px - 16, py - 16, 32, 32);
+      } else if (sk === "crt_tv" || it.function === "tv") {
+        ctx.save();
+        ctx.fillStyle = "#090d1a"; ctx.strokeStyle = st.tv_on ? "#38bdf8" : "rgba(148,163,184,0.55)"; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.roundRect(px - 28, py - 17, 56, 34, 6); ctx.fill(); ctx.stroke();
+        if (st.tv_on) {
+          for (var tvl = 0; tvl < 4; tvl++) {
+            ctx.fillStyle = tvl % 2 ? "rgba(56,189,248,0.4)" : "rgba(167,139,250,0.4)";
+            ctx.fillRect(px - 23, py - 12 + tvl * 6 + ((t * 8) % 3), 46, 2.5);
+          }
+          ctx.fillStyle = "#bae6fd"; ctx.font = "600 8px monospace"; ctx.fillText("TV LIVE", px, py + 15);
+        } else {
+          ctx.fillStyle = "rgba(148,163,184,0.75)"; ctx.font = "600 8px monospace"; ctx.fillText("TV", px, py + 4);
+        }
+        ctx.restore();
+      } else if (sk === "desk_terminal" || sk === "ultrawide_rig" || it.function === "terminal") {
+        ctx.save();
+        ctx.fillStyle = "#10122a"; ctx.strokeStyle = it.used_by ? "#34d399" : "#8b5cf6"; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.roundRect(px - 22, py - 14, 44, 26, 5); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = it.used_by ? "rgba(52,211,153,0.7)" : "rgba(139,92,246,0.55)";
+        ctx.fillRect(px - 17, py - 8 + ((t * 14) % 6), 22, 2); ctx.fillRect(px - 17, py - 2 + ((t * 9) % 4), 30, 2);
+        ctx.fillStyle = "#c4b5fd"; ctx.fillRect(px - 8, py + 12, 16, 3);
+        ctx.restore();
+      } else if (sk === "turntable") {
+        ctx.save();
+        ctx.translate(px, py); ctx.rotate(st.music_on ? t * 2.4 : 0);
+        ctx.fillStyle = "#09090b"; ctx.beginPath(); ctx.arc(0, 0, 16, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = "#a78bfa"; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(0, 0, 11, 0, Math.PI * 1.4); ctx.stroke();
+        ctx.fillStyle = "#f59e0b"; ctx.beginPath(); ctx.arc(0, 0, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.fillText(it.icon || "✨", px, py + 7);
+      }
+      if (sk === "espresso_machine" || it.function === "coffee") {
+        if (it.used_by || /brew|ready/i.test(String(it.state || ""))) {
+          ctx.save(); ctx.fillStyle = "rgba(255,255,255,0.32)";
+          for (var sti = 0; sti < 3; sti++) {
+            ctx.beginPath(); ctx.arc(px + Math.sin(t * 2 + sti) * 4, py - 12 - ((t * 14 + sti * 11) % 20), 2.4, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+      if (it.used_by) {
+        ctx.save();
+        ctx.font = "600 10px system-ui, sans-serif";
+        ctx.fillStyle = it.used_by === "isaac" ? "#bfdbfe" : (it.used_by === "both" ? "#fbcfe8" : "#ddd6fe");
+        ctx.fillText(it.used_by === "both" ? "Gracie + Isaac" : (it.used_by === "isaac" ? "Isaac" : "Gracie"), px, py - 21);
+        ctx.restore();
+      }
     });
+    ctx.textAlign = "left";
 
     var gxPx = (_wGx / 100) * W, gyPx = (_wGy / 100) * H;
-    var bob = Math.sin(t * 3.4) * 3.5;
+    var gPose = String(st.gracie_pose || "");
+    var bob = (gPose === "sit" || gPose === "lie") ? 0 : Math.sin(t * 3.4) * 3.5;
 
     var moodStr = String((_wData && _wData.mood) || "content").toLowerCase();
     var hCol = /flirty|affectionate|loving|warm/.test(moodStr) ? "244,114,182" : (/pissed|annoyed|fiery/.test(moodStr) ? "245,158,11" : (/sleepy|tired|dream/.test(moodStr) ? "56,189,248" : "139,92,246"));
@@ -3661,6 +3755,9 @@
     ctx.fillStyle = "rgba(0,0,0,0.45)";
     ctx.beginPath(); ctx.ellipse(gxPx, gyPx + 24, 16, 6, 0, 0, Math.PI * 2); ctx.fill();
 
+    ctx.save();
+    if (gPose === "lie") { ctx.translate(gxPx, gyPx + 6); ctx.rotate(-0.42); ctx.scale(1.02, 0.86); ctx.translate(-gxPx, -gyPx); }
+    else if (gPose === "sit") { ctx.translate(gxPx, gyPx + 3); ctx.scale(0.95, 0.84); ctx.translate(-gxPx, -gyPx); }
     var gSpr = getWorldSprite("gracie_idle");
     if (gSpr) {
       ctx.imageSmoothingEnabled = false;
@@ -3680,7 +3777,7 @@
     } else {
       ctx.beginPath(); ctx.arc(gxPx - 4.5, gyPx - 13 + bob, 2, 0, Math.PI * 2); ctx.arc(gxPx + 4.5, gyPx - 13 + bob, 2, 0, Math.PI * 2); ctx.fill();
     }
-    if (/resting|dreaming/i.test(st.activity || "")) {
+    if (/resting|dreaming/i.test(st.activity || "") || gPose === "lie") {
       ctx.font = "600 13px system-ui"; ctx.fillStyle = "rgba(186,230,253,0.85)";
       ctx.fillText("Zzz", gxPx + 16, gyPx - 24 - ((t * 10) % 14));
     } else if (/flirty|affectionate|loving/.test(moodStr)) {
@@ -3692,24 +3789,43 @@
     ctx.strokeStyle = "#c4b5fd"; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(gxPx, gyPx - 14 + bob, 13.5, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
     }
+    ctx.restore();
 
     var thFull = String(st.thought || "Chilling 💜").replace(/\s+/g, " ").trim() || "Chilling 💜";
     ctx.font = "500 13px system-ui, -apple-system, sans-serif";
-    var thChars = Array.from(thFull).slice(0, 44);
-    var th = thChars.join("");
-    while (thChars.length > 1 && ctx.measureText(th + "…").width > 276) {
-      thChars.pop();
-      th = thChars.join("").replace(/\s+$/, "") + "…";
+    ctx.textAlign = "left";
+    var thWords = Array.from(thFull).slice(0, 150).join("").split(" ");
+    var thLines = [], thCur = "";
+    for (var twi = 0; twi < thWords.length; twi++) {
+      var cand = thCur ? thCur + " " + thWords[twi] : thWords[twi];
+      if (!thCur || ctx.measureText(cand).width <= 276) {
+        thCur = cand;
+      } else {
+        thLines.push(thCur);
+        thCur = thWords[twi];
+      }
+      if (thLines.length >= 3) break;
     }
-    var bw = Math.min(300, ctx.measureText(th).width + 24);
+    if (thCur && thLines.length < 3) thLines.push(thCur);
+    if (!thLines.length) thLines.push("…");
+    if (thLines.join(" ").split(" ").length < thWords.length) {
+      var tLast = thLines[thLines.length - 1];
+      while (tLast.length > 1 && ctx.measureText(tLast + "…").width > 276) tLast = tLast.slice(0, -1);
+      thLines[thLines.length - 1] = tLast.replace(/\s+$/, "") + "…";
+    }
+    var thMaxW = 0;
+    thLines.forEach(function (ln) { thMaxW = Math.max(thMaxW, ctx.measureText(ln).width); });
+    var bw = Math.min(300, thMaxW + 24);
+    var bLineH = 16;
+    var bh = 14 + thLines.length * bLineH;
     var bx = Math.max(12, Math.min(W - bw - 12, gxPx - bw / 2));
-    var by = Math.max(14, gyPx - 66 + bob);
+    var by = Math.max(14, gyPx - bh - 34 + bob);
     ctx.fillStyle = "rgba(15,12,28,0.92)";
     ctx.strokeStyle = pal.rim;
     ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.roundRect(bx, by, bw, 28, 12); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 12); ctx.fill(); ctx.stroke();
     ctx.fillStyle = "#f5f3ff";
-    ctx.fillText(th, bx + 12, by + 18);
+    thLines.forEach(function (ln, li) { ctx.fillText(ln, bx + 12, by + 18 + li * bLineH); });
 
     if (st.isaac_present) {
       var itx = Number(st.isaac_x != null ? st.isaac_x : Math.min(90, _wGx + 9));
@@ -3719,7 +3835,8 @@
       _wIx += (itx - _wIx) * 0.12;
       _wIy += (ity - _wIy) * 0.12;
       var ixPx = (_wIx / 100) * W, iyPx = (_wIy / 100) * H;
-      var ibob = Math.sin(t * 3.1 + 1.2) * 2.4;
+      var iPose = String(st.isaac_pose || "");
+      var ibob = (iPose === "sit" || iPose === "lie") ? 0 : Math.sin(t * 3.1 + 1.2) * 2.4;
       var iHalo = ctx.createRadialGradient(ixPx, iyPx + ibob, 4, ixPx, iyPx + ibob, 44);
       iHalo.addColorStop(0, "rgba(96,165,250,0.46)");
       iHalo.addColorStop(1, "rgba(96,165,250,0)");
@@ -3727,6 +3844,9 @@
       ctx.beginPath(); ctx.arc(ixPx, iyPx + ibob, 42, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "rgba(0,0,0,0.48)";
       ctx.beginPath(); ctx.ellipse(ixPx, iyPx + 28, 20, 7, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.save();
+      if (iPose === "lie") { ctx.translate(ixPx, iyPx + 6); ctx.rotate(-0.42); ctx.scale(1.02, 0.86); ctx.translate(-ixPx, -iyPx); }
+      else if (iPose === "sit") { ctx.translate(ixPx, iyPx + 3); ctx.scale(0.95, 0.84); ctx.translate(-ixPx, -iyPx); }
       var iSpr = getWorldSprite("isaac_idle");
       if (iSpr) {
         ctx.imageSmoothingEnabled = false;
@@ -3745,6 +3865,7 @@
         ctx.strokeStyle = "#fde68a"; ctx.lineWidth = 1.8;
         ctx.beginPath(); ctx.arc(ixPx, iyPx - 11 + ibob, 4.2, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
       }
+      ctx.restore();
       // Phone-friendly name tag so Isaac's avatar is easy to spot on the loft floor.
       ctx.font = "700 13px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "left";
@@ -3798,12 +3919,14 @@
         var dist = Math.hypot(px - _wGx, py - _wGy);
         var hitItem = null;
         ((_wData && _wData.items) || []).forEach(function (it) {
-          if (!hitItem && Math.hypot(px - Number(it.x), py - Number(it.y)) < 8.5) hitItem = it;
+          if (hitItem) return;
+          var idx = (px - Number(it.x)) * cv.width / 100, idy = (py - Number(it.y)) * cv.height / 100;
+          if (Math.hypot(idx, idy) < 32) hitItem = it;
         });
         if (dist < 11) {
           worldInteract("tap_gracie", {}, "Tapped Gracie 💜");
         } else if (hitItem) {
-          if (isaacHere) worldInteract("use_appliance", { id: Number(hitItem.id) }, (hitItem.icon || "✨") + " " + hitItem.name + " toggled");
+          if (isaacHere) worldInteract("use_appliance", { id: Number(hitItem.id) }, (hitItem.function_label || "Use") + ": " + (hitItem.name || "item"));
           else worldInteract("move_to", { x: Math.round(Number(hitItem.x)), y: Math.round(Number(hitItem.y)) }, (hitItem.icon || "✨") + " " + hitItem.name + (hitItem.note ? " — " + hitItem.note : ""));
         } else {
           worldInteract("move_to", { x: Math.round(px), y: Math.round(py) });
@@ -3867,6 +3990,13 @@
     });
     var ib = $("#worldItemsBox");
     if (ib) ib.addEventListener("click", function (ev) {
+      var useBtn = ev.target && ev.target.closest ? ev.target.closest(".w-use-item") : null;
+      if (useBtn) {
+        var iid = Number(useBtn.getAttribute("data-id"));
+        var useIt = ((_wData && _wData.items) || []).filter(function (x) { return Number(x.id) === iid; })[0] || {};
+        worldInteract("use_appliance", { id: iid }, (useIt.function_label || "Use") + ": " + (useIt.name || "item"));
+        return;
+      }
       var btn = ev.target && ev.target.closest ? ev.target.closest(".w-rm-item") : null;
       if (!btn) return;
       worldInteract("remove_item", { id: Number(btn.getAttribute("data-id")) }, "Tidied up item");

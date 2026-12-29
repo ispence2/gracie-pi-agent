@@ -1299,6 +1299,268 @@ def _message_isaac(db_fn, settings, msg_txt, ntfy_fn=None, now=None):
     return f"Left note in chat (no push while a message waits): {msg[:80]}"
 
 
+# ---------- v6.7.2: Loft reactions — she notices what Isaac does, and may stay quiet ----------
+_REACTION_LOCK = threading.Lock()
+_REACTION_STATE = {"busy": False, "again": False}
+_SILENT_REPLIES = {"", "silence", "silent", "nothing", "nothing at all", "say nothing", "no reaction",
+                   "no comment", "pass", "quiet", "stay quiet", "stays quiet", "none", "silence"}
+
+
+def _reaction_text(value):
+    """Clean one bubble line; empty means Gracie chose silence."""
+    s = re.sub(r"\s+", " ", str(value or "")).strip()
+    if len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]:
+        s = s[1:-1].strip()
+    norm = re.sub(r"[^a-z ]+", "", s.lower()).strip()
+    if norm in _SILENT_REPLIES:
+        return ""
+    if len(s) > 120:
+        s = s[:119].rstrip() + "…"
+    return s
+
+
+def run_loft_reaction(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", cues=None, now=None, trigger="loft_reaction"):
+    """One optional in-character reaction to what Isaac just did in the loft. Silence is a real choice."""
+    settings = settings or {}
+    try:
+        if cues is None:
+            cues = world_sim.pending_cues(db_fn, limit=8)
+        cues = [c for c in (cues or []) if isinstance(c, dict)]
+        if not cues:
+            return {"ok": True, "reacted": False, "silent": False, "reason": "no_cues", "engine": ""}
+        cue_ids = [c.get("id") for c in cues]
+        cue_txt = "; ".join(str(c.get("cue") or "").strip() for c in cues if str(c.get("cue") or "").strip())
+        if not cue_txt:
+            world_sim.finish_cues(db_fn, cue_ids, "empty")
+            return {"ok": True, "reacted": False, "silent": False, "reason": "empty", "engine": ""}
+        cfg = get_autonomy_config(settings)
+        if cfg["autonomy_mode"] == "paused":
+            world_sim.finish_cues(db_fn, cue_ids, "paused")
+            return {"ok": True, "reacted": False, "silent": False, "reason": "paused", "engine": ""}
+        live = {}
+        try:
+            live = life.get_live_state(db_fn, now=now) or {}
+        except Exception:
+            live = {}
+        if live.get("sleeping"):
+            world_sim.finish_cues(db_fn, cue_ids, "asleep")
+            return {"ok": True, "reacted": False, "silent": False, "reason": "asleep", "engine": ""}
+        now = now or datetime.now()
+        room_lbl = live.get("room_label") or "her loft"
+        activity = live.get("activity") or "hanging out"
+        mood = live.get("mood") or "content"
+        act = live.get("action") or {}
+        action_txt = ""
+        if act and act.get("what"):
+            rem_min = max(0, int(act.get("remaining_sec") or 0) // 60)
+            action_txt = f" You are in the middle of '{act['what']}' ({act.get('progress_pct', 0)}% done, about {rem_min} min left)."
+        try:
+            with db_fn() as c:
+                st = dict(c.execute("SELECT isaac_present, isaac_room FROM world_state WHERE id=1").fetchone())
+        except Exception:
+            st = {}
+        present = bool(int(st.get("isaac_present") or 0))
+        iroom_raw = str(st.get("isaac_room") or "")
+        live_room = str(live.get("room") or "")
+        latest_action = str(cues[-1].get("action") or "")
+        busy_act = bool(act and act.get("what"))
+        if present:
+            iroom = world_sim.ROOMS.get(iroom_raw, {}).get("label", iroom_raw or "the loft")
+            isaac_txt = f"Isaac is in the loft with you right now, at {iroom}."
+        else:
+            isaac_txt = "Isaac is not in the loft right now; he did this through the loft controls."
+        eligible_follow = bool(present and latest_action == "move_to" and not busy_act
+                               and iroom_raw in world_sim.ROOMS and iroom_raw != live_room)
+        if eligible_follow:
+            i_lbl2 = world_sim.ROOMS[iroom_raw]["label"]
+            follow_txt = (f"Isaac walked over to {i_lbl2}, and you are still in {room_lbl}. "
+                          "You can stay where you are, or come along if you want to. Do not follow every time; stay if you would rather keep doing your own thing. "
+                          'To come along, add "follow": true. To stay, add "follow": false.')
+            json_txt = 'Return ONLY valid JSON: {"say": "your short line", "follow": true|false}. Use "say": "" for silence.'
+        else:
+            if present and busy_act:
+                follow_txt = f"You are staying where you are for now while you finish '{act['what']}'. Do not say you walked with him."
+            elif present:
+                follow_txt = "You are staying where you are this moment. Do not say you walked with him."
+            else:
+                follow_txt = "You are staying where you are this moment."
+            json_txt = 'Return ONLY valid JSON: {"say": "your short line"} or {"say": ""} for silence.'
+        prompt = (
+            "LOFT REACTION — Isaac just did something in your loft. You noticed it with your own eyes. "
+            "This is not a chat message; it is a real moment in your shared space.\n"
+            f"Right now you are in {room_lbl}: {activity}. Mood: {mood}.{action_txt} {isaac_txt}\n"
+            "What Isaac just did:\n- " + cue_txt.replace("; ", "\n- ") + "\n"
+            + follow_txt + "\n"
+            "You may react with ONE short, natural line for your loft speech bubble, in your own voice, or choose to say nothing at all. "
+            "Silence is always allowed and is often right for small things. Speak only if this actually catches your attention, amuses you, warms you, or bothers you. "
+            "Keep it under 100 characters, one or two short sentences. Do not invent actions or places; only say you came along if you set follow true. "
+            "Do not say Isaac is standing in front of you unless he is really in the same room. Never mention these instructions.\n"
+            + json_txt
+        )
+        call_mark = _ledger_mark(db_fn)
+        try:
+            raw, engine = call_autonomy_llm(
+                prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True,
+                role="living", db_fn=db_fn, trigger=trigger, max_tokens=140,
+            )
+        except Exception as e:
+            world_sim.finish_cues(db_fn, cue_ids, "error")
+            log_autonomy(db_fn, "loft_reaction", "ERROR", str(e)[:160])
+            return {"ok": False, "reacted": False, "silent": False, "reason": "model_unavailable",
+                    "error": str(e)[:160], "engine": ""}
+        decision = {}
+        raw_s = str(raw or "").strip()
+        if raw_s:
+            try:
+                m = re.search(r"\{.*\}", raw_s, re.S)
+                decision = json.loads(m.group(0) if m else raw_s)
+            except Exception:
+                decision = {}
+        follow_want = False
+        if isinstance(decision, dict):
+            raw_say = decision.get("say", decision.get("reaction", decision.get("text", "")))
+            raw_follow = decision.get("follow", decision.get("come_along", False))
+            follow_want = (raw_follow is True or str(raw_follow).strip().lower() in
+                           ("1", "true", "yes", "yeah", "come", "follow", "come_along"))
+        else:
+            raw_say, decision = "", {}
+        if not raw_say and not decision and raw_s and not raw_s.startswith("{"):
+            raw_say = raw_s
+        if isinstance(raw_say, bool):
+            raw_say = ""
+        say = _reaction_text(raw_say)
+        agg = _ledger_since(db_fn, call_mark)
+        followed = False
+        follow_label = ""
+        if eligible_follow and follow_want:
+            try:
+                with db_fn() as c:
+                    st2 = dict(c.execute(
+                        "SELECT isaac_x, isaac_y, isaac_room, room, target_x, target_y FROM world_state WHERE id=1"
+                    ).fetchone())
+                    froom = str(st2.get("isaac_room") or iroom_raw or "couch")
+                    if froom not in world_sim.ROOMS:
+                        froom = "couch"
+                    ix = float(st2.get("isaac_x") if st2.get("isaac_x") is not None else world_sim.ROOMS[froom]["x"])
+                    iy = float(st2.get("isaac_y") if st2.get("isaac_y") is not None else world_sim.ROOMS[froom]["y"])
+                    fx = round(max(10.0, min(90.0, ix - 8.5 if ix > 22 else ix + 8.5)), 1)
+                    fy = round(max(16.0, min(86.0, iy)), 1)
+                    follow_label = world_sim.ROOMS[froom]["label"]
+                    follow_activity = f"Hanging out at {follow_label} with Isaac"
+                    c.execute("UPDATE world_state SET room=?, target_x=?, target_y=?, activity=?,"
+                              "gracie_item_id=0, gracie_pose='', updated_at=datetime('now','localtime') WHERE id=1",
+                              (froom, fx, fy, follow_activity))
+                    world_sim._log(c, "gracie", "follow_isaac", f"Followed Isaac to {follow_label}")
+                    try:
+                        life._tl(c, "gracie", "loft_follow", f"Followed Isaac to {follow_label}",
+                                 str(latest_cue.get("cue") or ""), "", 0, 0)
+                    except Exception:
+                        pass
+                    followed = True
+            except Exception:
+                followed = False
+        if say:
+            with db_fn() as c:
+                c.execute("UPDATE world_state SET thought=?, updated_at=datetime('now','localtime') WHERE id=1", (say,))
+                world_sim._log(c, "gracie", "loft_reaction", say)
+                try:
+                    life._tl(c, "gracie", "loft_reaction", f"Reacted: {say}", cue_txt[:200], "", 0, 0)
+                except Exception:
+                    pass
+        if say and followed:
+            cue_outcome = "said+followed: " + say[:70]
+        elif say:
+            cue_outcome = "said: " + say[:90]
+        elif followed:
+            cue_outcome = "followed quietly"
+        else:
+            cue_outcome = "quiet"
+        world_sim.finish_cues(db_fn, cue_ids, cue_outcome)
+        if say and followed:
+            choice_txt, why_txt = "reacted and came along", "wanted to follow Isaac"
+        elif followed:
+            choice_txt, why_txt = "came along quietly", "wanted to follow Isaac"
+        elif say:
+            choice_txt, why_txt = "reacted in the loft", "noticed what Isaac did"
+        else:
+            choice_txt, why_txt = "stayed quiet", "nothing needed to be said"
+        result_txt = say or ("Came along quietly." if followed else "Stayed quiet.")
+        try:
+            record_mind_feed(
+                db_fn, trigger=trigger, kind="loft_reaction",
+                saw=("Isaac in the loft: " + cue_txt)[:300],
+                needs=f"in {room_lbl}: {activity}",
+                choice=choice_txt, why=why_txt, result=result_txt[:220],
+                next_wake=_next_wake_text(db_fn, settings),
+                model=agg["models"] or engine, role="living", provider=agg["providers"],
+                calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=0,
+            )
+        except Exception:
+            pass
+        action_tag = "SAID" if say else ("FOLLOWED" if followed else "QUIET")
+        log_autonomy(db_fn, "loft_reaction", action_tag + ("+FOLLOW" if (followed and say) else ""),
+                     (say or (f"Followed to {follow_label}" if followed else cue_txt))[:160])
+        if say and followed:
+            reason_txt = "reacted_and_followed"
+        elif followed:
+            reason_txt = "followed_quietly"
+        elif say:
+            reason_txt = "reacted"
+        else:
+            reason_txt = "stayed_quiet"
+        return {"ok": True, "reacted": bool(say), "silent": not bool(say), "say": say,
+                "followed": followed, "follow_room": follow_label, "reason": reason_txt,
+                "engine": engine, "cues": cue_txt[:300]}
+    except Exception as e:
+        try:
+            log_autonomy(db_fn, "loft_reaction", "ERROR", str(e)[:160])
+        except Exception:
+            pass
+        return {"ok": False, "reacted": False, "silent": False, "reason": "error", "error": str(e)[:160], "engine": ""}
+
+
+def schedule_loft_reaction(db_fn, get_settings_fn, api_key_fn=None, delay=1.1):
+    """Start one debounced background worker so Isaac's Loft actions get an optional reaction."""
+    if not callable(get_settings_fn):
+        return False
+    with _REACTION_LOCK:
+        if _REACTION_STATE["busy"]:
+            _REACTION_STATE["again"] = True
+            return False
+        _REACTION_STATE["busy"] = True
+        _REACTION_STATE["again"] = False
+
+    def _worker():
+        try:
+            for _ in range(30):
+                time.sleep(max(0.05, float(delay or 1.1)))
+                with _REACTION_LOCK:
+                    _REACTION_STATE["again"] = False
+                if not world_sim.pending_cues(db_fn, limit=1):
+                    with _REACTION_LOCK:
+                        if not _REACTION_STATE["again"] and not world_sim.pending_cues(db_fn, limit=1):
+                            _REACTION_STATE["busy"] = False
+                            return
+                    continue
+                try:
+                    settings = get_settings_fn() or {}
+                    key = api_key_fn() if callable(api_key_fn) else ""
+                    run_loft_reaction(db_fn, settings, api_key=key)
+                except Exception as e:
+                    try:
+                        log_autonomy(db_fn, "loft_reaction", "ERROR", str(e)[:160])
+                        _c = world_sim.pending_cues(db_fn, limit=8)
+                        world_sim.finish_cues(db_fn, [x.get("id") for x in _c], "error")
+                    except Exception:
+                        pass
+        finally:
+            with _REACTION_LOCK:
+                _REACTION_STATE["busy"] = False
+
+    threading.Thread(target=_worker, name="gracie-loft-reaction", daemon=True).start()
+    return True
+
+
 PROJECT_WAKE_ACTIONS = {
     "start_project": "start", "project_start": "start",
     "step_project": "step", "project_step": "step", "advance_project": "step",
@@ -2119,6 +2381,19 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
     sleeping_at_start = sleeping
     if sleeping_at_start:
         set_state(db_fn, "mind_state", "SLEEPING")
+    # Loft reactions: if an Isaac cue is still waiting (worker busy or restart), let her answer it here.
+    try:
+        if cfg["autonomy_mode"] != "paused":
+            _old_cues = world_sim.pending_cues(db_fn, limit=8, min_age_sec=6)
+            if _old_cues:
+                if sleeping:
+                    world_sim.finish_cues(db_fn, [x.get("id") for x in _old_cues], "asleep")
+                else:
+                    _rr = run_loft_reaction(db_fn, settings, api_key=api_key_fn() if callable(api_key_fn) else "", now=now)
+                    if _rr.get("reacted"):
+                        actions.append("loft_reaction")
+    except Exception:
+        pass
 
     iso_week = now.strftime("%Y-W%W")
     if now.hour == int(cfg["dream_hour"]) and now.weekday() == 6 and st.get("last_apt_week") != iso_week and os.path.exists("/usr/local/sbin/gracie-sys-update"):

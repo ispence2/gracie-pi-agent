@@ -626,6 +626,7 @@ def begin_sleep(db_fn, until="", now=None):
             (stamp, str(until or "")[:80]),
         )
         _tl(c, "body", "sleep", "Fell asleep", str(until or "")[:200], st.get("mood") or "calm", 0, 0, at=stamp)
+    world_sim.set_sleep_occupancy(db_fn, True)
     return {"ok": True, "already": False, "sleep_started_at": stamp, "until": str(until or "")}
 
 
@@ -674,6 +675,7 @@ def end_sleep(db_fn, now=None):
             (stamp, update),
         )
         _tl(c, "body", "wake", "Woke up", update, st.get("mood") or "content", 0, 0, at=stamp)
+    world_sim.set_sleep_occupancy(db_fn, False)
     return update
 
 
@@ -717,14 +719,27 @@ def reflex_tick(db_fn, now=None):
                 kind, thought = "stretch", "A small stretch feels good."
             else:
                 kind, thought = "sip", "A sip of water, then I can choose again."
+        # Keep a brand-new Loft reaction visible for a bit instead of covering it with a reflex line.
+        shown_thought = thought
+        try:
+            rrow = c.execute(
+                "SELECT done_at FROM loft_cues WHERE done_at != '' AND outcome LIKE 'said:%' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            rdt = _parse(rrow["done_at"] or "") if rrow else None
+            if rdt and (now - rdt).total_seconds() < 45:
+                fresh = str(st.get("thought") or "").strip()
+                if fresh:
+                    shown_thought = fresh
+        except Exception:
+            pass
         c.execute(
             "UPDATE world_state SET last_reflex_at=?, reflex_count=?, last_reflex_kind=?, thought=?, "
             "updated_at=datetime('now','localtime') WHERE id=1",
-            (stamp, count + 1, kind, thought),
+            (stamp, count + 1, kind, shown_thought),
         )
-        _tl(c, "reflex", kind, thought, (it or {}).get("what") or "", mood,
+        _tl(c, "reflex", kind, shown_thought, (it or {}).get("what") or "", mood,
             int((it or {}).get("project_id") or 0), 0, at=stamp)
-    return {"ok": True, "kind": kind, "thought": thought, "action_kept": it["id"] if it else None, "cloud_calls": 0}
+    return {"ok": True, "kind": kind, "thought": shown_thought, "action_kept": it["id"] if it else None, "cloud_calls": 0}
 
 
 def start_body_clock(db_fn, interval_sec=1):

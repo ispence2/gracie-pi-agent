@@ -11,6 +11,7 @@
 set -uo pipefail
 
 REPO_DIR="${GRACIE_REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+SELF_RESTART="${GRACIE_SELF_RESTART:-0}"
 SERVICE="${GRACIE_SERVICE:-gracie}"
 MIND_SERVICE="${GRACIE_MIND_SERVICE:-gracie-mind}"
 BRANCH="${GRACIE_BRANCH:-main}"
@@ -26,6 +27,7 @@ log() { echo "[gracie-update] $(date '+%F %T') $*"; }
 REPORTED_ERROR=0
 report_error() {
   [ "$REPORTED_ERROR" = "1" ] && return 0
+  [ "${GRACIE_UPDATE_QUIET:-0}" = "1" ] && return 0
   REPORTED_ERROR=1
   local db=""
   if declare -F env_value >/dev/null 2>&1; then
@@ -182,6 +184,15 @@ if [ "$BEFORE" = "$REMOTE" ]; then
     MIND_INSTALLED=0
     if mind_unit_loaded; then
       MIND_INSTALLED=1
+    fi
+    if [ "$SELF_RESTART" = "1" ]; then
+      if [ "$MIND_INSTALLED" = "1" ]; then
+        restart_mind || fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
+      fi
+      log "stale app restart handed to running server; expected v$EXPECTED_VERSION"
+      exit 10
+    fi
+    if [ "$MIND_INSTALLED" = "1" ]; then
       restart_mind || fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
     fi
     restart_service || fail "could not restart $SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
@@ -228,6 +239,20 @@ fi
 EXPECTED_VERSION="$(expected_version)"
 MIND_INSTALLED=0
 if mind_unit_loaded; then MIND_INSTALLED=1; fi
+# Server-managed update: the parent process re-execs into the new code after this exits 10.
+# This path needs no sudo for the app service and no terminal.
+if [ "$SELF_RESTART" = "1" ]; then
+  if [ "$MIND_INSTALLED" = "1" ]; then
+    if ! restart_mind; then
+      rollback "$BEFORE"
+      fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
+    fi
+  else
+    log "$MIND_SERVICE is not installed yet; $SERVICE inline fallback will cover until setup runs"
+  fi
+  log "update prepared; asking running server to restart into v$EXPECTED_VERSION"
+  exit 10
+fi
 if [ "$MIND_INSTALLED" = "1" ]; then
   if ! restart_mind; then
     rollback "$BEFORE"
