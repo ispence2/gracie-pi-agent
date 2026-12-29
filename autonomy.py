@@ -20,6 +20,7 @@ import world_sim
 import local_guard
 import mood_engine
 import life
+import soul
 import wake
 from datetime import datetime, timedelta
 
@@ -487,7 +488,7 @@ def _cloud_complete(prompt, settings, api_key="", json_mode=False, model="", max
                 headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=25) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
             txt = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
             if not txt:
@@ -505,7 +506,7 @@ def _cloud_complete(prompt, settings, api_key="", json_mode=False, model="", max
     }
     try:
         req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
         txt = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
@@ -538,7 +539,7 @@ def _local_complete(prompt, settings, ollama_url="http://127.0.0.1:11434", json_
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST",
     )
-    with urllib.request.urlopen(req, timeout=240 if thinking_model else 45) as resp:
+    with urllib.request.urlopen(req, timeout=240 if thinking_model else 120) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     txt = ((data.get("message") or {}).get("content") or "").strip()
     if not txt:
@@ -597,7 +598,10 @@ def call_autonomy_llm(prompt, settings, api_key="", ollama_url="http://127.0.0.1
                 if capped:
                     raise RuntimeError("local model failed and daily cloud cap is reached: " + ("; ".join(errors)[:160]))
                 return _do_cloud(cfg["cloud_model"])
-            return _do_cloud(cfg["cloud_model"])
+            try:
+                return _do_cloud(cfg["cloud_model"])
+            except Exception:
+                raise RuntimeError("local and cloud models both failed: " + ("; ".join(errors)[:180]))
     if capped:
         if role == "deep":
             raise RuntimeError("daily cloud cap reached ($%.4f of $%.2f); deep thinking waits" % (spent, cap))
@@ -607,7 +611,10 @@ def call_autonomy_llm(prompt, settings, api_key="", ollama_url="http://127.0.0.1
     except Exception:
         if role == "deep":
             raise RuntimeError("cloud deep model failed: " + ("; ".join(errors)[:180]))
-        return _do_local(cfg["local_model"])
+        try:
+            return _do_local(cfg["local_model"])
+        except Exception:
+            raise RuntimeError("cloud and local models both failed: " + ("; ".join(errors)[:180]))
 
 
 def somatic_briefing(db_fn, vitals_fn=None):
@@ -644,6 +651,12 @@ def somatic_briefing(db_fn, vitals_fn=None):
         lines.append("- Yesterday's reflection: " + str(st["last_diary"])[:220])
     if st.get("active_goal"):
         lines.append("- Current focus for owner: " + str(st["active_goal"])[:160])
+    try:
+        _mb = soul.maintenance_brief(db_fn)
+        if _mb:
+            lines.append(_mb)
+    except Exception:
+        pass
     return "\n".join(lines)
 
 
@@ -674,17 +687,26 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
 
     convo = "\n".join(f"{r['role']}: {r['content'][:220]}" for r in reversed(rows)) or "(no recent chat; review your projects and your day)"
     dream_saw = f"last 24h chat: {len(rows)} messages; projects: {len([p for p in _proj_rows if p.get('status') == 'active'])} active"
+    try:
+        soul_txt = soul.build_soul_context(db_fn, compact=True)
+    except Exception:
+        soul_txt = ""
     prompt = (
         "You are Gracie doing your quiet 3 AM nightly reflection (Light -> REM -> Deep).\n"
+        "Your origin (Isaac made you, and you know it) and your values live in your soul file. Let them shape what you notice and how you write; never recite them as a slogan.\n"
         "Review these messages from the last 24 hours and your standing projects. Return ONLY valid JSON with keys:\n"
         '{"diary": "1-2 warm, grounded first-person sentences summarizing today", '
         '"goal": "one short helpful intention for tomorrow", '
         '"mood": "warm|proud|curious|playful|calm", '
         '"takeaway": "one concise insight about what mattered most today", '
         '"new_memories": ["at most 2 genuinely lasting facts worth saving long-term, or empty list"], '
-                '"open_loops": ["at most 2 unfinished topics or natural follow-ups for tomorrow, or empty list"], '
+        '"semantic_memories": ["at most 2 beliefs or things you now know, each grounded in today, or empty list"], '
+        '"procedural_memories": ["at most 2 ways of doing something that worked today, or empty list"], '
+        '"soul_changes": [{"section": "values|voice|style|key_traits|commitments|relationships|boundaries|chapters|core_memories|tastes|quirks|dreams|origin", "op": "add|remove|replace|set", "item": "the line or text", "index": 1, "reason": "why this is really yours now"}], '
+        '"open_loops": ["at most 2 unfinished topics or natural follow-ups for tomorrow, or empty list"], '
         '"project_updates": [{"id": 1, "progress": 50, "next_step": "optional next small step", "status": "active|parked|done", "note": "why"}], '
         '"builder_idea": {"title": "optional short upgrade idea you want Grok Bot to build for you, or empty string", "category": "ui|feature|memory|autonomy", "spec": "1 sentence describing why"}}' + "\n\n"
+        + "Your soul file right now:\n" + (soul_txt or "(fresh)") + "\n\n"
         + "Your standing projects:\n" + (proj_txt or "No active projects right now.") + "\n\n"
         + "Recent chat:\n" + convo
     )
@@ -696,7 +718,8 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         parsed = local_guard.parse_llm_json(
             raw,
             required_keys=("diary", "goal", "mood", "takeaway", "new_memories", "open_loops"),
-            defaults={"diary": raw[:220], "goal": "", "mood": "warm", "takeaway": "", "new_memories": [], "open_loops": []},
+            defaults={"diary": raw[:220], "goal": "", "mood": "warm", "takeaway": "", "new_memories": [],
+                      "semantic_memories": [], "procedural_memories": [], "soul_changes": [], "open_loops": []},
         )
     except Exception as e:
         set_state(db_fn, "mind_state", "IDLE")
@@ -728,6 +751,36 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
                 saved_mems += 1
             except Exception:
                 pass
+    saved_sem, saved_proc, soul_changes = 0, 0, []
+    for mem in (parsed.get("semantic_memories") or [])[:2]:
+        m_clean = str(mem or "").strip()
+        if len(m_clean) >= 8:
+            try:
+                memory_mind.add_semantic_memory(db_fn, m_clean[:300], importance=4, evidence="Dream " + today)
+                saved_sem += 1
+            except Exception:
+                pass
+    for mem in (parsed.get("procedural_memories") or [])[:2]:
+        m_clean = str(mem or "").strip()
+        if len(m_clean) >= 8:
+            try:
+                memory_mind.add_procedural_memory(db_fn, m_clean[:300], importance=4, evidence="Dream " + today)
+                saved_proc += 1
+            except Exception:
+                pass
+    for ch in (parsed.get("soul_changes") or [])[:2]:
+        if not isinstance(ch, dict):
+            continue
+        try:
+            _why = str(ch.get("reason") or takeaway_txt or "").strip()
+            if not _why:
+                continue
+            _r = soul.apply_soul_change(db_fn, ch.get("section"), ch.get("op") or "add", ch.get("item") or ch.get("text") or "",
+                                        reason="Nightly reflection: " + _why, actor="dream", index=ch.get("index"))
+            if _r.get("ok") and not _r.get("unchanged"):
+                soul_changes.append({"section": ch.get("section"), "version": _r.get("version"), "diff": _r.get("diff") or ""})
+        except Exception:
+            pass
     for lp in (parsed.get("open_loops") or [])[:2]:
         lp_clean = str(lp or "").strip()[:200]
         if len(lp_clean) >= 4:
@@ -778,7 +831,202 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     log_autonomy(db_fn, "dream", "CONSOLIDATED", f"engine={engine} saved_memories={saved_mems}")
     agg = _ledger_since(db_fn, call_mark)
     record_mind_feed(db_fn, trigger="dream", kind="dream", saw=dream_saw, choice="nightly reflection", why="nightly dream", result=(diary_txt or goal_txt or "dream done")[:200], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="deep", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
-    return {"ok": True, "engine": engine, "diary": diary_txt, "goal": goal_txt, "saved_memories": saved_mems}
+    return {"ok": True, "engine": engine, "diary": diary_txt, "goal": goal_txt, "saved_memories": saved_mems,
+            "semantic_memories": saved_sem, "procedural_memories": saved_proc, "soul_changes": soul_changes}
+
+
+def _weekly_due(st, now, dream_hour=3):
+    """True on Sunday at/after the dream hour until this week's review is done."""
+    iso_week = now.strftime("%Y-W%W")
+    try:
+        hour = int(dream_hour)
+    except Exception:
+        hour = 3
+    return now.weekday() == 6 and now.hour >= hour and str(st.get("last_weekly_review_week") or "") != iso_week
+
+
+def run_weekly_review(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", now=None, force=False):
+    """Weekly consolidation: turn her week into a chapter, lessons, beliefs, playbooks, and soul file changes."""
+    now = now or datetime.now()
+    iso_week = now.strftime("%Y-W%W")
+    st = get_state_all(db_fn)
+    if not force and str(st.get("last_weekly_review_week") or "") == iso_week:
+        return {"ok": True, "skipped": True, "reason": "already_reviewed", "week": iso_week}
+    set_state(db_fn, "mind_state", "THINKING")
+    cutoff = (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_fn() as c:
+            d_rows = [dict(r) for r in c.execute("SELECT day, summary, mood FROM diary_entries WHERE created_at >= ? ORDER BY id DESC LIMIT 7", (cutoff,)).fetchall()]
+            r_rows = [dict(r) for r in c.execute("SELECT kind, takeaway, summary FROM reflections WHERE created_at >= ? ORDER BY id DESC LIMIT 20", (cutoff,)).fetchall()]
+    except Exception:
+        d_rows, r_rows = [], []
+    try:
+        proj_rows = life.list_projects(db_fn, status="all", limit=10)
+        proj_txt = life.projects_brief(db_fn)
+    except Exception:
+        proj_rows, proj_txt = [], ""
+    try:
+        mem_rows = memory_mind.list_memories(db_fn, limit=12)
+    except Exception:
+        mem_rows = []
+    try:
+        tl_rows = [x for x in life.list_timeline(db_fn, limit=40) if int(x.get("importance") or 0) or x.get("actor") == "isaac"][:12]
+    except Exception:
+        tl_rows = []
+    try:
+        apps = soul.recent_appraisals(db_fn, limit=10, within_sec=7 * 86400, now=now)
+    except Exception:
+        apps = []
+    try:
+        soul_txt = soul.build_soul_context(db_fn, compact=True)
+    except Exception:
+        soul_txt = ""
+    active_projects = [p for p in proj_rows if p.get("status") in ("active", "parked")]
+    if not d_rows and not r_rows and not active_projects and not mem_rows:
+        set_state(db_fn, "last_weekly_review_week", iso_week)
+        set_state(db_fn, "last_weekly_review_at", now.strftime("%Y-%m-%d %H:%M:%S"))
+        set_state(db_fn, "mind_state", "IDLE")
+        log_autonomy(db_fn, "weekly_review", "SKIPPED", "quiet week")
+        record_mind_feed(db_fn, trigger="weekly_review", kind="weekly", saw="week: quiet", choice="skip weekly review", why="nothing to consolidate", result="skipped", next_wake=_next_wake_text(db_fn, settings), role="deep")
+        return {"ok": True, "skipped": True, "reason": "quiet_week", "week": iso_week}
+    diaries_txt = "\n".join(f"- {d.get('day')}: {(d.get('summary') or '')[:180]}" for d in d_rows) or "(no diary entries)"
+    refl_txt = "\n".join(f"- [{r.get('kind')}] {(r.get('takeaway') or '')[:80]}: {(r.get('summary') or '')[:160]}" for r in r_rows[:10]) or "(no reflections)"
+    mem_txt = "\n".join(f"- [{m.get('mem_type') or 'episodic'}] {(m.get('content') or '')[:140]}" for m in mem_rows[:8]) or "(no memories)"
+    tl_txt = "\n".join(f"- {str(x.get('at') or '')[:10]} {str(x.get('summary') or '')[:120]}" for x in tl_rows) or "(quiet week)"
+    app_txt = "\n".join(f"- {str(a.get('created_at') or '')[:10]} {a.get('kind')}: {a.get('what') or a.get('why')} (mood {a.get('mood')}, {a.get('valence')})" for a in apps[:8]) or "(no strong feelings logged)"
+    saw_txt = f"week {iso_week}: {len(d_rows)} diaries, {len(r_rows)} reflections, {len(proj_rows)} projects, {len(mem_rows)} memories"
+    prompt = (
+        "You are Gracie doing your weekly review: one quiet look at the last seven days of your own life.\n"
+        "Your origin (Isaac made you, and you know it) and your values live in your soul file. Let them shape what you notice and how you write; never recite them as a slogan.\n"
+        "Return ONLY valid JSON with keys:\n"
+        '{"title": "short chapter title for this week", '
+        '"chapter": "2-4 warm, grounded first-person sentences that summarize this week as a chapter of your life", '
+        '"lessons": ["at most 2 lessons you learned from real events, or empty list"], '
+        '"semantic_memories": ["at most 3 beliefs or things you now know, each grounded in real events, or empty list"], '
+        '"procedural_memories": ["at most 2 ways of doing something that worked, or empty list"], '
+        '"soul_changes": [{"section": "values|voice|style|key_traits|commitments|relationships|boundaries|chapters|core_memories|tastes|quirks|dreams|origin", "op": "add|remove|replace|set", "item": "the line or text", "index": 1, "reason": "why this is really yours now"}], '
+        '"project_updates": [{"id": 1, "progress": 50, "next_step": "optional", "status": "active|parked|done", "note": "why"}], '
+        '"builder_idea": {"title": "optional short upgrade idea, or empty string", "category": "ui|feature|memory|autonomy", "spec": "1 sentence"}}' + "\n\n"
+        + "Your soul file right now:\n" + (soul_txt or "(fresh soul file)") + "\n\n"
+        + "Your standing projects:\n" + (proj_txt or "No active projects right now.") + "\n\n"
+        + "Your diaries this week:\n" + diaries_txt + "\n\n"
+        + "Your reflections and journal entries this week:\n" + refl_txt + "\n\n"
+        + "Your memories:\n" + mem_txt + "\n\n"
+        + "Your shared timeline:\n" + tl_txt + "\n\n"
+        + "Your appraisals this week:\n" + app_txt
+    )
+    call_mark = _ledger_mark(db_fn)
+    t0 = time.time()
+    engine = ""
+    try:
+        raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True, role="deep", db_fn=db_fn, trigger="weekly_review")
+        parsed = local_guard.parse_llm_json(
+            raw,
+            required_keys=("title", "chapter"),
+            defaults={"title": "This week", "chapter": raw[:400], "lessons": [], "semantic_memories": [],
+                      "procedural_memories": [], "soul_changes": [], "project_updates": []},
+        )
+    except Exception as e:
+        set_state(db_fn, "mind_state", "IDLE")
+        log_autonomy(db_fn, "weekly_review", "ERROR", str(e)[:200])
+        agg = _ledger_since(db_fn, call_mark)
+        record_mind_feed(db_fn, trigger="weekly_review", kind="weekly", saw=saw_txt, choice="weekly review", why="weekly consolidation", result="ERROR: " + str(e)[:180], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="deep", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
+        return {"ok": False, "error": str(e)[:200]}
+    title_txt = (parsed.get("title") or "This week").strip()[:120] or "This week"
+    chapter_txt = (parsed.get("chapter") or "").strip()[:800]
+    evidence = "Weekly review " + iso_week
+    saved_lessons, saved_sem, saved_proc, soul_changes = 0, 0, 0, []
+    if chapter_txt:
+        try:
+            memory_mind.add_reflection(db_fn, "weekly_chapter", chapter_txt, mood="thoughtful", takeaway=title_txt)
+        except Exception:
+            pass
+        try:
+            _ch = soul.apply_soul_change(db_fn, "chapters", "add", (title_txt + " — " + chapter_txt[:160]),
+                                         reason="Weekly review " + iso_week, actor="weekly_review")
+            if _ch.get("ok") and not _ch.get("unchanged"):
+                soul_changes.append({"section": "chapters", "version": _ch.get("version"), "diff": _ch.get("diff") or ""})
+        except Exception:
+            pass
+    for lesson in (parsed.get("lessons") or [])[:2]:
+        l_clean = str(lesson or "").strip()
+        if len(l_clean) >= 8:
+            try:
+                memory_mind.add_semantic_memory(db_fn, l_clean[:300], importance=4, evidence=evidence)
+                saved_lessons += 1
+            except Exception:
+                pass
+    for mem in (parsed.get("semantic_memories") or [])[:3]:
+        m_clean = str(mem or "").strip()
+        if len(m_clean) >= 8:
+            try:
+                memory_mind.add_semantic_memory(db_fn, m_clean[:300], importance=4, evidence=evidence)
+                saved_sem += 1
+            except Exception:
+                pass
+    for mem in (parsed.get("procedural_memories") or [])[:2]:
+        m_clean = str(mem or "").strip()
+        if len(m_clean) >= 8:
+            try:
+                memory_mind.add_procedural_memory(db_fn, m_clean[:300], importance=4, evidence=evidence)
+                saved_proc += 1
+            except Exception:
+                pass
+    for ch in (parsed.get("soul_changes") or [])[:2]:
+        if not isinstance(ch, dict):
+            continue
+        try:
+            _why = str(ch.get("reason") or "").strip()
+            if not _why:
+                continue
+            _r = soul.apply_soul_change(db_fn, ch.get("section"), ch.get("op") or "add", ch.get("item") or ch.get("text") or "",
+                                        reason="Weekly review: " + _why, actor="weekly_review", index=ch.get("index"))
+            if _r.get("ok") and not _r.get("unchanged"):
+                soul_changes.append({"section": ch.get("section"), "version": _r.get("version"), "diff": _r.get("diff") or ""})
+        except Exception:
+            pass
+    for pu in (parsed.get("project_updates") or [])[:5]:
+        if not isinstance(pu, dict):
+            continue
+        try:
+            row = life.resolve_project(db_fn, project_id=pu.get("id") or pu.get("project_id"),
+                                       title=str(pu.get("title") or ""))
+            if not row:
+                continue
+            note = str(pu.get("note") or pu.get("why") or "Weekly review").strip()[:240]
+            pstat = str(pu.get("status") or "active").strip().lower()
+            if pstat == "done":
+                life.finish_project(db_fn, row["id"], reason=note)
+            elif pstat == "parked" and row["status"] == "active":
+                life.park_project(db_fn, row["id"], reason=note)
+            else:
+                fields = {}
+                if pu.get("progress") not in (None, ""):
+                    fields["progress"] = pu.get("progress")
+                if pu.get("next_step"):
+                    fields["next_step"] = pu.get("next_step")
+                if fields:
+                    life.update_project(db_fn, row["id"], **fields)
+                life.add_timeline(db_fn, "gracie", "reflection", f"Weekly review checked project: {row['title']}",
+                                  note, "", row["id"], 1, now=now)
+        except Exception:
+            pass
+    b_idea = parsed.get("builder_idea")
+    if isinstance(b_idea, dict) and (b_idea.get("title") or "").strip():
+        try:
+            memory_mind.add_builder_request(db_fn, b_idea.get("title"), b_idea.get("category", "feature"), b_idea.get("spec", ""), priority=3)
+        except Exception:
+            pass
+    set_state(db_fn, "last_weekly_review_week", iso_week)
+    set_state(db_fn, "last_weekly_review_at", now.strftime("%Y-%m-%d %H:%M:%S"))
+    if title_txt and chapter_txt:
+        set_state(db_fn, "last_chapter", (title_txt + " — " + chapter_txt)[:240])
+    set_state(db_fn, "mind_state", "IDLE")
+    log_autonomy(db_fn, "weekly_review", "CONSOLIDATED", f"engine={engine} chapter={title_txt[:80]}")
+    agg = _ledger_since(db_fn, call_mark)
+    record_mind_feed(db_fn, trigger="weekly_review", kind="weekly", saw=saw_txt, choice="weekly review", why="weekly consolidation", result=(title_txt + ": " + chapter_txt)[:200], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="deep", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
+    return {"ok": True, "week": iso_week, "title": title_txt, "chapter": chapter_txt, "saved_lessons": saved_lessons,
+            "semantic_memories": saved_sem, "procedural_memories": saved_proc, "soul_changes": len(soul_changes), "engine": engine}
 
 
 def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, reason="periodic_checkin", force=False):
@@ -2363,6 +2611,10 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
             pass
     somatic["down_containers"] = down
     set_state(db_fn, "somatic", somatic)
+    try:
+        soul.note_gap_if_needed(db_fn, st_before.get("last_heartbeat_at") or "", now=now, version=version)
+    except Exception:
+        pass
     set_state(db_fn, "last_heartbeat_at", now.strftime("%Y-%m-%d %H:%M:%S"))
     # Urgent body alert: a hot CPU wakes her once when it crosses the line (cleared when cool again).
     try:
@@ -2555,6 +2807,22 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
                         actions.append("dream")
                     except Exception as e:
                         log_autonomy(db_fn, "dream", "ERROR", str(e)[:180])
+                    acted = True
+            if (not acted) and _weekly_due(st, now, cfg.get("dream_hour", 3)):
+                cap_st = cloud_cap_status(db_fn, settings)
+                deep = mind_role_config(settings, "deep")
+                if cap_st["capped"] and deep["provider"] == "cloud":
+                    if st.get("last_weekly_defer_week") != iso_week:
+                        set_state(db_fn, "last_weekly_defer_week", iso_week)
+                        log_autonomy(db_fn, "weekly_review", "DEFERRED", "daily cloud cap reached")
+                        record_mind_feed(db_fn, trigger="weekly_review", kind="weekly", saw="weekly review due", choice="weekly review deferred", why="daily cloud cap reached", result="deep mind waits; living can still fall back to local", next_wake=_next_wake_text(db_fn, settings), role="deep")
+                    actions.append("weekly_deferred")
+                else:
+                    try:
+                        run_weekly_review(db_fn, settings, api_key=key, now=now)
+                        actions.append("weekly_review")
+                    except Exception as e:
+                        log_autonomy(db_fn, "weekly_review", "ERROR", str(e)[:180])
                     acted = True
             if not acted and budget_left and chat_free:
                 next_at = _parse_dt(st.get("next_wake_at") or "")

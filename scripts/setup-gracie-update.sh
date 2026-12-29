@@ -195,6 +195,7 @@ if [ "$HOST" = "0.0.0.0" ] || [ "$HOST" = "::" ] || [ "$HOST" = "localhost" ]; t
   HOST="127.0.0.1"
 fi
 HEALTH_URL="http://${HOST}:${PORT}/api/health"
+VERSION_URL="${HEALTH_URL%/api/health}/api/version"
 EXPECTED_VERSION="$(python3 - "$REPO_DIR/server.py" <<'PY'
 import re, sys
 try:
@@ -207,10 +208,11 @@ if m:
 PY
 )"
 live_version() {
-  python3 - "$HEALTH_URL" <<'PY'
+  local url="${VERSION_URL:-${HEALTH_URL%/api/health}/api/version}"
+  python3 - "$url" <<'PY'
 import json, sys, urllib.request
 try:
-    with urllib.request.urlopen(sys.argv[1], timeout=2) as r:
+    with urllib.request.urlopen(sys.argv[1], timeout=5) as r:
         print((json.loads(r.read().decode() or "{}") or {}).get("version") or "")
 except Exception:
     pass
@@ -249,18 +251,18 @@ sudo "$SYSTEMCTL" restart "$SERVICE" || die "could not restart $SERVICE; check: 
 if [ -n "$EXPECTED_VERSION" ]; then
   LIVE_VERSION=""
   TRIES=0
-  while [ "$TRIES" -lt 15 ]; do
+  while [ "$TRIES" -lt 20 ]; do
     LIVE_VERSION="$(live_version)"
     if [ "$LIVE_VERSION" = "$EXPECTED_VERSION" ]; then break; fi
     TRIES=$((TRIES + 1))
-    if [ "$TRIES" -lt 15 ]; then sleep 2; fi
+    if [ "$TRIES" -lt 20 ]; then sleep 2; fi
   done
   if [ "$LIVE_VERSION" = "$EXPECTED_VERSION" ]; then
     say "verified: the running app reports v$LIVE_VERSION ($HEALTH_URL)"
   elif [ -n "$LIVE_VERSION" ]; then
     die "the running app reports v$LIVE_VERSION but this repo is v$EXPECTED_VERSION. Another service or process is serving $HEALTH_URL. Find it with: systemctl list-units --type=service | grep -Ei 'gracie|gabriel'; ss -ltnp | grep :$PORT. Then rerun with GRACIE_SERVICE=<its service name>."
   else
-    die "could not read a version from $HEALTH_URL after 30 seconds. Check: systemctl status $SERVICE; journalctl -u $SERVICE -n 50. If the app uses another host or port, set GRACIE_PORT and GRACIE_HOST in .env."
+    die "could not read a version from $VERSION_URL after 40 seconds. Check: systemctl status $SERVICE; journalctl -u $SERVICE -n 50. If the app uses another host or port, set GRACIE_PORT and GRACIE_HOST in .env."
   fi
 fi
 

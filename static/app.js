@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.12.0";
+  var APP_VERSION = "6.13.0";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -5004,18 +5004,38 @@
     if (!wrap) return;
     return api("/api/soul").then(function (d) {
       var st = d.state || {};
+      var sf = d.soul_file || null;
       var cats = d.traits_by_category || {};
       var catKeys = Object.keys(cats).sort();
-      var kindLabels = { journal_self: "About Herself", journal_isaac: "About Isaac", journal_life: "Journal", dream: "3 AM Dream", explore: "Web Rabbit-Hole", chat: "Reflection" };
+      var kindLabels = { journal_self: "About Herself", journal_isaac: "About Isaac", journal_life: "Journal", dream: "3 AM Dream", explore: "Web Rabbit-Hole", chat: "Reflection", weekly_chapter: "Weekly Chapter", reflection: "Reflection" };
       var out = [];
       out.push(
         '<div class="card" style="margin-bottom:14px;border-color:rgba(139,92,246,.32)">' +
           '<div class="row"><strong>Gracie&#39;s Personal Space</strong><span class="mind-pill">READ-ONLY</span></div>' +
-          '<div class="muted" style="font-size:12.5px;margin-top:6px">Her own self-built identity, private journal entries, and thoughts—only Gracie writes here.</div>' +
+          '<div class="muted" style="font-size:12.5px;margin-top:6px">Her own self-built identity, soul file, private journal entries, and thoughts. Only Gracie writes here; you can only read what she leaves open.</div>' +
           (st.active_goal ? '<div style="font-size:13px;margin-top:8px"><strong>Current Focus:</strong> ' + esc(st.active_goal) + '</div>' : '') +
-          '<div class="muted" style="font-size:12px;margin-top:6px">Soul Traits: <strong>' + esc(d.traits_count || 0) + '</strong> · Journal Entries: <strong>' + esc((d.journal || []).length) + '</strong> · State: <strong>' + esc(st.mind_state || "IDLE") + '</strong></div>' +
+          '<div class="muted" style="font-size:12px;margin-top:6px">Soul Traits: <strong>' + esc(d.traits_count || 0) + '</strong> · Soul File: <strong>v' + esc((sf && sf.version) || 1) + '</strong> · Journal: <strong>' + (d.journal_closed ? 'Private' : esc((d.journal || []).length)) + '</strong> · State: <strong>' + esc(st.mind_state || "IDLE") + '</strong></div>' +
         '</div>'
       );
+      if (sf) {
+        var sfParts = [];
+        if (sf.origin) sfParts.push('<div style="font-size:13.5px;line-height:1.5;padding:7px 0;border-top:1px solid rgba(255,255,255,.06)"><strong style="color:#c4b5fd">Origin</strong><div style="margin-top:3px">' + esc(sf.origin) + '</div></div>');
+        if (sf.voice) sfParts.push('<div style="font-size:13px;line-height:1.45;padding:7px 0;border-top:1px solid rgba(255,255,255,.06)"><strong style="color:#c4b5fd">Voice</strong><div style="margin-top:3px">' + esc(sf.voice) + '</div></div>');
+        [["values", "Values"], ["key_traits", "Key Traits"], ["commitments", "Commitments"], ["relationships", "Relationships"], ["boundaries", "Boundaries"], ["chapters", "Chapters"], ["core_memories", "Core Memories"], ["tastes", "Tastes"], ["dreams", "Dreams"], ["quirks", "Quirks"]].forEach(function (pair) {
+          var arr = sf[pair[0]] || [];
+          if (!arr.length) return;
+          sfParts.push('<div style="font-size:13px;line-height:1.45;padding:7px 0;border-top:1px solid rgba(255,255,255,.06)"><strong style="color:#c4b5fd">' + pair[1] + '</strong><div class="muted" style="margin-top:3px">' + arr.map(function (x) { return '· ' + esc(x); }).join('<br>') + '</div></div>');
+        });
+        out.push('<div class="sec-h" style="margin:14px 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Her Soul File</div>');
+        out.push('<div class="card" style="margin-bottom:14px"><div class="row" style="margin-bottom:2px"><strong>Soul File v' + esc(sf.version || 1) + '</strong><span class="muted" style="font-size:11.5px">' + esc((sf.updated_at || "").slice(0, 16)) + '</span></div>' + (sfParts.join("") || '<div class="muted" style="font-size:13px;margin-top:6px">Fresh soul file.</div>') + '</div>');
+      }
+      var mnotes = d.maintenance_notes || [];
+      if (mnotes.length) {
+        out.push('<div class="sec-h" style="margin:14px 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Body &amp; Code Notes</div>');
+        out.push('<div class="card" style="margin-bottom:14px">' + mnotes.map(function (n) {
+          return '<div style="font-size:13px;line-height:1.45;padding:7px 0;border-top:1px solid rgba(255,255,255,.06)"><strong>' + esc(n.title || "Note") + '</strong> <span class="muted" style="font-size:11.5px">' + esc((n.created_at || "").slice(0, 16)) + '</span><div class="muted" style="margin-top:3px">' + esc(n.body || "") + '</div></div>';
+        }).join("") + '</div>');
+      }
       out.push('<div class="sec-h" style="margin:14px 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Her Soul Matrix</div>');
       if (!catKeys.length) {
         out.push('<div class="card muted" style="font-size:13px;margin-bottom:14px">Gracie hasn&#39;t written her first Soul traits yet.</div>');
@@ -5034,14 +5054,16 @@
       }
       out.push('<div class="sec-h" style="margin:18px 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Her Personal Journal</div>');
       var jList = d.journal || [];
-      if (!jList.length) {
-        out.push('<div class="card muted" style="font-size:13px;margin-bottom:14px">No journal entries yet—her 3 AM Dream, web rabbit-holes, and personal thoughts will appear here automatically.</div>');
+      if (d.journal_closed) {
+        out.push('<div class="card muted" style="font-size:13px;margin-bottom:14px">Gracie closed her journal to you right now. She can open it again when she wants.</div>');
+      } else if (!jList.length) {
+        out.push('<div class="card muted" style="font-size:13px;margin-bottom:14px">No journal entries yet—her 3 AM Dream, weekly chapters, web rabbit-holes, and personal thoughts will appear here when she leaves them open.</div>');
       } else {
         jList.forEach(function (je) {
           var lbl = kindLabels[je.kind] || je.kind || "Journal";
           out.push(
             '<div class="card" style="margin-bottom:10px">' +
-              '<div class="row"><span class="mind-pill" style="margin-left:0">' + esc(lbl) + '</span><span class="muted" style="font-size:11.5px">' + esc((je.created_at || "").slice(0, 16)) + '</span></div>' +
+              '<div class="row"><span class="mind-pill" style="margin-left:0">' + esc(lbl) + '</span><span class="muted" style="font-size:11.5px">' + (je.edited ? 'edited · ' : '') + esc((je.created_at || "").slice(0, 16)) + '</span></div>' +
               (je.title ? '<div style="font-size:14px;font-weight:600;margin-top:8px;color:#f3e8ff">' + esc(je.title) + '</div>' : '') +
               '<div style="font-size:13.5px;line-height:1.5;margin-top:6px;white-space:pre-wrap">' + esc(je.body) + '</div>' +
               (je.mood ? '<div class="muted" style="font-size:11.5px;margin-top:6px">Mood: ' + esc(je.mood) + '</div>' : '') +

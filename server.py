@@ -78,7 +78,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.12.0"
+VERSION = "6.13.0"
 LATEST_UPDATE = _readme_release(VERSION)
 
 def _env(key, default=""):
@@ -265,6 +265,13 @@ def init_db():
     autonomy.init_autonomy_db(db)
     memory_mind.init_mind_db(db)
     error_log.init_error_db(db)
+    try:
+        import soul as _soul
+        _soul.init_soul_db(db)
+        _soul.note_update_if_needed(db, VERSION, LATEST_UPDATE,
+                                    backup_dir=os.path.join(os.path.dirname(APP_DIR), "gracie-db-backups"))
+    except Exception:
+        pass
 
 # v2.3.7 / v6.6.1: NSFW mode is still Gracie Prime. It shares the core identity, but never sees Default/Turbo
 # custom instructions, memories or chats; Gracie (Default/Turbo) never sees NSFW chats.
@@ -728,9 +735,20 @@ def container_names():
 
 def _check_container(name):
     name = (name or "").strip()
-    if not CONTAINER_NAME_RE.match(name) or name not in container_names():
-        raise KeyError("no container named %r" % name)
-    return name
+    names = sorted(container_names())
+    if CONTAINER_NAME_RE.match(name) and name in names:
+        return name
+    low = name.lower()
+    for real in names:
+        if real.lower() == low or real.lower().lstrip("/") == low:
+            return real
+    app = "gracie" if os.path.exists("/etc/systemd/system/gracie.service") else "gabriel"
+    if low in ("", "gracie", "gabriel", "self", "me", "own"):
+        raise KeyError(
+            "%s is not a Docker container; my own app runs as the systemd service '%s'. "
+            "Use self_diagnose or get_vitals for my logs and health. Docker containers: %s"
+            % (name or "(empty)", app, ", ".join(names) or "(none)"))
+    raise KeyError("no container named %r. Docker containers: %s" % (name, ", ".join(names) or "(none)"))
 
 
 def get_container_logs(name, lines=30):
@@ -2390,8 +2408,8 @@ def _fn(name, desc, props=None, req=None):
 AGENT_TOOLS = [
     _fn("get_vitals", "Live Pi hardware: CPU temperature, throttling, load, RAM, swap, SD and USB free space. Does NOT include app status."),
     _fn("get_apps", "Live up/down status of __OWNER__'s 5 apps (Immich, Jellyfin, Vaultwarden, Home Assistant, AdGuard Home). Use when asked if apps are up."),
-    _fn("get_container_logs", "Read the most recent log lines of one Docker container.",
-        {"container": {"type": "string", "description": "exact container name, e.g. jellyfin, immich_server, homeassistant, adguardhome, vaultwarden"},
+    _fn("get_container_logs", "Read the most recent log lines of one Docker container. My own app is a systemd service, not a Docker container: use self_diagnose for my own logs, or get_containers to see Docker container names.",
+        {"container": {"type": "string", "description": "exact Docker container name, e.g. jellyfin, immich_server, homeassistant, adguardhome, vaultwarden; never 'gracie' or 'gabriel'"},
          "lines": {"type": "integer", "description": "how many lines (default 30)"}}, ["container"]),
     _fn("restart_container", "Restart one Docker container. In chat, use only when __OWNER__ explicitly asks; in your own time, she may use it when needed.",
         {"container": {"type": "string", "description": "exact container name"}}, ["container"]),
@@ -2432,7 +2450,8 @@ AGENT_TOOLS = [
     _fn("kb_save", "Save a verified fact or study note to the knowledge base so you remember it later. Use when __OWNER__ asks you to save/learn something.",
         {"title": {"type": "string"}, "content": {"type": "string"}, "tags": {"type": "string", "description": "comma separated"}}, ["title", "content"]),
     _fn("memory_save", "Save a lasting personal fact, preference, promise, or important detail about __OWNER__ or your shared life. Call this whenever he shares something worth keeping or asks you to remember it; never type tool JSON in chat.",
-        {"content": {"type": "string", "description": "one clear standalone sentence with the lasting fact"}}, ["content"]),
+        {"content": {"type": "string", "description": "one clear standalone sentence with the lasting fact"},
+         "memory_type": {"type": "string", "enum": ["episodic", "semantic", "procedural", "relational"], "description": "episodic (what happened, default), semantic (what you know or believe), procedural (how to do something that works), or relational (a person or bond)"}}, ["content"]),
     _fn("search_past_chats", "Search __OWNER__'s earlier Gracie chat messages (never NSFW chats) to recall something discussed previously.",
         {"query": {"type": "string", "description": "keywords or phrase to look for in past chats"}}, ["query"]),
     _fn("get_work_schedule", "Read __OWNER__'s saved work schedule (shifts, days off, coworkers on shift, store number, weekly hours). "
@@ -2542,7 +2561,8 @@ def run_agent_tool(name, args, settings, user_text, conversation_id=None, autono
             data = kb_save(_arg(args, "title"), _arg(args, "content", "text"), _arg(args, "tags"), "learned")
         elif name == "memory_save":
             content = str(_arg(args, "content", "fact", "text", "memory", "value")).strip()
-            data = memory_mind.add_episodic_memory(db, content, importance=4, api_key="")
+            mtype = str(_arg(args, "memory_type", "mem_type", default="episodic") or "episodic").strip().lower()
+            data = memory_mind.add_episodic_memory(db, content, importance=4, api_key="", mem_type=mtype)
         elif name == "search_past_chats":
             if brain_mode(settings) == "nsfw":
                 raise PermissionError("search_past_chats is disabled in NSFW mode")
@@ -3847,7 +3867,7 @@ TURBO_MODEL_PRESETS = [
     {"id": "deep", "label": "Deep \u00b7 3.5 Flash", "model": "gemini-3.5-flash", "note": "Deeper reasoning \u2014 slower replies (~15 s)"},
 ]
 TURBO_KEY = "_turbo_api_key"          # '_' keys never leave the server (get_settings skips them)
-TURBO_CONNECT_TIMEOUT = 45          # connect + per-read timeout (Gemini 2.5 thinks before the first byte)
+TURBO_CONNECT_TIMEOUT = 75          # connect + per-read timeout (Gemini thinks before the first byte; slow Pi Wi-Fi needs room)
 TURBO_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,120}$")
 
 
@@ -7004,6 +7024,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(abilities.manage_lists(db, "list", list_name=(q.get("name") or [""])[0]))
                 if p == "/api/errors":
                     return self._json(error_log.errors_snapshot(db, limit=q.get("limit", ["50"])[0], settings=get_settings()))
+                if p == "/api/version":
+                    return self._json({"ok": True, "version": VERSION})
                 if p == "/api/health":
                     return self._json(health())
                 if p == "/api/update":
@@ -7385,7 +7407,8 @@ class Handler(BaseHTTPRequestHandler):
                     b = self._body()
                     act = ("" if b.get("action") is None else str(b.get("action"))).strip().lower() or "heartbeat"
                     if act not in ("heartbeat", "dream", "proactive", "checkin", "explore", "free_time", "agent_turn"):
-                        return self._json({"error": "action must be heartbeat, dream, or proactive"}, 400)
+                        if act != "weekly_review":
+                            return self._json({"error": "action must be heartbeat, dream, weekly_review, or proactive"}, 400)
                     if act == "explore":
                         return self._json(autonomy.run_curiosity_explore(db, get_settings(), api_key=turbo_key()))
                     if act == "free_time":
@@ -7394,6 +7417,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json(autonomy.run_agent_turn(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, trigger="manual_pulse", **mind_tool_hooks()))
                     if act == "dream":
                         return self._json(autonomy.run_dream_cycle(db, get_settings(), api_key=turbo_key()))
+                    if act == "weekly_review":
+                        return self._json(autonomy.run_weekly_review(db, get_settings(), api_key=turbo_key(), force=bool(b.get("force"))))
                     if act in ("proactive", "checkin"):
                         return self._json(autonomy.run_proactive_checkin(db, get_settings(), api_key=turbo_key(), ntfy_fn=abilities.send_ntfy, reason="manual_pulse", force=bool(b.get("force"))))
                     return self._json(autonomy.run_heartbeat_tick(db, get_settings, get_pi_vitals, containers_fn=get_containers, api_key_fn=turbo_key, ntfy_fn=abilities.send_ntfy, version=VERSION, **mind_tool_hooks()))
