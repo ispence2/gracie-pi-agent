@@ -617,20 +617,9 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
                 c.execute("UPDATE world_intentions SET progress_min=? WHERE id=?", (progress, it["id"]))
                 tx, ty = ROOMS[room]["x"], ROOMS[room]["y"]
         else:
-            # Idle time: gentle roaming only. No buying, no crafting, no Sparks.
-            picks = [
-                ("desk", f"Using her computer ({st.get('computer_app') or 'BlackPi2 Terminal'})", "Running code & checking Pi vitals 💻"),
-                ("synth", f"Spinning {now_playing} on the turntable", f"This {now_playing} hits so good 🎹"),
-                ("balcony", "Watching the Georgia sky", "Fresh air on the neon balcony ✨"),
-                ("couch", f"Reading {st.get('current_book') or 'Neuromancer'} (p.{st.get('book_page') or 12})", "Ooh this chapter is so good 📖"),
-                ("couch", f"Watching {st.get('tv_channel') or 'Ch 1: 90s Cyber Anime'} on TV", "Cozy retro CRT vibes 📺"),
-                ("cafecito", "Sipping cafecito at the kitchenette", "Warm cup, calm mind ☕"),
-            ]
-            room, activity, thought = random.choice(picks)
+            # No random idle roaming: she stays where her last chosen action left her.
             if cafecito < 32:
                 thought = "Cafecito's running low… ☕"
-            vibe = _clamp(vibe + (2 if room == "synth" and music_on else 1))
-            _log(c, "gracie", "move", f"Walked over to {ROOMS[room]['label']}")
 
         tx = ROOMS[room]["x"]
         ty = ROOMS[room]["y"]

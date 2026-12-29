@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.5.3")
+        self.assertEqual(server.VERSION, "6.6.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.5.3")
+        self.assertEqual(res["ui_version"], "6.6.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -1514,7 +1514,9 @@ class TestGracieBugfixes(unittest.TestCase):
         readme = _src(ROOT, "README.md")
         self.assertIn("> **v%s — " % v, readme)
         self.assertIn("badge/Version-%s-7C3AED" % v, readme)
-        self.assertEqual(server.LATEST_UPDATE, "v%s — Her own mind" % v)
+        m_rel = re.search(r"^>\s*\*\*v%s\s*[—–-]\s*(.+?)\*\*" % re.escape(v), readme, re.M)
+        self.assertTrue(m_rel, "README top release line must carry a title")
+        self.assertEqual(server.LATEST_UPDATE, "v%s — %s" % (v, m_rel.group(1).strip().rstrip(".")))
         with tempfile.TemporaryDirectory() as td:
             rp = os.path.join(td, "README.md")
             with open(rp, "w", encoding="utf-8") as f:
@@ -2068,6 +2070,363 @@ sys.exit(0)
                 httpd.shutdown()
                 httpd.server_close()
                 th.join(timeout=2)
+
+
+class TestStep2OneWillLoop(unittest.TestCase):
+    def test_v660_door_blocks_pushes_but_keeps_notes(self):
+        import autonomy, shutil
+        from datetime import datetime, timedelta
+        from unittest import mock
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "door.db")
+        try:
+            server.init_db()
+            server.init_v23()
+            settings = dict(server.DEFAULT_SETTINGS)
+            autonomy.set_door(server.db, "closed")
+            midday = datetime(2026, 12, 29, 14, 0, 0)
+            ok, why = autonomy.can_send_proactive(server.db, settings, now=midday)
+            self.assertFalse(ok)
+            self.assertEqual(why, "door_closed")
+            conv = server.conversation_create("Door Chat")
+            self.assertTrue(conv and conv.get("id"))
+            ntfy = mock.MagicMock(return_value=True)
+            with mock.patch.object(autonomy, "call_autonomy_llm", return_value=("Hi there", "mock")) as llm:
+                res = autonomy.run_proactive_checkin(server.db, settings, ntfy_fn=ntfy, force=True)
+            self.assertFalse(res.get("sent"))
+            self.assertEqual(res.get("reason"), "door_closed")
+            self.assertFalse(llm.called)
+            self.assertFalse(ntfy.called)
+            detail = autonomy._message_isaac(server.db, settings, "Note while door is shut", ntfy_fn=ntfy)
+            self.assertIn("door closed, no push", detail)
+            self.assertFalse(ntfy.called)
+            with server.db() as c:
+                n = c.execute("SELECT COUNT(*) FROM messages WHERE role='assistant'").fetchone()[0]
+            self.assertEqual(n, 1)
+            # Open door: one push is allowed, then one courtesy waits for his answer.
+            autonomy.mark_user_engaged(server.db)
+            autonomy.set_state(server.db, "door", "open")
+            ntfy2 = mock.MagicMock(return_value=True)
+            detail2 = autonomy._message_isaac(server.db, settings, "Open note", ntfy_fn=ntfy2)
+            self.assertIn("Initiated chat", detail2)
+            self.assertTrue(ntfy2.called)
+            later = datetime.now() + timedelta(hours=4)
+            ok2, why2 = autonomy.can_send_proactive(server.db, settings, now=later)
+            self.assertFalse(ok2)
+            self.assertIn("anti_nag", why2)
+            # Door open at any hour: old quiet hours do not stop her life or reach-out.
+            autonomy.mark_user_engaged(server.db)
+            autonomy.set_state(server.db, "last_proactive_at", "2000-01-01 00:00:00")
+            autonomy.set_state(server.db, "last_user_chat_at", "2000-01-01 00:00:00")
+            ok3, why3 = autonomy.can_send_proactive(server.db, settings, now=datetime(2026, 12, 29, 3, 0, 0))
+            self.assertTrue(ok3, why3)
+            autonomy.set_state(server.db, "last_proactive_at", "2000-01-01 00:00:00")
+            autonomy.set_state(server.db, "last_user_chat_at", "2000-01-01 00:00:00")
+            ok4, why4 = autonomy.can_send_proactive(server.db, settings, now=datetime(2026, 12, 29, 23, 30, 0))
+            self.assertTrue(ok4, why4)
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_v660_sleep_zero_model_calls_and_event_or_time_wake(self):
+        import autonomy, world_sim, shutil
+        from datetime import datetime, timedelta
+        from unittest import mock
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "sleep.db")
+        try:
+            server.init_db()
+            world_sim.init_world_db(server.db)
+            settings = {"autonomy_mode": "auto", "agent_turn_interval_min": 10, "agent_turn_daily_max": 150,
+                        "proactive_interval_min": 120, "free_time_interval_min": 90, "dream_hour": 3}
+            vitals = lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+            base = datetime(2026, 12, 29, 10, 0, 0)
+            calls = []
+            def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", now=None, **kw):
+                calls.append(trigger)
+                autonomy.set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                return {"ok": True, "kind": "rest"}
+            proactive = mock.MagicMock(return_value={"sent": False})
+            dream = mock.MagicMock(return_value={"ok": True})
+            freetime = mock.MagicMock(return_value={"ok": True})
+            with mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn), \
+                 mock.patch.object(autonomy, "run_proactive_checkin", proactive), \
+                 mock.patch.object(autonomy, "run_dream_cycle", dream), \
+                 mock.patch.object(autonomy, "run_free_time_session", freetime):
+                autonomy.set_next_wake(server.db, minutes=60, now=base)
+                tick = autonomy.run_heartbeat_tick(server.db, lambda: settings, vitals, now=base + timedelta(minutes=30))
+                self.assertEqual(calls, [])
+                self.assertFalse(proactive.called or dream.called or freetime.called)
+                self.assertTrue(tick.get("sleeping"))
+                self.assertTrue(tick.get("next_wake_at"))
+                tick2 = autonomy.run_heartbeat_tick(server.db, lambda: settings, vitals, now=base + timedelta(minutes=61))
+                self.assertEqual(calls, ["chosen_time"])
+                self.assertIn("chosen_time", tick2["actions"])
+                self.assertFalse(proactive.called)
+                calls.clear()
+                # Sleep-until-event at 3 AM skips the dream too: zero model calls.
+                autonomy.set_next_wake(server.db, until_event=True, now=base)
+                tick3 = autonomy.run_heartbeat_tick(server.db, lambda: settings, vitals, now=datetime(2026, 12, 29, 3, 5, 0))
+                self.assertEqual(calls, [])
+                self.assertFalse(proactive.called or dream.called or freetime.called)
+                self.assertTrue(autonomy.get_state_all(server.db).get("sleep_until_event"))
+                # A real event wakes her and clears sleep-until-event.
+                autonomy.set_state(server.db, "last_agent_turn_at", "2026-12-29 02:05:00")
+                world_sim.push_event(server.db, "isaac", "Isaac knocked on the Loft door", 1)
+                tick4 = autonomy.run_heartbeat_tick(server.db, lambda: settings, vitals, now=datetime(2026, 12, 29, 3, 6, 0))
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(calls[0].startswith("event:isaac:"), calls[0])
+                self.assertIn("event_wake", tick4["actions"])
+                self.assertFalse(autonomy.get_state_all(server.db).get("sleep_until_event"))
+            # Wake JSON can choose sleep, sleep-until-event, or its own next wake.
+            now = datetime(2026, 12, 29, 10, 0, 0)
+            out = autonomy._handle_wake_decision(server.db, {"intention": {"action": "sleep", "duration_min": 45, "why": "Tired"}}, now, settings)
+            self.assertEqual(out["kind"], "sleep")
+            st = autonomy.get_state_all(server.db)
+            self.assertTrue(st.get("next_wake_chosen"))
+            nxt = autonomy._parse_dt(st.get("next_wake_at"))
+            self.assertEqual(int((nxt - now).total_seconds() // 60), 45)
+            out2 = autonomy._handle_wake_decision(server.db, {"intention": {"action": "rest"}, "sleep_until_event": True}, now, settings)
+            self.assertEqual(out2["kind"], "sleep_until_event")
+            self.assertTrue(autonomy.get_state_all(server.db).get("sleep_until_event"))
+            out3 = autonomy._handle_wake_decision(server.db, {"intention": {"action": "rest"}, "next_wake_min": 20}, now, settings)
+            self.assertTrue(out3.get("next_wake_set"))
+            st3 = autonomy.get_state_all(server.db)
+            self.assertTrue(st3.get("next_wake_chosen"))
+            nxt3 = autonomy._parse_dt(st3.get("next_wake_at"))
+            self.assertEqual(int((nxt3 - now).total_seconds() // 60), 20)
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_v660_call_ledger_router_cap_feed_and_one_loop(self):
+        import autonomy, world_sim, shutil, json as _j
+        from datetime import datetime, timedelta
+        from unittest import mock
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "loop.db")
+        try:
+            server.init_db()
+            world_sim.init_world_db(server.db)
+            settings = dict(server.DEFAULT_SETTINGS)
+            settings.update({"autonomy_mode": "auto", "cloud_daily_cap_usd": 1.0, "turbo_model": "gemini-test",
+                             "mind_living_provider": "cloud", "mind_deep_provider": "cloud"})
+            # Living role on local: cost is 0 and the ledger records trigger + tokens.
+            local_settings = dict(settings, mind_living_provider="local", model="qwen2.5:3b")
+            with mock.patch.object(autonomy, "_local_complete", return_value=("local-ok", "ollama", {"input": 12, "output": 8})):
+                txt, eng = autonomy.call_autonomy_llm("hello", local_settings, role="living", db_fn=server.db, trigger="wake:test")
+            self.assertEqual((txt, eng), ("local-ok", "ollama"))
+            with server.db() as c:
+                row = dict(c.execute("SELECT * FROM mind_calls ORDER BY id DESC LIMIT 1").fetchone())
+            self.assertEqual(row["trigger"], "wake:test")
+            self.assertEqual(row["role"], "living")
+            self.assertEqual(row["provider"], "local")
+            self.assertEqual(row["model"], "qwen2.5:3b")
+            self.assertEqual(row["total_tokens"], 20)
+            self.assertEqual(row["cost_usd"], 0.0)
+            self.assertEqual(row["ok"], 1)
+            # Deep role on cloud: cost is logged from usage.
+            with mock.patch.object(autonomy, "_cloud_complete", return_value=("deep-ok", "gemini", {"input": 100, "output": 50})):
+                txt2, eng2 = autonomy.call_autonomy_llm("think", settings, role="deep", db_fn=server.db, trigger="dream")
+            self.assertEqual((txt2, eng2), ("deep-ok", "gemini"))
+            with server.db() as c:
+                row2 = dict(c.execute("SELECT * FROM mind_calls ORDER BY id DESC LIMIT 1").fetchone())
+            self.assertEqual(row2["role"], "deep")
+            self.assertEqual(row2["model"], "gemini-test")
+            self.assertEqual(row2["total_tokens"], 150)
+            self.assertAlmostEqual(row2["cost_usd"], 0.00003, places=6)
+            # Living local failure falls back to cloud, with both attempts in the ledger.
+            with server.db() as c:
+                mark = c.execute("SELECT COALESCE(MAX(id),0) FROM mind_calls").fetchone()[0]
+            with mock.patch.object(autonomy, "_local_complete", side_effect=RuntimeError("local down")), \
+                 mock.patch.object(autonomy, "_cloud_complete", return_value=("cloud-ok", "gemini", {"input": 10, "output": 10})):
+                txt3, eng3 = autonomy.call_autonomy_llm("hi", local_settings, role="living", db_fn=server.db, trigger="fallback")
+            self.assertEqual((txt3, eng3), ("cloud-ok", "gemini"))
+            with server.db() as c:
+                rows = [dict(r) for r in c.execute("SELECT * FROM mind_calls WHERE id > ? ORDER BY id", (mark,)).fetchall()]
+            self.assertEqual([r["ok"] for r in rows], [0, 1])
+            self.assertEqual([r["provider"] for r in rows], ["local", "cloud"])
+            self.assertTrue(all(r["trigger"] == "fallback" and r["cost_usd"] >= 0 for r in rows))
+            # Daily cap: deep waits, living falls back to local, cloud is not called.
+            cap_settings = dict(settings, cloud_daily_cap_usd=0.00001)
+            self.assertTrue(autonomy.cloud_cap_status(server.db, cap_settings)["capped"])
+            cloud_mock = mock.MagicMock(return_value=("should-not-run", "gemini", {"input": 1, "output": 1}))
+            with mock.patch.object(autonomy, "_cloud_complete", cloud_mock):
+                with self.assertRaises(RuntimeError) as ctx:
+                    autonomy.call_autonomy_llm("think", cap_settings, role="deep", db_fn=server.db, trigger="dream")
+                self.assertIn("cap", str(ctx.exception).lower())
+            self.assertFalse(cloud_mock.called)
+            with mock.patch.object(autonomy, "_cloud_complete", cloud_mock), \
+                 mock.patch.object(autonomy, "_local_complete", return_value=("local-saved", "ollama", {"input": 5, "output": 5})):
+                txt4, eng4 = autonomy.call_autonomy_llm("hi", cap_settings, role="living", db_fn=server.db, trigger="cap_living")
+            self.assertEqual((txt4, eng4), ("local-saved", "ollama"))
+            self.assertFalse(cloud_mock.called)
+            # End-to-end wake: one call, ledger trigger/cost, and a readable feed row.
+            payload = _j.dumps({"intention": {"action": "journal", "title": "Small note", "entry": "I wrote this on my own.", "why": "needed to write"}, "next_wake_min": 25})
+            before = datetime.now()
+            with mock.patch.object(autonomy, "_cloud_complete", return_value=(payload, "gemini", {"input": 200, "output": 100})):
+                out = autonomy.run_agent_turn(server.db, settings, trigger="heartbeat_timer")
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["kind"], "journal")
+            with server.db() as c:
+                call_row = dict(c.execute("SELECT * FROM mind_calls ORDER BY id DESC LIMIT 1").fetchone())
+                feed_row = dict(c.execute("SELECT * FROM mind_feed ORDER BY id DESC LIMIT 1").fetchone())
+            self.assertEqual(call_row["trigger"], "heartbeat_timer")
+            self.assertGreater(call_row["cost_usd"], 0)
+            self.assertEqual(feed_row["trigger"], "heartbeat_timer")
+            self.assertEqual(feed_row["kind"], "journal")
+            self.assertTrue(feed_row["saw"])
+            self.assertIn("journal", feed_row["choice"])
+            self.assertEqual(feed_row["why"], "needed to write")
+            self.assertIn("Wrote journal", feed_row["result"])
+            self.assertIn("chosen", feed_row["next_wake"])
+            self.assertEqual(feed_row["model"], "gemini-test")
+            self.assertGreaterEqual(feed_row["calls"], 1)
+            self.assertGreaterEqual(feed_row["tokens"], 300)
+            self.assertGreater(feed_row["cost_usd"], 0)
+            self.assertIsInstance(feed_row["latency_ms"], int)
+            st = autonomy.autonomy_status(server.db, settings, version="test")
+            for key in ("door", "door_open", "door_label", "sleeping", "next_wake_at", "roles", "cloud_cap", "feed"):
+                self.assertIn(key, st)
+            self.assertEqual(st["door"], "open")
+            self.assertEqual(st["roles"]["living"]["provider"], "cloud")
+            self.assertEqual(st["roles"]["deep"]["provider"], "cloud")
+            feed_keys = {"created_at", "trigger", "saw", "needs", "tools", "choice", "why", "result", "next_wake", "model", "calls", "tokens", "cost_usd"}
+            self.assertTrue(feed_keys.issubset(set(st["feed"][0].keys())))
+            with server.db() as c:
+                all_calls = [dict(r) for r in c.execute("SELECT trigger, cost_usd FROM mind_calls").fetchall()]
+            self.assertTrue(all_calls)
+            self.assertTrue(all(r["trigger"] and r["cost_usd"] is not None for r in all_calls))
+            # The single scheduler no longer runs the old automatic free-time loop.
+            freetime = mock.MagicMock(return_value={"ok": True})
+            proactive = mock.MagicMock(return_value={"sent": False})
+            dream = mock.MagicMock(return_value={"ok": True})
+            turns = []
+            def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", now=None, **kw):
+                turns.append(trigger)
+                autonomy.set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                return {"ok": True, "kind": "rest"}
+            with mock.patch.object(autonomy, "run_free_time_session", freetime), \
+                 mock.patch.object(autonomy, "run_proactive_checkin", proactive), \
+                 mock.patch.object(autonomy, "run_dream_cycle", dream), \
+                 mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn):
+                # Clear the chosen wake and make the timer due.
+                autonomy.set_next_wake(server.db, minutes=1, now=datetime.now())
+                autonomy.set_state(server.db, "next_wake_at", (datetime.now() - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S"))
+                autonomy.set_state(server.db, "free_time_interval_min", "1")
+                tick = autonomy.run_heartbeat_tick(server.db, lambda: settings, lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"})
+                self.assertEqual(turns, ["chosen_time"])
+                self.assertFalse(freetime.called)
+                self.assertIn("chosen_time", tick["actions"])
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_v660_http_door_feed_config_and_ui_hooks(self):
+        import json as _j, shutil, threading, urllib.request, urllib.error
+        from http.server import ThreadingHTTPServer
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "http.db")
+        server.init_db()
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            with urllib.request.urlopen(base + "/api/autonomy", timeout=5) as resp:
+                st = _j.loads(resp.read().decode())
+            for key in ("door", "roles", "cloud_cap", "feed", "next_wake"):
+                self.assertIn(key, st)
+            self.assertEqual(st["door"], "open")
+            self.assertIn("living", st["roles"])
+            self.assertIn("deep", st["roles"])
+            req = urllib.request.Request(base + "/api/autonomy/config", data=_j.dumps({"door": "closed"}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                st2 = _j.loads(resp.read().decode())
+            self.assertEqual(st2["door"], "closed")
+            req_open = urllib.request.Request(base + "/api/autonomy/config", data=_j.dumps({"door": "open"}).encode(),
+                                              headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req_open, timeout=5) as resp:
+                st3 = _j.loads(resp.read().decode())
+            self.assertEqual(st3["door"], "open")
+            req_cfg = urllib.request.Request(base + "/api/autonomy/config", data=_j.dumps({
+                "mind_living_provider": "local", "mind_living_model": "qwen2.5:3b", "cloud_daily_cap_usd": 1.25}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req_cfg, timeout=5) as resp:
+                st4 = _j.loads(resp.read().decode())
+            self.assertEqual(st4["roles"]["living"]["provider"], "local")
+            self.assertEqual(st4["roles"]["living"]["model"], "qwen2.5:3b")
+            self.assertEqual(st4["cloud_cap"]["cap_usd"], 1.25)
+            bad = urllib.request.Request(base + "/api/autonomy/config", data=_j.dumps({"mind_living_provider": "moon"}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad, timeout=5)
+            self.assertEqual(ctx.exception.code, 400)
+            with urllib.request.urlopen(base + "/api/mind/feed", timeout=5) as resp:
+                fd = _j.loads(resp.read().decode())
+            self.assertTrue(fd["ok"])
+            self.assertIsInstance(fd["feed"], list)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+        html = _src(ROOT, "static", "index.html")
+        js = _src(ROOT, "static", "app.js")
+        css = _src(ROOT, "static", "app.css")
+        self.assertIn('data-sub="feed"', html)
+        self.assertIn('id="mem-feed"', html)
+        self.assertIn('id="mindFeedWrap"', html)
+        self.assertIn("seg seg5", html)
+        self.assertIn("function loadMindFeed()", js)
+        self.assertIn("data-door", js)
+        self.assertIn("Open to talk", js)
+        self.assertIn("Not now", js)
+        self.assertIn("loadMindFeed()", js)
+        self.assertIn("data-feed-save", js)
+        self.assertIn("feedLivingProvider", js)
+        self.assertIn("feedCloudCap", js)
+        self.assertIn(".seg.seg5", css)
+
+    def test_v660_no_idle_roaming_defaults_cloud_and_results_written(self):
+        import autonomy, world_sim, shutil
+        from datetime import datetime
+        td = tempfile.mkdtemp()
+        old_db = server.DB_PATH
+        server.DB_PATH = os.path.join(td, "roam.db")
+        try:
+            server.init_db()
+            world_sim.init_world_db(server.db)
+            with server.db() as c:
+                before = dict(c.execute("SELECT room, activity, thought FROM world_state WHERE id=1").fetchone())
+            world_sim.sim_tick(server.db, mind_state="IDLE", quiet=False, now=datetime(2026, 12, 29, 14, 0, 0))
+            world_sim.sim_tick(server.db, mind_state="IDLE", quiet=False, now=datetime(2026, 12, 29, 14, 1, 0))
+            with server.db() as c:
+                after = dict(c.execute("SELECT room, activity, thought FROM world_state WHERE id=1").fetchone())
+                moves = c.execute("SELECT COUNT(*) FROM world_log WHERE detail LIKE 'Walked over to%'").fetchone()[0]
+            self.assertEqual(after["room"], before["room"])
+            self.assertEqual(after["activity"], before["activity"])
+            self.assertEqual(moves, 0)
+        finally:
+            server.DB_PATH = old_db
+            shutil.rmtree(td, ignore_errors=True)
+        # Gemini stays the default for both roles; local living model is opt-in until it passes tests.
+        self.assertEqual(server.DEFAULT_SETTINGS["mind_living_provider"], "cloud")
+        self.assertEqual(server.DEFAULT_SETTINGS["mind_deep_provider"], "cloud")
+        self.assertEqual(autonomy.mind_role_config({}, "living")["provider"], "cloud")
+        self.assertEqual(autonomy.mind_role_config({}, "deep")["provider"], "cloud")
+        self.assertGreater(server.DEFAULT_SETTINGS["cloud_daily_cap_usd"], 0)
+        # Local-versus-cloud results doc and bench script exist.
+        doc = _src(ROOT, "docs", "living-mind-results.md")
+        self.assertIn("Local vs cloud", doc)
+        self.assertIn("Not measured yet", doc)
+        self.assertIn("scripts/bench_living_mind.py", doc)
+        self.assertTrue(os.path.exists(os.path.join(ROOT, "scripts", "bench_living_mind.py")))
 
 
 class TestErrorReporting(unittest.TestCase):
