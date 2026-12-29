@@ -12,6 +12,23 @@ ROOMS = {
     "balcony":  {"label": "Neon Balcony",         "x": 52, "y": 18},
 }
 
+# Grid layout (32 px tiles, absolute world tiles). ROOMS x/y stay as percent anchors for the
+# sim and API, and every anchor sits inside its room's tile rect on the new floorplan.
+TILE = 32
+WORLD_TW, WORLD_TH = 36, 19
+WORLD_W, WORLD_H = WORLD_TW * TILE, WORLD_TH * TILE
+ROOM_GRID = {
+    "balcony":  {"tx": 16, "ty": 1,  "tw": 8,  "th": 5, "wall_rows": 2},
+    "desk":     {"tx": 1,  "ty": 2,  "tw": 11, "th": 7, "wall_rows": 3},
+    "cafecito": {"tx": 24, "ty": 2,  "tw": 11, "th": 7, "wall_rows": 3},
+    "synth":    {"tx": 1,  "ty": 10, "tw": 11, "th": 7, "wall_rows": 3},
+    "couch":    {"tx": 14, "ty": 10, "tw": 20, "th": 7, "wall_rows": 3},
+}
+ROOM_ORDER = ("desk", "cafecito", "balcony", "synth", "couch")
+for _rk, _rg in ROOM_GRID.items():
+    ROOMS[_rk].update(_rg)
+    ROOMS[_rk]["backdrop"] = "room_" + _rk
+
 
 TV_CHANNELS = [
     "Ch 1: 90s Cyber Anime",
@@ -167,6 +184,204 @@ _STARTER_REPOS = {
 }
 
 
+# --- Grid placement: Stardew-style tiles. Built-in room fixtures live in the room backdrop
+# art and never move. Owned items snap to grid cells; wall pieces only go on wall rows.
+ITEM_FOOTPRINTS = {
+    "lounge_couch": (2, 1), "loft_bed": (2, 2), "cyber_rug": (2, 2),
+    "hammock": (2, 1), "pinball_table": (2, 2), "koi_pond": (2, 2),
+}
+WALL_MOUNT_KEYS = {
+    "nixie_clock", "polaroid_wall", "smart_mirror", "katana_rack", "neon_eq_wall",
+    "boricua_art", "led_sign", "pixel_marquee", "glitch_collage", "fairy_lights",
+    "star_projector", "pi_crown", "rain_resonator", "coqui_lantern", "sticky_note",
+}
+FIXED_ITEM_KEYS = set()
+STARTER_GRID_PREF = {
+    "desk_terminal": (2, 5), "espresso_machine": (25, 5), "turntable": (2, 13),
+    "casio_sa2": (4, 13), "contact_mic": (6, 13), "lounge_couch": (15, 13),
+    "loft_bed": (17, 14), "crt_tv": (20, 13), "neon_lamp": (22, 13),
+}
+
+
+def _item_key(item):
+    d = item if isinstance(item, dict) else {"sprite_key": item}
+    return str(d.get("sprite_key") or "").strip().lower()
+
+
+def item_footprint(item):
+    return ITEM_FOOTPRINTS.get(_item_key(item), (1, 1))
+
+
+def item_mount(item):
+    return "wall" if _item_key(item) in WALL_MOUNT_KEYS else "floor"
+
+
+def item_movable(item):
+    d = item if isinstance(item, dict) else {"sprite_key": item}
+    return _item_key(d) not in FIXED_ITEM_KEYS
+
+
+def item_grid_meta(item):
+    fw, fh = item_footprint(item)
+    return {"fw": fw, "fh": fh, "mount": item_mount(item), "movable": item_movable(item)}
+
+
+def _room_for_cell(ax, ay):
+    for rk, g in ROOM_GRID.items():
+        if g["tx"] <= ax < g["tx"] + g["tw"] and g["ty"] <= ay < g["ty"] + g["th"]:
+            return rk
+    return ""
+
+
+def _pct_for_cell(ax, ay, fw=1, fh=1):
+    x = round((ax + fw / 2.0) * TILE / WORLD_W * 100.0, 1)
+    y = round((ay + fh / 2.0) * TILE / WORLD_H * 100.0, 1)
+    return x, y
+
+
+def _grid_occupancy(c, room, skip_id=None):
+    occ = {}
+    for r in c.execute("SELECT id, room, gx, gy, sprite_key FROM world_items").fetchall():
+        if r["room"] != room or r["gx"] is None or r["gy"] is None:
+            continue
+        if skip_id is not None and int(r["id"]) == int(skip_id):
+            continue
+        fw, fh = item_footprint({"sprite_key": r["sprite_key"]})
+        for dx in range(fw):
+            for dy in range(fh):
+                occ[(int(r["gx"]) + dx, int(r["gy"]) + dy)] = int(r["id"])
+    return occ
+
+
+def _cell_ok(c, room, ax, ay, key, skip_id=None):
+    g = ROOM_GRID.get(room)
+    if not g:
+        return False, "unknown room"
+    fw, fh = item_footprint(key)
+    mount = item_mount(key)
+    if ax < g["tx"] or ay < g["ty"] or ax + fw > g["tx"] + g["tw"] or ay + fh > g["ty"] + g["th"]:
+        return False, "That spot is outside the room."
+    if mount == "wall":
+        if ay < g["ty"] or ay + fh > g["ty"] + g["wall_rows"]:
+            return False, "Wall pieces only go on the wall rows."
+    elif ay < g["ty"] + g["wall_rows"]:
+        return False, "Floor items only go on the floor rows."
+    occ = _grid_occupancy(c, room, skip_id=skip_id)
+    for dx in range(fw):
+        for dy in range(fh):
+            if (ax + dx, ay + dy) in occ:
+                return False, "That cell is already taken."
+    return True, ""
+
+
+def _cell_candidates(room, key):
+    g = ROOM_GRID[room]
+    fw, fh = item_footprint(key)
+    if item_mount(key) == "wall":
+        ly0, ly1 = 0, g["wall_rows"] - fh
+    else:
+        ly0, ly1 = g["wall_rows"], g["th"] - fh
+    out = []
+    for ly in range(ly0, ly1 + 1):
+        for lx in range(0, g["tw"] - fw + 1):
+            out.append((g["tx"] + lx, g["ty"] + ly))
+    return out
+
+
+def _cell_from_percent(room, x, y, key):
+    """Clamp a legacy percent x/y into a preferred grid cell inside this room."""
+    g = ROOM_GRID[room]
+    fw, fh = item_footprint(key)
+    ax = int((float(x) / 100.0 * WORLD_W) // TILE)
+    ay = int((float(y) / 100.0 * WORLD_H) // TILE)
+    lx = max(0, min(g["tw"] - fw, ax - g["tx"]))
+    ly = max(0, min(g["th"] - fh, ay - g["ty"]))
+    return g["tx"] + lx, g["ty"] + ly
+
+
+def _room_floor_pct(room, inset=0.5):
+    """Percent bounds of a room's walkable floor rows, so avatars stay on the floor."""
+    g = ROOM_GRID.get(room) or ROOM_GRID["couch"]
+    x0 = (g["tx"] + inset) / float(WORLD_TW) * 100.0
+    x1 = (g["tx"] + g["tw"] - inset) / float(WORLD_TW) * 100.0
+    y0 = (g["ty"] + g["wall_rows"] + inset) / float(WORLD_TH) * 100.0
+    y1 = (g["ty"] + g["th"] - inset) / float(WORLD_TH) * 100.0
+    return x0, x1, y0, y1
+
+
+def _clamp_to_room_floor(room, x_pct, y_pct):
+    x0, x1, y0, y1 = _room_floor_pct(room)
+    return round(max(x0, min(x1, float(x_pct))), 1), round(max(y0, min(y1, float(y_pct))), 1)
+
+
+def _free_cell(c, room, key, prefer=None, skip_id=None):
+    g = ROOM_GRID.get(room)
+    if not g:
+        return None
+    occ = _grid_occupancy(c, room, skip_id=skip_id)
+    fw, fh = item_footprint(key)
+    cands = []
+    for ax, ay in _cell_candidates(room, key):
+        if any((ax + dx, ay + dy) in occ for dx in range(fw) for dy in range(fh)):
+            continue
+        cands.append((ax, ay))
+    if not cands:
+        return None
+    if prefer is None:
+        prefer = _cell_from_percent(room, ROOMS[room]["x"], ROOMS[room]["y"], key)
+        if item_mount(key) == "floor":
+            prefer = (prefer[0], g["ty"] + g["wall_rows"])
+    px, py = prefer
+    cands.sort(key=lambda p: ((p[0] - px) ** 2 + (p[1] - py) ** 2, p[1], p[0]))
+    return cands[0]
+
+
+def _free_cell_any_room(c, room, key, prefer=None, skip_id=None):
+    first = _free_cell(c, room, key, prefer=prefer, skip_id=skip_id)
+    if first is not None:
+        return room, first
+    for rk in ROOM_ORDER:
+        if rk == room:
+            continue
+        got = _free_cell(c, rk, key)
+        if got is not None:
+            return rk, got
+    return room, None
+
+
+def _backfill_item_grid(c):
+    rows = c.execute(
+        "SELECT id, room, x, y, sprite_key, gx, gy FROM world_items WHERE gx IS NULL OR gy IS NULL ORDER BY id ASC"
+    ).fetchall()
+    for r in rows:
+        rm = r["room"] if r["room"] in ROOM_GRID else "couch"
+        sk = str(r["sprite_key"] or "").strip().lower()
+        key = {"sprite_key": sk}
+        g = ROOM_GRID[rm]
+        fw, fh = item_footprint(key)
+        ax, ay = _cell_from_percent(rm, float(r["x"] if r["x"] is not None else 50.0),
+                                    float(r["y"] if r["y"] is not None else 50.0), key)
+        if item_mount(key) == "wall":
+            if ay >= g["ty"] + g["wall_rows"]:
+                ay = g["ty"] + max(0, g["wall_rows"] - fh)
+        elif ay < g["ty"] + g["wall_rows"]:
+            ay = g["ty"] + g["wall_rows"]
+        want = (ax, ay)
+        pref = STARTER_GRID_PREF.get(sk)
+        if pref and g["tx"] <= pref[0] < g["tx"] + g["tw"] and g["ty"] <= pref[1] < g["ty"] + g["th"]:
+            want = pref
+        occ = _grid_occupancy(c, rm)
+        if any((want[0] + dx, want[1] + dy) in occ for dx in range(fw) for dy in range(fh)):
+            cell = _free_cell(c, rm, key, prefer=want)
+        else:
+            cell = want
+        if cell is None:
+            rm, cell = _free_cell_any_room(c, rm, key)
+        if cell is None:
+            continue
+        c.execute("UPDATE world_items SET room=?, gx=?, gy=? WHERE id=?", (rm, cell[0], cell[1], int(r["id"])))
+
+
 def item_function(item):
     """Return the real use type for one world item."""
     d = item if isinstance(item, dict) else dict(item)
@@ -276,7 +491,7 @@ LOFT_CATALOG = {
     "polaroid_wall":   {"name": "Polaroid Memory Wall", "price": 35,  "room": "couch",    "icon": "📸", "category": "furniture", "sprite_key": "polaroid_wall",   "note": "Fairy-lit snapshots of favorite moments"},
     "incense_burner":  {"name": "Sandalwood Incense",   "price": 20,  "room": "couch",    "icon": "🪔", "category": "furniture", "sprite_key": "incense_burner",  "note": "Curling warm smoke for calm midnight energy"},
     # Terminal & Maker Workbench
-    "diagnostic_pdt":  {"name": "Diagnostic PDT",       "price": 40,  "room": "desk",     "icon": "📟", "category": "appliance", "sprite_key": "diagnostic_pdt",  "note": "Handheld scanner that reads her live logs & files bugs to the Builder Queue"},
+    "diagnostic_pdt":  {"name": "Diagnostic PDT",       "price": 40,  "room": "desk",     "icon": "📟", "category": "appliance", "sprite_key": "diagnostic_pdt",  "note": "Handheld scanner for whole-Pi logs, services, Docker, disk, heat and app errors; files tickets to Grok Bot's Builder Queue"},
     "bookshelf":       {"name": "Floating Bookshelf",   "price": 40,  "room": "desk",     "icon": "📚", "category": "furniture", "sprite_key": "bookshelf",       "note": "Stacked with sci-fi, lore & circuit manuals"},
     "ultrawide_rig":   {"name": "OLED Ultrawide Rig",   "price": 120, "room": "desk",     "icon": "🖥️", "category": "appliance", "sprite_key": "ultrawide_rig",   "note": "Curved true-black display for rabbit holes"},
     "printer_3d":      {"name": "Mini 3D Printer",      "price": 95,  "room": "desk",     "icon": "🖨️", "category": "appliance", "sprite_key": "printer_3d",      "note": "Prints custom enclosures & tiny loft props"},
@@ -321,7 +536,7 @@ LOFT_CATALOG = {
 }
 
 CRAFT_RECIPES = {
-    "diagnostic_pdt":  {"name": "Diagnostic PDT",            "icon": "📟", "room": "desk",     "sprite_key": "diagnostic_pdt",  "note": "Hand-built handheld PDT scanner for reading her own logs & queuing bug fixes"},
+    "diagnostic_pdt":  {"name": "Diagnostic PDT",            "icon": "📟", "room": "desk",     "sprite_key": "diagnostic_pdt",  "note": "Hand-built handheld PDT scanner for whole-Pi diagnostics & queuing bug fixes"},
     "dembow_box":      {"name": "Circuit-Bent Dembow Box",   "icon": "🥁", "room": "synth",    "sprite_key": "dembow_box",      "note": "Hand-soldered rhythm machine built at her workbench"},
     "lofi_tape":       {"name": "Midnight Lo-Fi Mixtape",    "icon": "📼", "room": "synth",    "sprite_key": "lofi_tape",       "note": "Custom cassette recorded while Isaac was on shift"},
     "iced_colada":     {"name": "Boricua Iced Colada",       "icon": "🧋", "room": "cafecito", "sprite_key": "iced_colada",     "note": "Whipped espuma & dark roast brewed from scratch"},
@@ -411,6 +626,8 @@ def init_world_db(db_fn):
             category TEXT NOT NULL DEFAULT 'keepsake',
             state TEXT NOT NULL DEFAULT 'idle',
             sprite_key TEXT NOT NULL DEFAULT '',
+            gx INTEGER,
+            gy INTEGER,
             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
         )""")
         c.execute("""CREATE TABLE IF NOT EXISTS world_log(
@@ -518,6 +735,10 @@ def init_world_db(db_fn):
             c.execute("ALTER TABLE world_items ADD COLUMN state TEXT NOT NULL DEFAULT 'idle'")
         if "sprite_key" not in it_cols:
             c.execute("ALTER TABLE world_items ADD COLUMN sprite_key TEXT NOT NULL DEFAULT ''")
+        if "gx" not in it_cols:
+            c.execute("ALTER TABLE world_items ADD COLUMN gx INTEGER")
+        if "gy" not in it_cols:
+            c.execute("ALTER TABLE world_items ADD COLUMN gy INTEGER")
 
         if not c.execute("SELECT id FROM world_state WHERE id=1").fetchone():
             c.execute("INSERT INTO world_state(id) VALUES(1)")
@@ -565,6 +786,8 @@ def init_world_db(db_fn):
             _life.init_life_schema(c)
         except Exception:
             pass
+        # Grid placement: give every item a tile cell in its room (one time per new row).
+        _backfill_item_grid(c)
 
 
 def _clamp(v, lo=0, hi=100):
@@ -853,13 +1076,15 @@ def default_latest_update():
 def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", latest_update=""):
     init_world_db(db_fn)
     with db_fn() as c:
+        _backfill_item_grid(c)
         st = dict(c.execute("SELECT * FROM world_state WHERE id=1").fetchone())
-        items = [dict(r) for r in c.execute("SELECT * FROM world_items ORDER BY id DESC LIMIT 36").fetchall()]
+        items = [dict(r) for r in c.execute("SELECT * FROM world_items ORDER BY id DESC").fetchall()]
         gid, iid = int(st.get("gracie_item_id") or 0), int(st.get("isaac_item_id") or 0)
         for it in items:
             kind = item_function(it)
             it["function"] = kind
             it["function_label"] = ITEM_KINDS.get(kind, {}).get("label") or "Use"
+            it.update(item_grid_meta(it))
             who = []
             if gid and int(it["id"]) == gid:
                 who.append("gracie")
@@ -902,6 +1127,7 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
         "timeline": timeline,
         "live": live,
         "rooms": ROOMS,
+        "grid": {"tile": TILE, "tw": WORLD_TW, "th": WORLD_TH, "w": WORLD_W, "h": WORLD_H, "order": list(ROOM_ORDER)},
         "items": items,
         "catalog": LOFT_CATALOG,
         "recipes": CRAFT_RECIPES,
@@ -1297,6 +1523,7 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 except (TypeError, ValueError):
                     return {"ok": False, "error": "move_to requires valid room or numeric x,y"}, 400
                 room = min(ROOMS.keys(), key=lambda r: (ROOMS[r]["x"] - tx) ** 2 + (ROOMS[r]["y"] - ty) ** 2)
+                tx, ty = _clamp_to_room_floor(room, tx, ty)
             if int(st.get("isaac_present") or 0) and actor == "isaac":
                 # Isaac walks alone. Gracie keeps her room, target, activity, and thought unless she chooses to follow.
                 dest_room, dest_label = room, ROOMS[room]["label"]
@@ -1329,16 +1556,21 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             req_room = str(p.get("room") or room).strip().lower()
             if req_room not in ROOMS:
                 req_room = "couch"
-            gx = max(10.0, min(90.0, ROOMS[req_room]["x"] + random.uniform(-8, 8)))
-            gy = max(16.0, min(86.0, ROOMS[req_room]["y"] + random.uniform(-6, 6)))
+            gsk = "gift_" + name.lower().replace(" ", "_")[:24]
+            cell = _free_cell(c, req_room, {"sprite_key": gsk})
+            if cell is None:
+                req_room, cell = _free_cell_any_room(c, req_room, {"sprite_key": gsk})
+            if cell is None:
+                return {"ok": False, "error": "No free grid cell in the loft for that gift."}, 400
+            px_pct, py_pct = _pct_for_cell(cell[0], cell[1])
             c.execute(
-                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (name, req_room, icon, note, actor, round(gx, 1), round(gy, 1), "keepsake", "idle", "gift_" + name.lower().replace(" ", "_")[:24]),
+                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key, gx, gy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (name, req_room, icon, note, actor, px_pct, py_pct, "keepsake", "idle", gsk, cell[0], cell[1]),
             )
             if "vinyl" in name.lower() or "record" in name.lower():
                 now_playing = name
                 music_on = 1
-            room, tx, ty = req_room, gx, gy
+            room, tx, ty = req_room, px_pct, py_pct
             if actor != "isaac":
                 g_item, g_pose = 0, ""
             activity = f"Checking out {name}"
@@ -1360,9 +1592,10 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             if not isinstance(raw_nt, str) or not raw_nt.strip():
                 return {"ok": False, "error": "note must be a non-empty string"}, 400
             note = raw_nt.strip()[:200]
+            ncell = _free_cell(c, "desk", {"sprite_key": "sticky_note"}) or (ROOM_GRID["desk"]["tx"] + 1, ROOM_GRID["desk"]["ty"]) 
             c.execute(
-                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                ("Sticky Note", "desk", "📝", note, actor, 28, 32, "keepsake", "idle", "sticky_note"),
+                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key, gx, gy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("Sticky Note", "desk", "📝", note, actor, 28, 32, "keepsake", "idle", "sticky_note", ncell[0], ncell[1]),
             )
             room, tx, ty = "desk", ROOMS["desk"]["x"], ROOMS["desk"]["y"]
             if actor != "isaac":
@@ -1384,19 +1617,38 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             item = LOFT_CATALOG[key]
             if sparks < item["price"]:
                 return {"ok": False, "error": f"need {item['price']} Sparks (have {sparks})"}, 400
-            sparks -= item["price"]
             rm = str(p.get("room") or item["room"]).strip().lower()
             if rm not in ROOMS:
                 rm = item["room"]
-            gx = round(max(10.0, min(90.0, ROOMS[rm]["x"] + random.uniform(-8, 8))), 1)
-            gy = round(max(16.0, min(86.0, ROOMS[rm]["y"] + random.uniform(-6, 6))), 1)
+            isk = {"sprite_key": item["sprite_key"]}
+            ifw, ifh = item_footprint(isk)
+            if p.get("gx") is not None and p.get("gy") is not None:
+                try:
+                    agx, agy = int(round(float(p["gx"]))), int(round(float(p["gy"])))
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "gx and gy must be numbers"}, 400
+                dr = _room_for_cell(agx, agy)
+                if not dr:
+                    return {"ok": False, "error": "That spot is outside every room."}, 400
+                ok, err = _cell_ok(c, dr, agx, agy, isk)
+                if not ok:
+                    return {"ok": False, "error": err}, 400
+                rm, cell = dr, (agx, agy)
+            else:
+                cell = _free_cell(c, rm, isk)
+                if cell is None:
+                    rm, cell = _free_cell_any_room(c, rm, isk)
+                if cell is None:
+                    return {"ok": False, "error": "No free grid cell in the loft."}, 400
+            sparks -= item["price"]
+            px_pct, py_pct = _pct_for_cell(cell[0], cell[1], ifw, ifh)
             cur_bi = c.execute(
-                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (item["name"], rm, item["icon"], item["note"], actor, gx, gy, item["category"], "on", item["sprite_key"]),
+                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key, gx, gy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (item["name"], rm, item["icon"], item["note"], actor, px_pct, py_pct, item["category"], "on", item["sprite_key"], cell[0], cell[1]),
             )
             new_id = cur_bi.lastrowid
             room = rm
-            tx, ty = _use_spot({"x": gx, "y": gy}, "use")
+            tx, ty = _use_spot({"x": px_pct, "y": py_pct}, "use")
             if actor != "isaac":
                 g_item, g_pose = int(new_id), "use"
             activity = f"Setting up new {item['name']}"
@@ -1423,11 +1675,17 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                     croom = "desk"
                 cnote = str(p.get("note") or f"Hand-crafted at the workbench by {actor}").strip()[:180]
                 csk = "craft_" + cname.lower().replace(" ", "_")[:24]
-            gx = round(max(10.0, min(90.0, ROOMS[croom]["x"] + random.uniform(-8, 8))), 1)
-            gy = round(max(16.0, min(86.0, ROOMS[croom]["y"] + random.uniform(-6, 6))), 1)
+            ckey = {"sprite_key": csk}
+            cfw, cfh = item_footprint(ckey)
+            cell = _free_cell(c, croom, ckey)
+            if cell is None:
+                croom, cell = _free_cell_any_room(c, croom, ckey)
+            if cell is None:
+                return {"ok": False, "error": "No free grid cell in the loft for that craft."}, 400
+            px_pct, py_pct = _pct_for_cell(cell[0], cell[1], cfw, cfh)
             c.execute(
-                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (cname, croom, cicon, cnote, actor, gx, gy, "crafted", "idle", csk),
+                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key, gx, gy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (cname, croom, cicon, cnote, actor, px_pct, py_pct, "crafted", "idle", csk, cell[0], cell[1]),
             )
             station = (_find_item(c, ("workbench",), "desk", ("soldering_rig",))
                        or _find_item(c, ("terminal",), "desk", ("desk_terminal", "ultrawide_rig")))
@@ -1460,24 +1718,64 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             row = c.execute("SELECT * FROM world_items WHERE id=?", (iid,)).fetchone()
             if not row:
                 return {"ok": False, "error": "item not found"}, 404
-            nroom = str(p.get("room") or row["room"]).strip().lower()
-            if nroom not in ROOMS:
+            row = dict(row)
+            if not item_movable(row):
+                return {"ok": False, "error": f"{row['name']} is fixed in place and cannot be moved."}, 400
+            mkey = {"sprite_key": row.get("sprite_key") or ""}
+            mfw, mfh = item_footprint(mkey)
+            req_room = str(p.get("room") or "").strip().lower()
+            if req_room and req_room not in ROOMS:
                 return {"ok": False, "error": f"room must be one of {', '.join(ROOMS.keys())}"}, 400
-            nx = float(p.get("x")) if p.get("x") is not None else ROOMS[nroom]["x"] + random.uniform(-7, 7)
-            ny = float(p.get("y")) if p.get("y") is not None else ROOMS[nroom]["y"] + random.uniform(-5, 5)
-            nx, ny = round(max(10.0, min(90.0, nx)), 1), round(max(16.0, min(86.0, ny)), 1)
-            c.execute("UPDATE world_items SET room=?, x=?, y=? WHERE id=?", (nroom, nx, ny, iid))
+            if p.get("gx") is not None and p.get("gy") is not None:
+                try:
+                    agx, agy = int(round(float(p["gx"]))), int(round(float(p["gy"])))
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "gx and gy must be numbers"}, 400
+                derived = _room_for_cell(agx, agy)
+                if not derived:
+                    return {"ok": False, "error": "That spot is outside every room."}, 400
+                if req_room and derived != req_room:
+                    return {"ok": False, "error": f"That cell is not inside {ROOMS[req_room]['label']}."}, 400
+                nroom = derived
+                okc, cerr = _cell_ok(c, nroom, agx, agy, mkey, skip_id=iid)
+                if not okc:
+                    return {"ok": False, "error": cerr}, 400
+                ncell = (agx, agy)
+            else:
+                nroom = req_room or (row["room"] if row["room"] in ROOMS else "couch")
+                prefer = None
+                if p.get("x") is not None or p.get("y") is not None:
+                    try:
+                        prefer = _cell_from_percent(nroom, float(p.get("x", row["x"])), float(p.get("y", row["y"])), mkey)
+                    except (TypeError, ValueError):
+                        prefer = None
+                elif row.get("room") == nroom and row.get("gx") is not None:
+                    prefer = (int(row["gx"]), int(row["gy"]))
+                ncell = _free_cell(c, nroom, mkey, prefer=prefer, skip_id=iid)
+                if ncell is None:
+                    return {"ok": False, "error": f"No free grid cell in {ROOMS[nroom]['label']} for that item."}, 400
+            nx, ny = _pct_for_cell(ncell[0], ncell[1], mfw, mfh)
+            c.execute("UPDATE world_items SET room=?, x=?, y=?, gx=?, gy=? WHERE id=?", (nroom, nx, ny, ncell[0], ncell[1], iid))
             if g_item == iid:
                 g_item, g_pose = 0, ""
             if i_item == iid:
                 i_item, i_pose = 0, ""
             room, tx, ty = nroom, nx, ny
             activity = f"Rearranged {row['name']}"
+            was_room = row["room"]
+            rlbl = ROOMS[nroom]["label"]
+            cell_note = f"tile {ncell[0]},{ncell[1]}"
             if actor == "isaac":
-                cue = f"Isaac moved {row['icon']} {row['name']} to {ROOMS[nroom]['label']}."
+                if was_room == nroom:
+                    cue = f"Isaac moved {row['icon']} {row['name']} to a new spot in {rlbl} ({cell_note})."
+                else:
+                    cue = f"Isaac moved {row['icon']} {row['name']} to {rlbl} ({cell_note})."
             else:
-                thought = f"Moved {row['name']} over to {ROOMS[nroom]['label']} ✨"
-            _log(c, actor, "move_item", f"Moved {row['icon']} {row['name']} to {ROOMS[nroom]['label']}")
+                if was_room == nroom:
+                    thought = f"Nudged {row['name']} to a new spot in {rlbl} ({cell_note}) ✨"
+                else:
+                    thought = f"Moved {row['name']} over to {rlbl} ({cell_note}) ✨"
+            _log(c, actor, "move_item", f"Moved {row['icon']} {row['name']} to {rlbl} at {cell_note}")
 
         elif act == "use_appliance":
             try:
@@ -2078,11 +2376,17 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 return {"ok": False, "error": "Only stored loft items can be taken back out."}, 400
             meta = LOFT_INVENTORIES.get(row["container"], {})
             rm = meta.get("room") if meta.get("room") in ROOMS else "couch"
-            rx = round(max(10.0, min(90.0, ROOMS[rm]["x"] + random.uniform(-8, 8))), 1)
-            ry = round(max(16.0, min(86.0, ROOMS[rm]["y"] + random.uniform(-6, 6))), 1)
+            tkey = {"sprite_key": row["value"] or ""}
+            tfw, tfh = item_footprint(tkey)
+            tcell = _free_cell(c, rm, tkey)
+            if tcell is None:
+                rm, tcell = _free_cell_any_room(c, rm, tkey)
+            if tcell is None:
+                return {"ok": False, "error": "No free grid cell in the loft to set that down."}, 400
+            rx, ry = _pct_for_cell(tcell[0], tcell[1], tfw, tfh)
             c.execute(
-                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (row["name"], rm, row["icon"] or "✨", row["note"] or "", "inventory", rx, ry, "keepsake", "idle", row["value"] or ""),
+                "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key, gx, gy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (row["name"], rm, row["icon"] or "✨", row["note"] or "", "inventory", rx, ry, "keepsake", "idle", row["value"] or "", tcell[0], tcell[1]),
             )
             c.execute("DELETE FROM world_inventory WHERE id=?", (iid,))
             if actor == "isaac":
@@ -2206,9 +2510,10 @@ def art_packs_brief():
     if not pub and not local:
         return ""
     return (
-        f"Art pack library (for your coming art overhaul): {len(pub)} free CC0 pixel art packs live in `art-packs/`, "
+        f"Art pack library: {len(pub)} free CC0 pixel art packs live in `art-packs/`, "
         f"listed in `docs/pixel-packs.md`; {len(local)} private samples in `art-packs/local-only/` must never be shared or published. "
-        "None of this art is in your loft yet."
+        "Your loft now has its own original pixel art on the locked 35-color palette: five themed room cards, 80 item sprites, "
+        "your 4-direction walk sprite, and Isaac's pixel sprite. The packs stay reference only; none of their pixels are in your loft."
     )
 
 
@@ -2220,7 +2525,7 @@ def build_world_context(db_fn, latest_update=""):
         init_world_db(db_fn)
         with db_fn() as c:
             st = dict(c.execute("SELECT room, activity, lighting, music_on, energy, vibe, cafecito, sparks, now_playing, tv_on, tv_channel, current_book, book_page, computer_app, isaac_present, isaac_room, hangout_activity, gracie_item_id, gracie_pose, isaac_item_id, isaac_pose, arcade_high_score FROM world_state WHERE id=1").fetchone())
-            items = [dict(r) for r in c.execute("SELECT id, name, room, category, icon, note, sprite_key FROM world_items ORDER BY id DESC").fetchall()]
+            items = [dict(r) for r in c.execute("SELECT id, name, room, category, icon, note, sprite_key, gx, gy FROM world_items ORDER BY id DESC").fetchall()]
             inv_rows = [dict(r) for r in c.execute("SELECT container, kind, name, qty FROM world_inventory ORDER BY id ASC").fetchall()]
             recent = [dict(r) for r in c.execute("SELECT detail FROM world_log WHERE actor='isaac' ORDER BY id DESC LIMIT 3").fetchall()]
             _ai = c.execute("SELECT what, why, action, progress_min, duration_min FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
@@ -2233,7 +2538,12 @@ def build_world_context(db_fn, latest_update=""):
         for it in items:
             fn = ITEM_KINDS.get(item_function(it), {}).get("label") or "Use"
             who = "Gracie is using it" if gid and int(it["id"]) == gid else ("Isaac is using it" if iid and int(it["id"]) == iid else "")
-            inv_bits.append(f"{it['icon']}{it['name']} ({it['room']}; {fn}" + (f"; {who}" if who else "") + ")")
+            rlbl = ROOMS.get(it.get("room"), {}).get("label", it.get("room") or "loft")
+            fw, fh = item_footprint(it)
+            place = f"{rlbl}, tile {it.get('gx')},{it.get('gy')}" if it.get("gx") is not None else rlbl
+            if fw > 1 or fh > 1:
+                place += f", {fw}x{fh} tiles"
+            inv_bits.append(f"{it['icon']}{it['name']} ({place}; {fn}" + (f"; {who}" if who else "") + ")")
         inv = ", ".join(inv_bits) or "none"
         inv_homes = []
         for _ik, _im in LOFT_INVENTORIES.items():
@@ -2247,10 +2557,25 @@ def build_world_context(db_fn, latest_update=""):
         if int(st.get("isaac_present") or 0):
             ir_key = st.get("isaac_room") or st["room"]
             ir_lbl = ROOMS.get(ir_key, {}).get("label", ir_key)
+            isaac_look = (" He is drawn on screen as a pixel sprite: dark cap with a small white mark, thin gold glasses, "
+                          "black shearling-collar jacket, blue-brown plaid flannel, gold chain, blue jeans, dark sneakers.")
             if ir_key == st["room"]:
-                isaac_here_txt = f" 💜 HANGOUT ACTIVE: Isaac is physically right here hanging out with you in {ir_lbl} ({st.get('hangout_activity') or 'chilling together'})!"
+                isaac_here_txt = f" 💜 HANGOUT ACTIVE: Isaac is physically right here hanging out with you in {ir_lbl} ({st.get('hangout_activity') or 'chilling together'})!" + isaac_look
             else:
-                isaac_here_txt = f" 💜 ISAAC IS IN THE LOFT: Isaac's avatar is over at {ir_lbl}, in a different room from you ({rm}). He is not standing in front of you."
+                isaac_here_txt = f" 💜 ISAAC IS IN THE LOFT: Isaac's avatar is over at {ir_lbl}, in a different room from you ({rm}). He is not standing in front of you." + isaac_look
+        room_spans = "; ".join(
+            f"{ROOMS[k]['label']} (x {ROOM_GRID[k]['tx']}-{ROOM_GRID[k]['tx'] + ROOM_GRID[k]['tw'] - 1}, "
+            f"y {ROOM_GRID[k]['ty']}-{ROOM_GRID[k]['ty'] + ROOM_GRID[k]['th'] - 1}, top {ROOM_GRID[k]['wall_rows']} rows are wall)"
+            for k in ROOM_ORDER
+        )
+        sight_txt = (
+            f" What you see in your loft right now: a {WORLD_TW}x{WORLD_TH} tile pixel-art floorplan ({TILE} px tiles, {WORLD_W}x{WORLD_H} px) with five themed rooms: "
+            + room_spans + ". The room art is original pixel art on the shared 35-color palette (concrete, violet neon, amber, cyan). "
+            "Your avatar is your own 4-direction pixel sprite (curly hair in a messy clip, gold hoops, oversized violet band tee, dark cargo pants, sneakers); "
+            "you walk, sit, or lie down there. Every owned item is a pixel sprite sitting on a grid cell (gx,gy): wall pieces hang only on a room's top wall rows, "
+            "floor items stand on floor rows, and wide items take 2x1 or 2x2 tiles. You can move any item with "
+            "world_interact(action='move_item', id=..., gx=..., gy=...) to a free, valid tile cell, or pass room='...' to let it pick a free cell in that room."
+        )
         line = (
             board_txt
             + f"Your 2D Loft Apartment right now: in {rm} ({st['activity']}; lighting={st['lighting']}, "
@@ -2259,6 +2584,7 @@ def build_world_context(db_fn, latest_update=""):
             f"energy={st['energy']}%, cafecito={st['cafecito']}%, Sparks={st.get('sparks', 0)}). "
             + clock_txt
             + isaac_here_txt
+            + sight_txt
             + f" Items & furniture currently in your apartment: {inv}."
             + " Furniture is real: couches and beds are for sitting and lying down, the terminal is for work and computer apps, the TV, turntable, espresso machine and workbench each do their real job. Use your matching item and do not pretend to sit or work on something you do not own."
         )
@@ -2329,7 +2655,7 @@ def build_chat_loft_context(db_fn):
             recent = [dict(r) for r in c.execute(
                 "SELECT action, detail FROM world_log WHERE actor='isaac' ORDER BY id DESC LIMIT 2").fetchall()]
             _owned = [dict(r) for r in c.execute(
-                "SELECT name, room, icon FROM world_items ORDER BY id DESC").fetchall()]
+                "SELECT name, room, icon, gx, gy FROM world_items ORDER BY id DESC").fetchall()]
         live, projects_txt = {}, ""
         try:
             import life as _life
@@ -2350,6 +2676,9 @@ def build_chat_loft_context(db_fn):
         lines = [
             "LIVE LOFT RIGHT NOW (same life and same you, not a separate chat instance):",
             f"- You are in {room_lbl} in your loft, doing: {doing}. Mood: {mood}.",
+            "- What Isaac sees on screen: a 36x19 tile pixel-art floorplan (32 px tiles) with five themed rooms (Terminal & Workbench, Cafecito Kitchenette, "
+            "Neon Balcony, Synth & Vinyl Corner, Chill Lounge), original 35-color pixel art, your 4-direction pixel avatar (curly hair in a clip, gold hoops, "
+            "violet band tee, dark cargo pants), and each owned item as a pixel sprite on its grid cell (gx,gy; wall pieces on top wall rows, floor items on floor rows).",
         ]
         cur_bubble = str(live.get("thought") or st.get("thought") or "").strip()
         if cur_bubble:
@@ -2367,7 +2696,7 @@ def build_chat_loft_context(db_fn):
             ir_raw = st.get("isaac_room") or st.get("room") or "couch"
             ir_lbl = ROOMS.get(ir_raw, {}).get("label", ir_raw)
             same = "in the same room as you" if ir_raw == (live.get("room") or st.get("room")) else f"over at {ir_lbl}"
-            lines.append(f"- Isaac IS in the loft with you right now, {same}. His little avatar is visible on the loft floor and he can walk around and use things. He is also talking to you through the loft terminal / your mind while he is here.")
+            lines.append(f"- Isaac IS in the loft with you right now, {same}. His little avatar is visible on the loft floor as a pixel sprite (dark cap with a small white mark, thin gold glasses, black shearling-collar jacket, blue-brown plaid flannel, gold chain, blue jeans, dark sneakers) and he can walk around and use things. He is also talking to you through the loft terminal / your mind while he is here.")
         else:
             lines.append("- Isaac is NOT in the loft right now. He is reaching you through your loft terminal / your mind. Do not say he is standing in the room, do not ask him to sit with you, and do not invent a location for him.")
         if recent:
@@ -2387,7 +2716,8 @@ def build_chat_loft_context(db_fn):
             pass
         if _owned:
             lines.append("- All your owned loft items: " + ", ".join(
-                f"{x.get('icon') or '✨'} {x.get('name')} ({x.get('room') or 'loft'})" for x in _owned) + ".")
+                f"{x.get('icon') or '✨'} {x.get('name')} ({ROOMS.get(x.get('room'), {}).get('label', x.get('room') or 'loft')}"
+                + (f", tile {x.get('gx')},{x.get('gy')}" if x.get("gx") is not None else "") + ")" for x in _owned) + ".")
         _art = art_packs_brief()
         if _art:
             lines.append("- " + _art)

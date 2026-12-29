@@ -80,7 +80,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.11.0")
+        self.assertEqual(server.VERSION, "6.12.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -687,7 +687,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.11.0")
+        self.assertEqual(res["ui_version"], "6.12.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -1113,6 +1113,134 @@ class TestGracieV280(unittest.TestCase):
             self.assertIn("latest_update", ajs)
 
 
+    def test_art_overhaul_v1_sprites_exist_and_use_locked_palette(self):
+        import struct, zlib
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        sdir = os.path.join(root, "static", "sprites")
+        with open(os.path.join(root, "docs", "art", "loft-palette.json"), encoding="utf-8") as f:
+            pal = {c["hex"].lower() for c in json.load(f)["colors"]}
+        import world_sim
+        keys = {it[9] for it in world_sim.STARTER_ITEMS}
+        keys |= {v.get("sprite_key") for v in world_sim.LOFT_CATALOG.values()}
+        keys |= {v.get("sprite_key") for v in world_sim.CRAFT_RECIPES.values()}
+        keys.discard(None)
+        self.assertEqual(len(keys), 80)
+        expected = {
+            "gracie_idle.png": (48, 48), "gracie_sheet.png": (192, 192),
+            "isaac_idle.png": (48, 48), "isaac_sheet.png": (192, 192),
+            "room_desk.png": (352, 224), "room_cafecito.png": (352, 224), "room_synth.png": (352, 224),
+            "room_couch.png": (640, 224), "room_balcony.png": (256, 160),
+        }
+        for k in sorted(keys):
+            fw, fh = world_sim.ITEM_FOOTPRINTS.get(k, (1, 1))
+            expected[k + ".png"] = (fw * 32, fh * 32)
+        for name, (w, h) in expected.items():
+            p = os.path.join(sdir, name)
+            self.assertTrue(os.path.isfile(p), name)
+            with open(p, "rb") as f:
+                raw = f.read()
+            self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n", name)
+            pos, idat, header = 8, b"", None
+            while pos < len(raw):
+                ln = struct.unpack(">I", raw[pos:pos + 4])[0]
+                tag = raw[pos + 4:pos + 8]
+                data = raw[pos + 8:pos + 8 + ln]
+                if tag == b"IHDR":
+                    header = struct.unpack(">IIBB", data[:10])
+                elif tag == b"IDAT":
+                    idat += data
+                pos += 12 + ln
+            self.assertEqual(header, (w, h, 8, 6), name)
+            pix = zlib.decompress(idat)
+            row_len = 1 + w * 4
+            self.assertEqual(len(pix), row_len * h, name)
+            for y in range(h):
+                self.assertEqual(pix[y * row_len], 0, name)
+                for x in range(w):
+                    off = y * row_len + 1 + x * 4
+                    r, g, b, a = pix[off:off + 4]
+                    if a:
+                        self.assertIn("#%02x%02x%02x" % (r, g, b), pal, "%s pixel %d,%d" % (name, x, y))
+        ajs = _src(root, "static", "app.js")
+        for tok in ('getWorldSprite("gracie_sheet")', 'getWorldSprite("room_desk")',
+                    "gCol * 48, gRow * 48", "gDirs = { down: 0, left: 1, right: 2, up: 3 }",
+                    'getWorldSprite("isaac_sheet")', 'getWorldSprite("isaac_idle")',
+                    "iCol * 48, iRow * 48"):
+            self.assertIn(tok, ajs)
+
+
+    def test_loft_world_v2_grid_zoom_and_theme_tokens(self):
+        import tempfile, sqlite3, world_sim
+        from contextlib import contextmanager
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "grid.db")
+            @contextmanager
+            def _db():
+                c = sqlite3.connect(p)
+                c.row_factory = sqlite3.Row
+                try:
+                    yield c
+                    c.commit()
+                finally:
+                    c.close()
+            world_sim.init_world_db(_db)
+            snap = world_sim.get_world_snapshot(_db)
+            grid = snap["grid"]
+            self.assertEqual((grid["tile"], grid["tw"], grid["th"], grid["w"], grid["h"]), (32, 36, 19, 1152, 608))
+            self.assertEqual(tuple(grid["order"]), world_sim.ROOM_ORDER)
+            rooms = snap["rooms"]
+            self.assertEqual((rooms["desk"]["tx"], rooms["desk"]["ty"], rooms["desk"]["tw"], rooms["desk"]["th"]), (1, 2, 11, 7))
+            self.assertEqual((rooms["couch"]["tw"], rooms["couch"]["th"]), (20, 7))
+            by_key = {it["sprite_key"]: it for it in snap["items"]}
+            for k, (gx, gy) in world_sim.STARTER_GRID_PREF.items():
+                self.assertEqual((by_key[k]["gx"], by_key[k]["gy"]), (gx, gy), k)
+            self.assertEqual((by_key["loft_bed"]["fw"], by_key["loft_bed"]["fh"]), (2, 2))
+            self.assertTrue(all(it["movable"] for it in snap["items"]))
+            # Grid moves: valid floor move, occupied cell, floor item on a wall row, cell outside every room.
+            bed = by_key["loft_bed"]
+            res, code = world_sim.interact(_db, "move_item", {"id": bed["id"], "gx": 28, "gy": 15}, actor="isaac")
+            self.assertEqual(code, 200)
+            moved = {it["id"]: it for it in res["items"]}[bed["id"]]
+            self.assertEqual((moved["gx"], moved["gy"], moved["room"]), (28, 15, "couch"))
+            res2, code2 = world_sim.interact(_db, "move_item", {"id": bed["id"], "gx": 2, "gy": 5}, actor="isaac")
+            self.assertEqual(code2, 400)  # taken by desk_terminal
+            self.assertIn("taken", res2["error"])
+            res3, code3 = world_sim.interact(_db, "move_item", {"id": bed["id"], "gx": 17, "gy": 11}, actor="isaac")
+            self.assertEqual(code3, 400)
+            self.assertIn("floor", res3["error"])
+            res4, code4 = world_sim.interact(_db, "move_item", {"id": bed["id"], "gx": 40, "gy": 3}, actor="isaac")
+            self.assertEqual(code4, 400)
+            # Wall-mounted pieces must stay on wall rows.
+            clk, ccode = world_sim.interact(_db, "craft_item", {"recipe_key": "nixie_clock"}, actor="gracie")
+            self.assertEqual(ccode, 200)
+            clk_item = [it for it in clk["items"] if it["sprite_key"] == "nixie_clock"][0]
+            self.assertEqual(clk_item["mount"], "wall")
+            self.assertLess(clk_item["gy"] - rooms[clk_item["room"]]["ty"], rooms[clk_item["room"]]["wall_rows"])
+            r_wall_bad, c_wall_bad = world_sim.interact(_db, "move_item", {"id": clk_item["id"], "gx": clk_item["gx"], "gy": rooms[clk_item["room"]]["ty"] + rooms[clk_item["room"]]["wall_rows"] + 1}, actor="isaac")
+            self.assertEqual(c_wall_bad, 400)
+            self.assertIn("wall", r_wall_bad["error"])
+            r_wall_ok, c_wall_ok = world_sim.interact(_db, "move_item", {"id": clk_item["id"], "gx": 5, "gy": 3}, actor="isaac")
+            self.assertEqual(c_wall_ok, 200)
+            self.assertEqual(r_wall_ok["state"]["isaac_room"], r_wall_ok["state"]["isaac_room"])
+        html = _src(root, "static", "index.html")
+        css = _src(root, "static", "app.css")
+        ajs = _src(root, "static", "app.js")
+        for tok in ('id="wZoomIn"', 'id="wZoomOut"', 'id="wZoomFit"', 'id="wArrangeBtn"', 'id="worldRoomChips"', 'id="worldCanvas" width="960" height="640"',
+                    'id="worldSheet"', 'id="worldItemPop"', 'id="wBtnMenu"', 'id="worldSheetClose"', 'data-wpane="loft"', 'data-wpane="items"',
+                    'data-wpane="shop"', 'data-wpane="log"', 'class="world-game"', 'id="worldShopCard"'):
+            self.assertIn(tok, html)
+        # World tab v3: full-bleed stage with an overlay HUD, item popup and slide-up menu (old card page is gone).
+        self.assertNotIn('class="card loft-hero"', html)
+        self.assertNotIn('class="pad" id="worldWrap"', html)
+        for tok in ("wCellCheck", "wTapArrange", "wCamFocusRoom", "move_item", "wRooms()",
+                    "wRenderItemPop", "worldItemPop", "wSheetSet", "wCanvasSize", "world-pop-btn"):
+            self.assertIn(tok, ajs)
+        for tok in ("touch-action:none", ".loft-room-chip", ".loft-zoom-btn", ".loft-item-move",
+                    ".world-game", ".world-top", ".world-bottom", ".world-item-pop", ".world-sheet", ".world-fab"):
+            self.assertIn(tok, css)
+
+
     def test_v560_diagnostic_pdt_self_diagnose(self):
         import tempfile, sqlite3, world_sim, abilities, autonomy
         from contextlib import contextmanager
@@ -1143,6 +1271,179 @@ class TestGracieV280(unittest.TestCase):
             r1 = abilities.dispatch_ability("self_diagnose", {"auto_queue": False}, {}, _db)
             self.assertTrue(r1["ok"])
             self.assertTrue(r1["read_only"])
+
+    def test_v612_pdt_whole_pi_scan_logs_and_tickets(self):
+        import tempfile, sqlite3, json, world_sim, abilities, autonomy, memory_mind, pdt, error_log
+        from contextlib import contextmanager
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "pdt.db")
+            @contextmanager
+            def _db():
+                c = sqlite3.connect(p)
+                c.row_factory = sqlite3.Row
+                try:
+                    yield c
+                    c.commit()
+                finally:
+                    c.close()
+            with _db() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(_db)
+            abilities.init_abilities_db(_db)
+            world_sim.init_world_db(_db)
+            memory_mind.init_mind_db(_db)
+            res_c, code_c = world_sim.interact(_db, "craft_item", {"recipe_key": "diagnostic_pdt"}, actor="gracie")
+            self.assertEqual(code_c, 200)
+            # Her own error_log, failed tools, autonomy errors, and wake error events are all PDT sources now.
+            error_log.log_error(_db, "http", KeyError("room"), context="GET /api/world")
+            with _db() as c:
+                c.execute("INSERT INTO tool_audit_log(tool_name, tier, ok, summary) VALUES(?,?,0,?)", ("net_diag", "read", "KeyError: host target"))
+                c.execute("INSERT INTO autonomy_log(kind, decision, detail) VALUES(?,?,?)", ("wake", "ERROR", "model returned bad JSON"))
+                c.execute("INSERT INTO world_events(kind, detail, important) VALUES(?,?,1)", ("error", "Wake error (wake): upstream failed"))
+            proc_root = os.path.join(td, "proc"); sys_root = os.path.join(td, "sys")
+            os.makedirs(os.path.join(sys_root, "class", "thermal", "thermal_zone0"))
+            with open(os.path.join(sys_root, "class", "thermal", "thermal_zone0", "temp"), "w") as f:
+                f.write("84000\n")
+            os.makedirs(proc_root)
+            with open(os.path.join(proc_root, "meminfo"), "w") as f:
+                f.write("MemTotal: 8000000 kB\nMemFree: 300000 kB\nMemAvailable: 500000 kB\nSwapTotal: 1000000 kB\nSwapFree: 900000 kB\n")
+            with open(os.path.join(proc_root, "loadavg"), "w") as f:
+                f.write("1.20 0.90 0.70 1/200 1234\n")
+            secret = "ghp_abcdef1234567890"
+            def fake_run(cmd, timeout=6):
+                c0 = cmd[0]
+                if c0 == "journalctl":
+                    if "-u" in cmd:
+                        unit = cmd[cmd.index("-u") + 1]
+                        if unit == "gracie":
+                            return 0, ("2026-12-29T19:00:01-0500 pi gracie[100]: Traceback (most recent call last):\n"
+                                       "2026-12-29T19:00:01-0500 pi gracie[100]: RuntimeError: boom token=" + secret + "\n"), ""
+                        if unit == "gracie-mind":
+                            return 0, "2026-12-29T19:00:01-0500 pi gracie-mind[101]: heartbeat ok\n", ""
+                        return 0, "-- No entries --\n", ""
+                    if "-k" in cmd:
+                        return 0, ("2026-12-29T19:05:00-0500 pi kernel: mmc0: Timeout waiting for hardware interrupt.\n"
+                                   "2026-12-29T19:06:00-0500 pi kernel: hwmon hwmon1: normal note\n"), ""
+                    return 0, ("2026-12-29T19:07:00-0500 pi smartd[431]: Device: /dev/sda, FAILED SMART self-check.\n"
+                               "2026-12-29T19:08:00-0500 pi kernel: Under-voltage detected! (0x00050005)\n"), ""
+                if c0 == "systemctl":
+                    return 0, "maid-bot.service loaded failed failed Maid Bot sorting service\n", ""
+                if c0 == "docker":
+                    if "ps" in cmd:
+                        return 0, ("jellyfin\tUp 2 hours (healthy)\tjellyfin/jellyfin\n"
+                                   "maid-bot\tRestarting (1) 5 seconds ago\tmaid-bot:latest\n"
+                                   "oldpix\tExited (137) 2 hours ago\toldpix:latest\n"), ""
+                    return 0, "ERROR failed to read frame buffer\n", ""
+                if c0 == "df":
+                    if "-i" in cmd:
+                        return 0, "Filesystem Inodes IUsed IFree IUse% Mounted on\n/dev/root 1000000 500000 500000 50% /\n", ""
+                    return 0, "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 30000000 28000000 2000000 94% /\ntmpfs 1000 10 990 1% /run\n", ""
+                if c0 == "vcgencmd":
+                    return 0, ("throttled=0x50005\n" if cmd[1] == "get_throttled" else "temp=84.0'C\n"), ""
+                return 127, "", "not installed"
+            units = ["gracie", "gracie-mind", "gracie-update", "maid-bot"]
+            r = pdt.scan(_db, auto_queue=True, run=fake_run, units=units, log_dir=td,
+                         proc_root=proc_root, sys_root=sys_root, now="2026-12-29 19:10:00")
+            self.assertTrue(r["ok"]); self.assertTrue(r["read_only"])
+            self.assertFalse(r["healthy"])
+            self.assertGreaterEqual(r["counts"]["critical"], 1)
+            blob = json.dumps(r)
+            self.assertNotIn(secret, blob)
+            self.assertIn("[REDACTED]", blob)
+            sums = " || ".join(f["summary"] for f in r["findings"])
+            for needle in ("mmc0: Timeout waiting for hardware interrupt", "FAILED SMART self-check", "Failed unit: maid-bot.service",
+                           "Container maid-bot keeps restarting", "Container oldpix exited with code 137", "Container jellyfin: 1 error line",
+                           "Disk / is 94% full", "Low memory", "Pi CPU temperature is 84.0", "Pi power problem NOW",
+                           "Tool net_diag failed", "Autonomy error", "Wake error event", "RuntimeError: boom token=[REDACTED]"):
+                self.assertIn(needle, sums)
+            self.assertIn("error_log:http", " ".join(f["source"] for f in r["findings"]))
+            self.assertNotIn("PDT blind spot", sums)
+            self.assertTrue(all(cv["ok"] for cv in r["coverage"] if cv["source"] in pdt.REQUIRED_SOURCES))
+            # One ticket per problem area in Grok Bot's builder queue.
+            reqs = memory_mind.list_builder_requests(_db, status="pending", limit=20)
+            titles = {x["title"] for x in reqs}
+            for area in ("App & Service Logs", "System Logs", "Kernel & Hardware Logs", "Systemd Units", "Docker Containers",
+                         "Disk & Memory", "Pi Heat & Power", "Failed Tool Calls", "Autonomy & Wake"):
+                self.assertIn("PDT Bug Report: " + area, titles)
+            self.assertTrue(any("PDT scan #1 on Gracie v" in x["spec"] for x in reqs))
+            docker_t = [x for x in reqs if x["title"] == "PDT Bug Report: Docker Containers"][0]
+            self.assertEqual(docker_t["category"], "bug")
+            self.assertEqual(docker_t["priority"], 4)
+            self.assertIn("maid-bot", docker_t["spec"])
+            heat_t = [x for x in reqs if x["title"] == "PDT Bug Report: Pi Heat & Power"][0]
+            self.assertEqual(heat_t["priority"], 5)
+            self.assertEqual(len(r["tickets"]), len(reqs))
+            # Scan and issues are saved in the PDT log.
+            h = pdt.history(_db)
+            self.assertEqual(len(h["scans"]), 1)
+            self.assertEqual(h["scans"][0]["id"], r["scan_id"])
+            self.assertGreaterEqual(len(h["open_issues"]), 12)
+            r_hist = abilities.dispatch_ability("self_diagnose", {"action": "history"}, {}, _db)
+            self.assertTrue(r_hist["ok"]); self.assertEqual(len(r_hist["scans"]), 1)
+            # Clean run: issues resolve, no new tickets, log keeps both scans.
+            with _db() as c:
+                for tb in ("error_log", "tool_audit_log", "autonomy_log"):
+                    c.execute("DELETE FROM " + tb)
+                c.execute("DELETE FROM world_events WHERE kind IN ('error','tool_error','wake_error')")
+            proc2 = os.path.join(td, "proc2"); sys2 = os.path.join(td, "sys2")
+            os.makedirs(os.path.join(sys2, "class", "thermal", "thermal_zone0"))
+            with open(os.path.join(sys2, "class", "thermal", "thermal_zone0", "temp"), "w") as f:
+                f.write("52000\n")
+            os.makedirs(proc2)
+            with open(os.path.join(proc2, "meminfo"), "w") as f:
+                f.write("MemTotal: 8000000 kB\nMemAvailable: 6000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+            with open(os.path.join(proc2, "loadavg"), "w") as f:
+                f.write("0.30 0.40 0.50 1/200 1234\n")
+            def clean_run(cmd, timeout=6):
+                c0 = cmd[0]
+                if c0 == "journalctl":
+                    if "-u" in cmd:
+                        return 0, "2026-12-29T20:00:00-0500 pi gracie[100]: all good\n", ""
+                    return 0, "-- No entries --\n", ""
+                if c0 == "systemctl":
+                    return 0, "0 loaded units listed.\n", ""
+                if c0 == "docker":
+                    return 0, ("jellyfin\tUp 3 hours (healthy)\tjellyfin/jellyfin\n" if "ps" in cmd else ""), ""
+                if c0 == "df":
+                    if "-i" in cmd:
+                        return 0, "Filesystem Inodes IUsed IFree IUse% Mounted on\n/dev/root 1000000 10 999990 1% /\n", ""
+                    return 0, "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 30000000 10000000 20000000 33% /\n", ""
+                if c0 == "vcgencmd":
+                    return 0, ("throttled=0x0\n" if cmd[1] == "get_throttled" else "temp=52.0'C\n"), ""
+                return 127, "", "not installed"
+            r2 = pdt.scan(_db, auto_queue=True, run=clean_run, units=units, log_dir=td,
+                          proc_root=proc2, sys_root=sys2, now="2026-12-29 20:00:00")
+            self.assertTrue(r2["healthy"])
+            self.assertEqual(r2["counts"]["total"], 0, r2["findings"])
+            self.assertEqual(r2["tickets"], [])
+            self.assertGreaterEqual(r2["resolved_issues"], 12)
+            self.assertEqual(len(memory_mind.list_builder_requests(_db, status="pending", limit=20)), len(reqs))
+            h2 = pdt.history(_db)
+            self.assertEqual(len(h2["scans"]), 2)
+            self.assertEqual(h2["open_issues"], [])
+            self.assertGreaterEqual(len(h2["resolved_recent"]), 10)
+            # Focus restricts the scan to one area.
+            r3 = pdt.scan(_db, focus="docker", auto_queue=False, run=fake_run, units=units, log_dir=td,
+                          proc_root=proc_root, sys_root=sys_root, now="2026-12-29 20:05:00")
+            self.assertTrue(r3["findings"])
+            self.assertTrue(all(f["area"] == "docker" for f in r3["findings"]))
+            # Without journald, the PDT falls back to /var/log files and records visible blind spots for what it could not read.
+            def no_journal(cmd, timeout=6):
+                return (127, "", "not installed") if cmd[0] == "journalctl" else clean_run(cmd, timeout)
+            logdir = os.path.join(td, "logs"); os.makedirs(logdir, exist_ok=True)
+            with open(os.path.join(logdir, "syslog"), "w") as f:
+                f.write("Dec 29 20:10:00 pi python3[1]: ERROR something exploded\n")
+            r4 = pdt.scan(_db, focus="logs", auto_queue=False, run=no_journal, units=["gracie"], log_dir=logdir,
+                          proc_root=proc2, sys_root=sys2, now="2026-12-29 20:12:00")
+            self.assertTrue(any("something exploded" in f["summary"] for f in r4["findings"]))
+            blind = [f["summary"] for f in r4["findings"] if "blind spot" in f["summary"]]
+            self.assertTrue(any("kernel log" in s for s in blind), blind)
+            self.assertTrue(any("system-wide journal" in s for s in blind), blind)
+            # The tool schema tells Gracie about the whole-Pi scan, history, and per-area tickets.
+            schema = [x["function"] for x in abilities.ABILITY_SCHEMAS if x["function"]["name"] == "self_diagnose"][0]
+            self.assertIn("system-wide journal", schema["description"])
+            self.assertIn("per problem area", schema["description"])
+            self.assertIn("history", schema["parameters"]["properties"]["action"]["enum"])
 
 
     def test_v570_spark_hustle_and_dream_goal_awards(self):
@@ -3037,7 +3338,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 3: Standing wants and a continuous life", doc)
         self.assertIn("built in v6.7.0", doc)
-        self.assertEqual(server.VERSION, "6.11.0")
+        self.assertEqual(server.VERSION, "6.12.0")
 
     def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
         import life, world_sim, memory_mind
@@ -3072,7 +3373,8 @@ class TestStep3ContinuousLife(unittest.TestCase):
         room_before_move, tx_before_move, ty_before_move = st["room"], st["target_x"], st["target_y"]
         res2, code2 = world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
         self.assertEqual(code2, 200)
-        self.assertEqual((res2["state"]["isaac_x"], res2["state"]["isaac_y"], res2["state"]["isaac_room"]), (22.0, 62.0, "synth"))
+        # y=62 is on the Synth wall rows, so the tap snaps to the first floor row (tile 13).
+        self.assertEqual((res2["state"]["isaac_x"], res2["state"]["isaac_y"], res2["state"]["isaac_room"]), (22.0, 71.1, "synth"))
         self.assertEqual((res2["state"]["room"], res2["state"]["target_x"], res2["state"]["target_y"]),
                          (room_before_move, tx_before_move, ty_before_move))
         # Tapping an item while Isaac is in the loft uses it as Isaac and moves his avatar beside it.
@@ -3101,7 +3403,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
             self.assertIn("terminal", c.execute("SELECT thought FROM world_state WHERE id=1").fetchone()[0])
         # UI hooks: visible avatar chip, bigger tap target, touch fallback, item use as Isaac.
         js = _src(ROOT, "static", "app.js")
-        for needle in ("worldPresenceChip", "Tap the floor to walk as Isaac", "handleWorldTap", "touchend", "Isaac · you", "use_appliance"):
+        for needle in ("worldPresenceChip", "Drag to pan", "wTapArrange", "pointerup", "Isaac · you", "use_appliance", "wArrangeBtn"):
             self.assertIn(needle, js)
         self.assertIn("worldPresenceChip", _src(ROOT, "static", "index.html"))
         self.assertIn("loft-stage-chip", _src(ROOT, "static", "app.css"))
@@ -3224,7 +3526,8 @@ class TestStep3ContinuousLife(unittest.TestCase):
         res, code = world_sim.interact(server.db, "move_to", {"x": 22, "y": 62}, actor="isaac")
         self.assertEqual(code, 200)
         s = res["state"]
-        self.assertEqual((s["isaac_x"], s["isaac_y"], s["isaac_room"]), (22.0, 62.0, "synth"))
+        # y=62 lands on the Synth wall rows, so the tap snaps down to the first free floor row (tile 13).
+        self.assertEqual((s["isaac_x"], s["isaac_y"], s["isaac_room"]), (22.0, 71.1, "synth"))
         self.assertEqual((s["room"], s["target_x"], s["target_y"], s["activity"], s["thought"]),
                          ("couch", 54.0, 74.0, "Relaxing on the couch", "Cozy on the couch 💜"))
         cues = world_sim.pending_cues(server.db)
@@ -3386,7 +3689,8 @@ class TestStep3ContinuousLife(unittest.TestCase):
         self.assertEqual([it["used_by"] for it in rh["items"] if it["sprite_key"] == "lounge_couch"][0], "both")
         # Chat context knows item uses and who is using what.
         ctx = world_sim.build_world_context(server.db)
-        self.assertIn("Lounge Couch (couch; Sit & relax; Gracie is using it)", ctx)
+        couch_it = bykey["lounge_couch"]
+        self.assertIn(f"Lounge Couch (Chill Lounge, tile {couch_it['gx']},{couch_it['gy']}, 2x1 tiles; Sit & relax; Gracie is using it)", ctx)
         self.assertIn("Furniture is real", ctx)
         # UI hooks: use button, function chip, occupant state, pose rendering.
         js = _src(ROOT, "static", "app.js")
@@ -3455,7 +3759,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         self.assertNotIn("tap_gracie", js)
         self.assertIn('if (!st.isaac_present) {', js)
         self.assertIn('if (action !== "visit_toggle" && !(stNow && stNow.isaac_present)) {', js)
-        self.assertIn("Tap an item to use it. Gracie stays free.", js)
+        self.assertIn("Tap an item for actions. Tap the floor to walk.", js)
         self.assertIn("Gracie is doing her own thing", js + html)
         self.assertIn("loft-locked", js + html + css)
         self.assertIn('toast("Gracie is doing her own thing 💜")', js)
@@ -4302,17 +4606,83 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
                           "VALUES(?,?,?,?,?,?,?,?,?,?)",
                           (f"Awareness Test Item {i:02d}", "couch", "🧸", "test", "gracie", 50, 50,
                            "furniture", "idle", "test_item"))
+        world_sim.get_world_snapshot(server.db)  # backfills grid cells for the raw rows
         ctx = world_sim.build_world_context(server.db)
         for nm in ("BlackPi2 Core", "Awareness Test Item 00", "Awareness Test Item 24"):
             self.assertIn(nm, ctx)
         for needle in ("Loft inventories you can go through", "Inventory actions:", "Neon Paddle", "19 free CC0 pixel art packs", "docs/pixel-packs.md"):
             self.assertIn(needle, ctx)
+        for needle in ("What you see in your loft right now", "36x19 tile pixel-art floorplan", "top wall rows",
+                       "Chill Lounge, tile ", "your own 4-direction pixel sprite", "world_interact(action='move_item', id=..., gx=..., gy=...)",
+                       "original pixel art on the shared 35-color palette", "none of their pixels are in your loft"):
+            self.assertIn(needle, ctx)
+        self.assertRegex(ctx, r"Awareness Test Item 00 \(Chill Lounge, tile \d+,\d+;")
+        self.assertNotIn("None of this art is in your loft yet", ctx)
+        self.assertNotIn("coming art overhaul", ctx)
         cctx = world_sim.build_chat_loft_context(server.db)
         self.assertIn("All your owned loft items", cctx)
         for nm in ("BlackPi2 Core", "Awareness Test Item 00", "Awareness Test Item 24"):
             self.assertIn(nm, cctx)
-        for needle in ("Your loft inventories", "Neon Paddle", "Art pack library"):
+        for needle in ("Your loft inventories", "Neon Paddle", "Art pack library", "What Isaac sees on screen",
+                       "36x19 tile pixel-art floorplan"):
             self.assertIn(needle, cctx)
+        self.assertRegex(cctx, r"Awareness Test Item 00 \(Chill Lounge, tile \d+,\d+\)")
+        self.assertNotIn("None of this art is in your loft yet", cctx)
+
+    def test_v612_release_loft_sight_grid_and_smoothness(self):
+        import world_sim
+        world_sim.init_world_db(server.db)
+        with server.db() as c:
+            for i in range(40):
+                c.execute("INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                          (f"Overflow Item {i:02d}", "couch", "🧸", "test", "gracie", 50, 50,
+                           "furniture", "idle", "test_item"))
+        snap = world_sim.get_world_snapshot(server.db)
+        names = {x["name"] for x in snap["items"]}
+        self.assertIn("Overflow Item 00", names)
+        self.assertIn("Overflow Item 39", names)
+        self.assertGreaterEqual(len(snap["items"]), 48)
+        ctx = world_sim.build_world_context(server.db)
+        self.assertRegex(ctx, r"Overflow Item 00 \(Chill Lounge, tile \d+,\d+;")
+        self.assertIn("What you see in your loft right now", ctx)
+        self.assertNotIn("None of this art is in your loft yet", ctx)
+        cctx = world_sim.build_chat_loft_context(server.db)
+        self.assertRegex(cctx, r"Overflow Item 00 \(Chill Lounge, tile \d+,\d+\)")
+        # A same-room move tells her the new tile, not just the room she is already in.
+        bed = next(it for it in snap["items"] if it["sprite_key"] == "loft_bed")
+        with server.db() as c:
+            cand = [cell for cell in world_sim._cell_candidates("couch", "loft_bed")
+                    if cell != (bed["gx"], bed["gy"])
+                    and world_sim._cell_ok(c, "couch", cell[0], cell[1], {"sprite_key": "loft_bed"}, skip_id=bed["id"])[0]]
+        self.assertTrue(cand)
+        res, code = world_sim.interact(server.db, "move_item", {"id": bed["id"], "gx": cand[0][0], "gy": cand[0][1]}, actor="isaac")
+        self.assertEqual(code, 200)
+        moved = {it["id"]: it for it in res["items"]}[bed["id"]]
+        self.assertEqual((moved["gx"], moved["gy"], moved["room"]), (cand[0][0], cand[0][1], "couch"))
+        cue_txt = " ".join(str(x.get("cue") or "") for x in world_sim.pending_cues(server.db))
+        self.assertIn("new spot in Chill Lounge (tile %d,%d)" % (cand[0][0], cand[0][1]), cue_txt)
+        # Floor taps clamp inside the room floor rows, never on the wall or outside the rooms.
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        res_mv, code_mv = world_sim.interact(server.db, "move_to", {"x": 80.0, "y": 3.0}, actor="isaac")
+        self.assertEqual(code_mv, 200)
+        mroom = res_mv["state"]["isaac_room"]
+        y0, y1 = world_sim._room_floor_pct(mroom)[2:]
+        self.assertGreaterEqual(res_mv["state"]["isaac_y"], y0 - 0.05)
+        self.assertLessEqual(res_mv["state"]["isaac_y"], y1 + 0.05)
+        self.assertLess(res_mv["state"]["isaac_y"], 30.0)
+        # Cache-busting sprites, cached draw list, room-snapped taps, Escape close, no canvas blur.
+        js = _src(ROOT, "static", "app.js")
+        for tok in ('encodeURIComponent(key) + ".png?v=" + encodeURIComponent(APP_VERSION)', "wDrawItems",
+                    "wRoomAtPoint", "wEscapeClose", "t.tabIndex = on ? 0 : -1"):
+            self.assertIn(tok, js)
+        css = _src(ROOT, "static", "app.css")
+        self.assertNotIn("backdrop-filter:blur(", css)
+        self.assertNotIn("backdrop-filter: blur(", css)
+        self.assertNotIn(".world-pop-btn.danger", css)
+        ab = _src(ROOT, "abilities.py")
+        self.assertIn('"gx": {"type": "integer"', ab)
+        self.assertIn('"gy": {"type": "integer"', ab)
 
     def test_awareness_arcade_and_inventory_touch_wake_her(self):
         import world_sim, wake
@@ -4491,8 +4861,8 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 4: Wake on what matters, and learn from results", doc)
         self.assertIn("built in v6.10.0", doc)
-        self.assertIn("v6.11.0", _src(ROOT, "README.md"))
-        self.assertEqual(server.VERSION, "6.11.0")
+        self.assertIn("v6.12.0", _src(ROOT, "README.md"))
+        self.assertEqual(server.VERSION, "6.12.0")
 
 
 class FakeRespStub:

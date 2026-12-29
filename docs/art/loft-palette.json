@@ -1,0 +1,182 @@
+{
+  "name": "Gracie Loft Palette v1",
+  "date": "2026-12-29",
+  "note": "Locked by Gracie's art brief. Use only these colors for Loft sprites and tiles.",
+  "colors": [
+    {
+      "name": "oled-000",
+      "hex": "#05050a",
+      "role": "Deepest ink"
+    },
+    {
+      "name": "oled-100",
+      "hex": "#0a0a0f",
+      "role": "OLED black base"
+    },
+    {
+      "name": "oled-200",
+      "hex": "#12121c",
+      "role": "Panel black"
+    },
+    {
+      "name": "concrete-900",
+      "hex": "#1c2030",
+      "role": "Structure shadow"
+    },
+    {
+      "name": "concrete-800",
+      "hex": "#2a3142",
+      "role": "Structure dark"
+    },
+    {
+      "name": "concrete-700",
+      "hex": "#374151",
+      "role": "Brutalist concrete"
+    },
+    {
+      "name": "concrete-600",
+      "hex": "#4b5567",
+      "role": "Concrete light"
+    },
+    {
+      "name": "concrete-500",
+      "hex": "#6b7280",
+      "role": "Concrete highlight"
+    },
+    {
+      "name": "concrete-300",
+      "hex": "#9aa3b2",
+      "role": "Metal highlight"
+    },
+    {
+      "name": "violet-900",
+      "hex": "#241046",
+      "role": "Violet shadow"
+    },
+    {
+      "name": "violet-700",
+      "hex": "#4c1d95",
+      "role": "Violet dark"
+    },
+    {
+      "name": "violet-600",
+      "hex": "#5b21b6",
+      "role": "Violet mid-dark"
+    },
+    {
+      "name": "violet-500",
+      "hex": "#7c3aed",
+      "role": "Deep Amethyst main"
+    },
+    {
+      "name": "violet-400",
+      "hex": "#8b5cf6",
+      "role": "Violet light"
+    },
+    {
+      "name": "violet-300",
+      "hex": "#a78bfa",
+      "role": "Violet glow"
+    },
+    {
+      "name": "violet-100",
+      "hex": "#c4b5fd",
+      "role": "Violet highlight"
+    },
+    {
+      "name": "amber-900",
+      "hex": "#3d2206",
+      "role": "Amber shadow"
+    },
+    {
+      "name": "amber-800",
+      "hex": "#78350f",
+      "role": "Amber dark"
+    },
+    {
+      "name": "amber-600",
+      "hex": "#c2660c",
+      "role": "Amber mid"
+    },
+    {
+      "name": "amber-500",
+      "hex": "#f59e0b",
+      "role": "Nixie gold accent"
+    },
+    {
+      "name": "amber-400",
+      "hex": "#fbbf24",
+      "role": "Amber light"
+    },
+    {
+      "name": "amber-200",
+      "hex": "#fde68a",
+      "role": "Amber highlight"
+    },
+    {
+      "name": "cyan-900",
+      "hex": "#062b33",
+      "role": "Cyan shadow"
+    },
+    {
+      "name": "cyan-800",
+      "hex": "#0a4a57",
+      "role": "Cyan dark"
+    },
+    {
+      "name": "cyan-700",
+      "hex": "#0e7490",
+      "role": "Cyan mid"
+    },
+    {
+      "name": "cyan-500",
+      "hex": "#06b6d4",
+      "role": "Cyber cyan highlight"
+    },
+    {
+      "name": "cyan-400",
+      "hex": "#22d3ee",
+      "role": "Cyan glow"
+    },
+    {
+      "name": "cyan-200",
+      "hex": "#67e8f9",
+      "role": "Cyan highlight"
+    },
+    {
+      "name": "skin-900",
+      "hex": "#3a1d14",
+      "role": "Caramel skin shadow"
+    },
+    {
+      "name": "skin-700",
+      "hex": "#7b3f24",
+      "role": "Caramel skin dark"
+    },
+    {
+      "name": "skin-500",
+      "hex": "#a85a34",
+      "role": "Caramel skin base"
+    },
+    {
+      "name": "skin-300",
+      "hex": "#c97a4a",
+      "role": "Caramel skin light"
+    },
+    {
+      "name": "skin-100",
+      "hex": "#e3a070",
+      "role": "Caramel skin highlight"
+    },
+    {
+      "name": "hair-900",
+      "hex": "#14101a",
+      "role": "Hair ink"
+    },
+    {
+      "name": "hair-700",
+      "hex": "#241a2b",
+      "role": "Hair mid"
+    }
+  ]
+}

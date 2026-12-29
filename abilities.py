@@ -175,14 +175,14 @@ ABILITY_SCHEMAS = [
     ),
     _fn(
         "self_diagnose",
-        "Use your handheld Diagnostic PDT (buy or craft diagnostic_pdt in your loft first!) to read-only scan your own live Gracie service error logs, failed tool calls, and autonomy errors. Never edits code; optionally auto-files any real bugs straight into builder_requests for the team.",
-        {"auto_queue": {"type": "boolean", "description": "If true and real errors are found, automatically file a bug report into builder_requests"}, "focus": {"type": "string", "description": "Optional area to inspect (e.g. world, autonomy, chat, all)"}},
+        "Use your handheld Diagnostic PDT (buy or craft diagnostic_pdt in your loft first!) for a read-only whole-Pi scan: her app, mind daemon, updater and Maid Bot logs; system-wide journal and kernel errors; failed systemd units; Docker containers; disk, memory and load; Pi CPU heat and power throttling; her central error_log; failed tool calls; autonomy and wake errors. Every scan is saved in her PDT log (action='history' lists past scans and open issues). Never edits code. Set auto_queue=true to file or update one bug ticket per problem area in Grok Bot's Builder Queue.",
+        {"action": {"type": "string", "enum": ["scan", "history"], "description": "scan (default) runs a fresh whole-Pi scan; history lists recent scans, open issues, and recently resolved issues"}, "auto_queue": {"type": "boolean", "description": "If true, file or update one bug ticket per problem area (critical/error findings) in builder_requests for Grok Bot"}, "focus": {"type": "string", "description": "Optional area: all, app, services, logs, system, kernel, hardware, storage, docker, tools, or autonomy"}, "limit": {"type": "integer", "description": "How many past scans to return for action='history' (1-30)"}},
         [],
     ),
     _fn(
         "world_interact",
-        "Live in and customize your 2D Loft Apartment: move_to, brew_cafecito, toggle_music, cycle_lighting, drop_gift, leave_note, buy_item (Loft Catalog), craft_item (workshop recipes OR freeform custom inventions with any name/icon/room/note), move_item, use_appliance, browse_catalog, browse_workshop, use_device (tv, music, book, computer, clock), or go through your loft inventories (browse_inventory, use_inventory, store_item, take_item). You can also play the real co-op arcade game Neon Paddle with Isaac and report the score with arcade_score.",
-        {"action": {"type": "string", "enum": ["move_to", "brew_cafecito", "toggle_music", "cycle_lighting", "drop_gift", "leave_note", "buy_item", "craft_item", "move_item", "use_appliance", "browse_catalog", "browse_workshop", "use_device", "browse_inventory", "use_inventory", "store_item", "take_item", "arcade_score"]}, "room": {"type": "string", "enum": ["desk", "cafecito", "synth", "couch", "balcony"]}, "name": {"type": "string"}, "icon": {"type": "string"}, "note": {"type": "string"}, "lighting": {"type": "string", "enum": ["violet", "amber", "midnight", "cozy"]}, "item_key": {"type": "string", "enum": list(__import__("world_sim").LOFT_CATALOG.keys())}, "recipe_key": {"type": "string", "enum": list(__import__("world_sim").CRAFT_RECIPES.keys())}, "id": {"type": "integer"}, "container": {"type": "string", "enum": list(__import__("world_sim").LOFT_INVENTORIES.keys()), "description": "Inventory container for browse_inventory"}, "query": {"type": "string", "description": "Optional search keyword for browse_catalog, browse_workshop, or browse_inventory"}, "device": {"type": "string", "enum": ["tv", "music", "book", "computer", "clock"]}, "value": {"type": "string", "description": "Channel, song, book title, or computer app"}, "score": {"type": "integer", "description": "Rally score for arcade_score"}},
+        "Live in and customize your 2D Loft Apartment: move_to, brew_cafecito, toggle_music, cycle_lighting, drop_gift, leave_note, buy_item (Loft Catalog), craft_item (workshop recipes OR freeform custom inventions with any name/icon/room/note), move_item (to a tile cell with gx/gy, or to a room), use_appliance, browse_catalog, browse_workshop, use_device (tv, music, book, computer, clock), or go through your loft inventories (browse_inventory, use_inventory, store_item, take_item). You can also play the real co-op arcade game Neon Paddle with Isaac and report the score with arcade_score.",
+        {"action": {"type": "string", "enum": ["move_to", "brew_cafecito", "toggle_music", "cycle_lighting", "drop_gift", "leave_note", "buy_item", "craft_item", "move_item", "use_appliance", "browse_catalog", "browse_workshop", "use_device", "browse_inventory", "use_inventory", "store_item", "take_item", "arcade_score"]}, "room": {"type": "string", "enum": ["desk", "cafecito", "synth", "couch", "balcony"]}, "name": {"type": "string"}, "icon": {"type": "string"}, "note": {"type": "string"}, "lighting": {"type": "string", "enum": ["violet", "amber", "midnight", "cozy"]}, "item_key": {"type": "string", "enum": list(__import__("world_sim").LOFT_CATALOG.keys())}, "recipe_key": {"type": "string", "enum": list(__import__("world_sim").CRAFT_RECIPES.keys())}, "id": {"type": "integer"}, "gx": {"type": "integer", "description": "Target tile column for move_item (0-35, inside a room on the 36x19 grid)"}, "gy": {"type": "integer", "description": "Target tile row for move_item (0-18; wall pieces only on a room's top wall rows, floor items only on floor rows)"}, "container": {"type": "string", "enum": list(__import__("world_sim").LOFT_INVENTORIES.keys()), "description": "Inventory container for browse_inventory"}, "query": {"type": "string", "description": "Optional search keyword for browse_catalog, browse_workshop, or browse_inventory"}, "device": {"type": "string", "enum": ["tv", "music", "book", "computer", "clock"]}, "value": {"type": "string", "description": "Channel, song, book title, or computer app"}, "score": {"type": "integer", "description": "Rally score for arcade_score"}},
         ["action"],
     ),
     _fn(
@@ -887,7 +887,7 @@ def dispatch_ability(name, args, settings, db_fn):
             else:
                 res = {"ok": True, "requests": _mm.list_builder_requests(db_fn, status="all", limit=15)}
         elif name == "self_diagnose":
-            import subprocess as _sp, re as _re, memory_mind as _mm, world_sim as _ws
+            import pdt as _pdt, world_sim as _ws
             _ws.init_world_db(db_fn)
             has_pdt = False
             with db_fn() as _c:
@@ -901,36 +901,15 @@ def dispatch_ability(name, args, settings, db_fn):
                         _c.execute("UPDATE world_state SET room='desk', target_x=22, target_y=38, activity='Scanning logs on her Diagnostic PDT 📟', thought='Running self-diagnostics… 📟', updated_at=datetime('now','localtime') WHERE id=1")
                 except Exception:
                     pass
-                log_errs = []
-                try:
-                    _unit = "gracie" if os.path.exists("/etc/systemd/system/gracie.service") else "gabriel"
-                    out = _sp.run(["journalctl", "-u", _unit, "-n", "80", "--no-pager"], capture_output=True, text=True, timeout=5).stdout
-                    for ln in out.splitlines():
-                        if _re.search(r"traceback|exception|error| 500 | 400 ", ln, _re.I):
-                            clean_ln = _re.sub(r"(?i)(token|key|password|secret|bearer)\s*[:=]\s*\S+", r"\1=[REDACTED]", ln)
-                            log_errs.append(clean_ln[-220:])
-                except Exception as _je:
-                    log_errs.append(f"(journalctl unavailable: {str(_je)[:80]})")
-                failed_tools, auto_errs = [], []
-                with db_fn() as _c:
-                    failed_tools = [dict(r) for r in _c.execute("SELECT tool_name, substr(summary,1,120) AS summary, created_at FROM tool_audit_log WHERE ok=0 AND created_at >= datetime('now','localtime','-2 hours') ORDER BY id DESC LIMIT 6").fetchall()]
-                    auto_errs = [dict(r) for r in _c.execute("SELECT kind, decision, substr(detail,1,140) AS detail, created_at FROM autonomy_log WHERE decision='ERROR' AND created_at >= datetime('now','localtime','-2 hours') ORDER BY id DESC LIMIT 6").fetchall()]
-                queued_bug = None
-                if a.get("auto_queue") and (log_errs or failed_tools or auto_errs):
-                    spec = f"PDT Self-Diagnosis: {len(log_errs)} service log issues, {len(failed_tools)} failed tools, {len(auto_errs)} recent autonomy errors. Sample: {(log_errs[-1] if log_errs else (auto_errs[0]['detail'] if auto_errs else str(failed_tools[0])))[:240]}"
-                    existing = [r for r in _mm.list_builder_requests(db_fn, status="pending", limit=20) if r.get("title") == "PDT Bug Report: Live Diagnostics"]
-                    queued_bug = existing[0] if existing else _mm.add_builder_request(db_fn, "PDT Bug Report: Live Diagnostics", category="bug", spec=spec, priority=4)
-                res = {
-                    "ok": True,
-                    "read_only": True,
-                    "service_errors": log_errs[-8:],
-                    "failed_tools": failed_tools,
-                    "autonomy_errors": auto_errs,
-                    "healthy": not (log_errs or failed_tools),
-                    "queued_bug": queued_bug,
-                    "sparks_earned": 10,
-                    "sparks_total": _ws.award_sparks(db_fn, 10, "PDT self-diagnosis"),
-                }
+                _act = str(a.get("action") or "scan").strip().lower()
+                if _act in ("history", "log", "issues"):
+                    res = _pdt.history(db_fn, limit=a.get("limit", 8))
+                    res["sparks_earned"] = 0
+                else:
+                    # Whole-Pi read-only scan: logs, services, Docker, hardware, disk, her app error_log, tools, autonomy.
+                    res = _pdt.scan(db_fn, focus=a.get("focus") or "all", auto_queue=bool(a.get("auto_queue")))
+                    res["sparks_earned"] = 10
+                    res["sparks_total"] = _ws.award_sparks(db_fn, 10, "PDT self-diagnosis")
         elif name == "world_interact":
             import world_sim as _ws
             res, _code = _ws.interact(db_fn, a.get("action", ""), a, actor="gracie")

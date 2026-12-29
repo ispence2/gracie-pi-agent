@@ -544,7 +544,7 @@ Approved by Isaac on 2026-12-29. These rules protect the final target: a cozy to
 - Keep the locked 32×32 tile grid (Cozy Farm Starter draws 16×16 tiles; adapt it). The camera follows Gracie. Draw what is lower on the screen in front. Add day/night light and weather particles.
 - Art: original or properly licensed pixel art only, one shared palette, sprites on the tile grid. No copied game art.
 - Do not use Stardew Valley files, characters, maps, music, UI, or names. Stardew Valley is a reference for view and warmth only.
-- Art source stays open for Phase 2: a pixel kit, generated art cleaned to the palette, or another licensed source, approved by Isaac. The checked free and open art packs and their downloads are listed in `docs/pixel-packs.md` and `art-packs/`.
+- Art source stays open for Phase 2: a pixel kit, generated art cleaned to the palette, or another licensed source, approved by Isaac. The checked free and open art packs and their downloads are listed in `docs/pixel-packs.md` and `art-packs/`. The chosen art direction, palette, and first mockups are in `docs/art-overhaul.md`.
 
 **Mind and soul**
 
