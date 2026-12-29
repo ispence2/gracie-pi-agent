@@ -75,7 +75,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.5.3"
+VERSION = "6.6.0"
 LATEST_UPDATE = _readme_release(VERSION)
 
 def _env(key, default=""):
@@ -164,6 +164,10 @@ DEFAULT_SETTINGS = {
     "theme_mode": "auto",            # v2.5.0: auto | pinned
     "theme_mood": DEFAULT_MOOD,
     "auto_speak": False, "autonomy_mode": "auto", "quiet_start": "22:00", "quiet_end": "08:00", "proactive_interval_min": 120,      # v2.5.0: content | caring | excited | thoughtful | playful | passionate
+    "agent_turn_interval_min": 10, "agent_turn_daily_max": 150,
+    "cloud_daily_cap_usd": 0.50,       # v6.6.0: one daily cloud wallet cap for the living + deep mind
+    "mind_living_provider": "cloud", "mind_living_model": "",   # v6.6.0: local or cloud (Gemini stays default)
+    "mind_deep_provider": "cloud", "mind_deep_model": "",
 }
 for _p in PERMS:
     DEFAULT_SETTINGS["perm_" + _p] = True
@@ -419,6 +423,28 @@ def save_settings(data):
             if md not in ALLOWED_MOODS:
                 raise ValueError("theme_mood must be one of: " + ", ".join(ALLOWED_MOODS))
             clean[k] = md
+        elif k in ("mind_living_provider", "mind_deep_provider"):
+            pv = str(v or "").strip().lower()
+            if pv not in ("local", "cloud"):
+                raise ValueError(k + " must be local or cloud")
+            clean[k] = pv
+        elif k in ("mind_living_model", "mind_deep_model"):
+            mv = str(v or "").strip()
+            if mv and not TURBO_MODEL_RE.match(mv):
+                raise ValueError("model name has unexpected characters")
+            clean[k] = mv
+        elif k == "cloud_daily_cap_usd":
+            try:
+                cv = float(v)
+            except (TypeError, ValueError):
+                raise ValueError("cloud_daily_cap_usd must be a number")
+            clean[k] = round(max(0.0, min(100.0, cv)), 4)
+        elif k in ("agent_turn_interval_min", "agent_turn_daily_max", "proactive_interval_min"):
+            try:
+                iv = int(v)
+            except (TypeError, ValueError):
+                raise ValueError(k + " must be an integer")
+            clean[k] = max(1, min(2000, iv))
         elif k in ("ntfy_enabled", "auto_speak", "turbo_enabled", "auto_context") or k.startswith("perm_"):
             clean[k] = bool(v)
     before = get_settings()
@@ -6360,6 +6386,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(memory_mind.soul_snapshot(db))
                 if p == "/api/mind":
                     return self._json(memory_mind.mind_summary(db))
+                if p == "/api/mind/feed":
+                    try:
+                        lim = max(1, min(60, int((q.get("limit") or ["30"])[0])))
+                    except (TypeError, ValueError):
+                        lim = 30
+                    return self._json({"ok": True, "feed": autonomy.get_mind_feed(db, limit=lim)})
                 if p == "/api/autonomy":
                     return self._json(autonomy.autonomy_status(db, get_settings(), version=VERSION))
                 if p == "/api/abilities":
@@ -6590,12 +6622,57 @@ class Handler(BaseHTTPRequestHandler):
                     return self._stream(b.get("message", ""), b.get("conversation_id"), b.get("attachments"))
                 if p == "/api/autonomy/config":
                     b = self._body()
-                    allowed = {k: b[k] for k in ("autonomy_mode", "quiet_start", "quiet_end", "proactive_interval_min") if k in b}
+                    if not isinstance(b, dict):
+                        return self._json({"error": "JSON object required"}, 400)
+                    allowed = {}
+                    if "autonomy_mode" in b:
+                        if b["autonomy_mode"] not in ("auto", "quiet", "paused"):
+                            return self._json({"error": "autonomy_mode must be auto, quiet or paused"}, 400)
+                        allowed["autonomy_mode"] = b["autonomy_mode"]
+                    for k in ("quiet_start", "quiet_end"):
+                        if k in b:
+                            if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(b[k])):
+                                return self._json({"error": k + " must be HH:MM"}, 400)
+                            allowed[k] = str(b[k])
+                    if "proactive_interval_min" in b:
+                        try:
+                            allowed["proactive_interval_min"] = max(15, min(1440, int(b["proactive_interval_min"])))
+                        except (TypeError, ValueError):
+                            return self._json({"error": "proactive_interval_min must be an integer"}, 400)
+                    if "agent_turn_interval_min" in b:
+                        try:
+                            allowed["agent_turn_interval_min"] = max(1, min(720, int(b["agent_turn_interval_min"])))
+                        except (TypeError, ValueError):
+                            return self._json({"error": "agent_turn_interval_min must be an integer"}, 400)
+                    if "agent_turn_daily_max" in b:
+                        try:
+                            allowed["agent_turn_daily_max"] = max(10, min(2000, int(b["agent_turn_daily_max"])))
+                        except (TypeError, ValueError):
+                            return self._json({"error": "agent_turn_daily_max must be an integer"}, 400)
+                    if "cloud_daily_cap_usd" in b:
+                        try:
+                            allowed["cloud_daily_cap_usd"] = round(max(0.0, min(100.0, float(b["cloud_daily_cap_usd"]))), 4)
+                        except (TypeError, ValueError):
+                            return self._json({"error": "cloud_daily_cap_usd must be a number"}, 400)
+                    for k in ("mind_living_provider", "mind_deep_provider"):
+                        if k in b:
+                            pv = str(b[k] or "").strip().lower()
+                            if pv not in ("local", "cloud"):
+                                return self._json({"error": k + " must be local or cloud"}, 400)
+                            allowed[k] = pv
+                    for k in ("mind_living_model", "mind_deep_model"):
+                        if k in b:
+                            mv = str(b[k] or "").strip()
+                            if mv and not TURBO_MODEL_RE.match(mv):
+                                return self._json({"error": k + " has unexpected characters"}, 400)
+                            allowed[k] = mv
+                    if "door" in b or "door_open" in b:
+                        autonomy.set_door(db, b["door"] if "door" in b else b["door_open"])
                     if allowed:
                         with db() as c:
                             for k, v in allowed.items():
                                 c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (k, json.dumps(v)))
-                    return self._json(autonomy.autonomy_status(db, get_settings()))
+                    return self._json(autonomy.autonomy_status(db, get_settings(), version=VERSION))
                 if p == "/api/builder-queue":
                     b = self._body()
                     act = ("" if b.get("action") is None else str(b.get("action"))).strip().lower() or "add"

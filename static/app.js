@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.5.3";
+  var APP_VERSION = "6.6.0";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -1002,20 +1002,21 @@
   });
 
 
-  // ---------- MIND tab: Memories | Knowledge | Skills | Soul (Soul & Journal merged in v6.3.0)
+  // ---------- MIND tab: Memories | Knowledge | Skills | Soul | Feed (one will loop feed in v6.6.0)
   var mx = { sub: "memories", kb: [], kbTimer: null };
   function setMemSub(sub) {
-    if (sub !== "knowledge" && sub !== "skills" && sub !== "soul") sub = "memories";
+    if (sub !== "knowledge" && sub !== "skills" && sub !== "soul" && sub !== "feed") sub = "memories";
     mx.sub = sub;
     $$("#memSeg button").forEach(function (b) { var on = b.dataset.sub === sub; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
     $("#mem-memories").classList.toggle("hidden", sub !== "memories");
     $("#mem-knowledge").classList.toggle("hidden", sub !== "knowledge");
     $("#mem-skills").classList.toggle("hidden", sub !== "skills");
     var sole = $("#mem-soul"); if (sole) sole.classList.toggle("hidden", sub !== "soul");
+    var feed = $("#mem-feed"); if (feed) feed.classList.toggle("hidden", sub !== "feed");
     loadMemTab();
   }
   $("#memSeg").addEventListener("click", function (e) { var b = e.target.closest("button"); if (b) setMemSub(b.dataset.sub); });
-  function loadMemTab() { return mx.sub === "soul" ? loadSoulTab() : mx.sub === "knowledge" ? loadKnowledge() : mx.sub === "skills" ? loadSkills() : loadMemories(); }
+  function loadMemTab() { return mx.sub === "soul" ? loadSoulTab() : mx.sub === "feed" ? loadMindFeed() : mx.sub === "knowledge" ? loadKnowledge() : mx.sub === "skills" ? loadSkills() : loadMemories(); }
   var SRC_LABEL = { learned: "learned", web: "web", "usb-doc": "usb-doc", note: "note", handoff: "handoff" };
   function kbStatsText(st) {
     if (!st) return "";
@@ -3220,11 +3221,15 @@
       var mode = (st.config && st.config.autonomy_mode) || "auto";
       var som = st.somatic || {};
       var diary = (st.diaries && st.diaries[0]) ? st.diaries[0].summary : "First nightly dream runs at 3:00 AM.";
+      var cap = st.cloud_cap || {};
       el.innerHTML =
         '<div class="row"><strong>Gracie&#39;s Mind &amp; Pulse</strong><span class="mind-pill">' + esc(st.mind_state || "IDLE") + '</span></div>' +
         '<div class="muted" style="font-size:12.5px;margin-top:4px">' +
           (som.temp_f ? esc(som.temp_f + "°F · " + (som.ram_avail_gib || "?") + " GiB free · ") : "") +
-          'Quiet ' + esc((st.config && st.config.quiet_start) || "22:00") + '–' + esc((st.config && st.config.quiet_end) || "08:00") +
+          'Door: ' + esc(st.door === "open" ? "Open to talk" : "Not now") +
+          (st.sleeping ? " · Sleeping" : "") +
+          (st.next_wake ? " · Next wake: " + esc(st.next_wake) : "") +
+          ' · Cloud today: $' + Number(cap.spent_usd || 0).toFixed(4) + ' / $' + Number(cap.cap_usd || 0).toFixed(2) +
         '</div>' +
         (st.active_goal ? '<div style="font-size:12.5px;margin-top:6px"><strong>Focus:</strong> ' + esc(st.active_goal) + '</div>' : '') +
         '<div class="muted" style="font-size:12px;margin-top:6px"><strong>Latest Dream:</strong> ' + esc(diary) + '</div>' +
@@ -3238,7 +3243,7 @@
           }).join("") + '</div>';
         })() +
         '<div class="mind-actions">' +
-          ["auto", "quiet", "paused"].map(function (m) {
+          ["auto", "paused"].map(function (m) {
             return '<button type="button" class="pill' + (mode === m ? " on" : "") + '" data-amode="' + m + '">' + m.toUpperCase() + '</button>';
           }).join("") +
           '<button type="button" class="pill" data-apulse="heartbeat">Pulse Now</button>' +
@@ -3259,6 +3264,28 @@
       api("/api/open-loops", { method: "POST", body: JSON.stringify({ action: "resolve", id: Number(rl.dataset.resolveLoop) }) })
         .then(function () { toast("Loop resolved"); loadMindCard(); })
         .catch(function (err) { toast("Resolve failed: " + ((err && err.message) || "error")); });
+      return;
+    }
+    var dr = e.target.closest("[data-door]");
+    if (dr) {
+      var doorVal = dr.dataset.door === "open" ? "open" : "closed";
+      api("/api/autonomy/config", { method: "POST", body: JSON.stringify({ door: doorVal }) })
+        .then(function () { toast(doorVal === "open" ? "Door open: she can talk" : "Door closed: no pushes"); loadMindFeed(); loadMindCard(); })
+        .catch(function (err) { toast("Door update failed: " + ((err && err.message) || "error")); });
+      return;
+    }
+    var fs = e.target.closest("[data-feed-save]");
+    if (fs) {
+      var body = {
+        mind_living_provider: (($("#feedLivingProvider") || {}).value) || "cloud",
+        mind_living_model: (((($("#feedLivingModel") || {}).value) || "")).trim(),
+        mind_deep_provider: (($("#feedDeepProvider") || {}).value) || "cloud",
+        mind_deep_model: (((($("#feedDeepModel") || {}).value) || "")).trim(),
+        cloud_daily_cap_usd: Number(((($("#feedCloudCap") || {}).value) || 0.5))
+      };
+      api("/api/autonomy/config", { method: "POST", body: JSON.stringify(body) })
+        .then(function () { toast("Mind models saved"); loadMindFeed(); loadMindCard(); })
+        .catch(function (err) { toast("Model update failed: " + ((err && err.message) || "error")); });
       return;
     }
     var pb = e.target.closest("[data-apulse]");
@@ -3810,6 +3837,67 @@
     _wActive = false;
     if (_wRaf) { cancelAnimationFrame(_wRaf); _wRaf = 0; }
     if (_wPoll) { clearInterval(_wPoll); _wPoll = 0; }
+  }
+
+  // ---------- v6.6.0: The Feed — one will loop, door, sleep, calls, tokens, cost, next wake
+  function _feedProvOptions(sel) {
+    return '<option value="cloud"' + (sel === "cloud" ? " selected" : "") + '>cloud</option>' +
+      '<option value="local"' + (sel === "local" ? " selected" : "") + '>local</option>';
+  }
+  function loadMindFeed() {
+    var el = $("#mindFeedWrap");
+    if (!el) return;
+    return api("/api/autonomy").then(function (st) {
+      var doorOpen = st.door === "open";
+      var roles = st.roles || {};
+      var cap = st.cloud_cap || {};
+      var feed = st.feed || [];
+      var html = '<div class="card mind-feed-head">' +
+        '<div class="row"><strong>Open to talk</strong><span class="mind-pill">' + (doorOpen ? "Open" : "Not now") + '</span></div>' +
+        '<div class="mind-actions">' +
+          '<button type="button" class="pill' + (doorOpen ? " on" : "") + '" data-door="open">Open to talk</button>' +
+          '<button type="button" class="pill' + (!doorOpen ? " on" : "") + '" data-door="closed">Not now</button>' +
+        '</div>' +
+        '<div class="muted" style="font-size:12px;margin-top:8px">' +
+          (doorOpen ? "She may send a push when something matters." : "Quiet door: no pushes. She can still leave notes in chat.") +
+        '</div>' +
+        '<div class="muted" style="font-size:12px;margin-top:6px">' +
+          (st.sleeping ? "Sleeping" : "Awake") + (st.next_wake ? " · next wake: " + esc(st.next_wake) : "") +
+          ' · cloud today: $' + Number(cap.spent_usd || 0).toFixed(4) + ' / $' + Number(cap.cap_usd || 0).toFixed(2) + (cap.capped ? " (cap reached)" : "") +
+        '</div>' +
+        '<div class="muted" style="font-size:11.5px;margin-top:6px">Living: ' + esc((roles.living && roles.living.provider) || "cloud") + ' · ' + esc((roles.living && roles.living.model) || "") + '<br>Deep: ' + esc((roles.deep && roles.deep.provider) || "cloud") + ' · ' + esc((roles.deep && roles.deep.model) || "") + '</div>' +
+        '<details class="feed-models"><summary>Models and daily cloud cap</summary>' +
+          '<div class="feed-model-grid">' +
+            '<label>Living provider<select id="feedLivingProvider">' + _feedProvOptions((roles.living && roles.living.provider) || "cloud") + '</select></label>' +
+            '<label>Living model<input class="text-in" id="feedLivingModel" type="text" maxlength="120" value="' + esc((roles.living && roles.living.model) || "") + '"></label>' +
+            '<label>Deep provider<select id="feedDeepProvider">' + _feedProvOptions((roles.deep && roles.deep.provider) || "cloud") + '</select></label>' +
+            '<label>Deep model<input class="text-in" id="feedDeepModel" type="text" maxlength="120" value="' + esc((roles.deep && roles.deep.model) || "") + '"></label>' +
+            '<label>Cloud cap (USD/day)<input class="text-in" id="feedCloudCap" type="number" min="0" max="100" step="0.05" value="' + esc(Number(cap.cap_usd || 0).toFixed(2)) + '"></label>' +
+          '</div>' +
+          '<div class="row-end"><button type="button" class="pill" data-feed-save>Save models</button></div>' +
+        '</details>' +
+      '</div>';
+      if (!feed.length) {
+        html += '<div class="card muted" style="font-size:13px">No mind steps yet. Her next wake, dream, or check-in will show here.</div>';
+      } else {
+        feed.forEach(function (f) {
+          html += '<div class="card mind-feed-item">' +
+            '<div class="row"><strong>' + esc(f.kind || f.trigger || "step") + '</strong><span class="muted" style="font-size:11.5px">' + esc((f.created_at || "").slice(0, 16)) + '</span></div>' +
+            '<div class="muted" style="font-size:11.5px;margin-top:3px">Trigger: ' + esc(f.trigger || "") + ' · Model: ' + esc(f.model || "—") + ' · Calls: ' + esc(f.calls || 0) + ' · Tokens: ' + esc(f.tokens || 0) + ' · Cost: $' + Number(f.cost_usd || 0).toFixed(4) + '</div>' +
+            (f.saw ? '<div class="feed-line"><b>Saw:</b> ' + esc(f.saw) + '</div>' : '') +
+            (f.needs ? '<div class="feed-line"><b>Wants/needs:</b> ' + esc(f.needs) + '</div>' : '') +
+            (f.tools ? '<div class="feed-line"><b>Tools:</b> ' + esc(f.tools) + '</div>' : '') +
+            (f.choice ? '<div class="feed-line"><b>Choice:</b> ' + esc(f.choice) + '</div>' : '') +
+            (f.why ? '<div class="feed-line"><b>Why:</b> ' + esc(f.why) + '</div>' : '') +
+            (f.result ? '<div class="feed-line"><b>Result:</b> ' + esc(f.result) + '</div>' : '') +
+            '<div class="muted" style="font-size:11.5px;margin-top:5px">Next wake: ' + esc(f.next_wake || "—") + '</div>' +
+          '</div>';
+        });
+      }
+      el.innerHTML = html;
+    }).catch(function (err) {
+      el.innerHTML = '<div class="card muted" style="font-size:13px">Could not load the feed: ' + esc((err && err.message) || "error") + '</div>';
+    });
   }
 
   function loadSoulTab() {

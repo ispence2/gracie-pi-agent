@@ -29,9 +29,14 @@ DEFAULT_CONFIG = {
     "free_time_interval_min": 90,     # Autonomous free-time session every ~90m outside quiet hours
     "agent_turn_interval_min": 10,    # v6.3.0: wake and choose an intention every ~10m when a cloud brain is ready (30m on local fallback)
     "agent_turn_daily_max": 150,      # Cost guard: max wakes per local day
+    "cloud_daily_cap_usd": 0.50,      # One daily cloud wallet cap for every cloud call
 }
 
 MAX_WAKE_TOOL_CALLS = 2   # Small limit per wake: her hands are real, but one wake stays cheap.
+
+# Rough per-million-token prices in USD for cloud calls when the provider does not return usage.
+CLOUD_PRICE_PER_M_INPUT = 0.10
+CLOUD_PRICE_PER_M_OUTPUT = 0.40
 
 
 def heartbeat_lock_path(lock_path=None):
@@ -91,6 +96,42 @@ def init_autonomy_db(db_fn):
               detail TEXT,
               created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
             );
+            CREATE TABLE IF NOT EXISTS mind_calls(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+              trigger TEXT NOT NULL DEFAULT '',
+              role TEXT NOT NULL DEFAULT '',
+              provider TEXT NOT NULL DEFAULT '',
+              model TEXT NOT NULL DEFAULT '',
+              backend TEXT NOT NULL DEFAULT '',
+              input_tokens INTEGER NOT NULL DEFAULT 0,
+              output_tokens INTEGER NOT NULL DEFAULT 0,
+              total_tokens INTEGER NOT NULL DEFAULT 0,
+              cost_usd REAL NOT NULL DEFAULT 0,
+              latency_ms INTEGER NOT NULL DEFAULT 0,
+              ok INTEGER NOT NULL DEFAULT 1,
+              error TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS mind_feed(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+              trigger TEXT NOT NULL DEFAULT '',
+              kind TEXT NOT NULL DEFAULT '',
+              saw TEXT NOT NULL DEFAULT '',
+              needs TEXT NOT NULL DEFAULT '',
+              tools TEXT NOT NULL DEFAULT '',
+              choice TEXT NOT NULL DEFAULT '',
+              why TEXT NOT NULL DEFAULT '',
+              result TEXT NOT NULL DEFAULT '',
+              next_wake TEXT NOT NULL DEFAULT '',
+              model TEXT NOT NULL DEFAULT '',
+              role TEXT NOT NULL DEFAULT '',
+              provider TEXT NOT NULL DEFAULT '',
+              calls INTEGER NOT NULL DEFAULT 0,
+              tokens INTEGER NOT NULL DEFAULT 0,
+              cost_usd REAL NOT NULL DEFAULT 0,
+              latency_ms INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
     memory_mind.init_mind_db(db_fn)
@@ -149,7 +190,202 @@ def get_autonomy_config(settings):
                 cfg[key] = max(lo, min(hi, int(s.get(key))))
         except Exception:
             pass
+    try:
+        if s.get("cloud_daily_cap_usd") is not None:
+            cfg["cloud_daily_cap_usd"] = max(0.0, min(100.0, float(s.get("cloud_daily_cap_usd"))))
+    except Exception:
+        pass
     return cfg
+
+
+def get_door(db_fn):
+    """Isaac's contact door: 'open' or 'closed'. Open by default until he sets it."""
+    try:
+        val = str(get_state_all(db_fn).get("door") or "open").strip().lower()
+        return "closed" if val in ("closed", "shut", "not_now", "not now", "busy", "false", "0") else "open"
+    except Exception:
+        return "open"
+
+
+def set_door(db_fn, value):
+    """Set Isaac's door to 'open' (Open to talk) or 'closed' (Not now)."""
+    if isinstance(value, bool):
+        door = "open" if value else "closed"
+    else:
+        v = str(value or "").strip().lower()
+        door = "open" if v in ("open", "open_to_talk", "open to talk", "yes", "true", "1", "on") else "closed"
+    set_state(db_fn, "door", door)
+    log_autonomy(db_fn, "door", door.upper(), "contact door set by Isaac")
+    return door
+
+
+def set_next_wake(db_fn, minutes=None, at=None, until_event=False, now=None):
+    """Set her next wake time (chosen or default) or sleep until an event."""
+    now = now or datetime.now()
+    if until_event:
+        set_state(db_fn, "sleep_until_event", True)
+        set_state(db_fn, "next_wake_at", "")
+        set_state(db_fn, "next_wake_chosen", False)
+        return ""
+    if at is None:
+        mins = max(1, min(24 * 60, int(minutes or 30)))
+        when = now + timedelta(minutes=mins)
+    elif isinstance(at, datetime):
+        when = at
+    else:
+        when = _parse_dt(str(at))
+        if when is None:
+            m = re.match(r"^(\d{1,2}):(\d{2})$", str(at or "").strip())
+            if m:
+                when = now.replace(hour=int(m.group(1)) % 24, minute=int(m.group(2)) % 60, second=0, microsecond=0)
+                if when <= now:
+                    when = when + timedelta(days=1)
+            else:
+                when = now + timedelta(minutes=30)
+    stamp = when.strftime("%Y-%m-%d %H:%M:%S")
+    set_state(db_fn, "sleep_until_event", False)
+    set_state(db_fn, "next_wake_at", stamp)
+    set_state(db_fn, "next_wake_chosen", True)
+    return stamp
+
+
+def _clear_wake_sleep(db_fn):
+    set_state(db_fn, "sleep_until_event", False)
+    set_state(db_fn, "next_wake_chosen", False)
+
+
+def _schedule_default_next_wake(db_fn, settings, now=None):
+    now = now or datetime.now()
+    mins = max(1, int(get_autonomy_config(settings).get("agent_turn_interval_min", 10) or 10))
+    stamp = (now + timedelta(minutes=mins)).strftime("%Y-%m-%d %H:%M:%S")
+    set_state(db_fn, "sleep_until_event", False)
+    set_state(db_fn, "next_wake_chosen", False)
+    set_state(db_fn, "next_wake_at", stamp)
+    return stamp
+
+
+def _is_sleeping(st, now):
+    if st.get("sleep_until_event"):
+        return True
+    nxt = _parse_dt(st.get("next_wake_at") or "")
+    return bool(st.get("next_wake_chosen") and nxt and now < nxt)
+
+
+def log_mind_call(db_fn, trigger, role, provider, model, backend, input_tokens=0, output_tokens=0, cost_usd=0.0, latency_ms=0, ok=True, error=""):
+    """Write one row to the single call ledger. Every model call has a trigger and a cost."""
+    if db_fn is None:
+        return
+    try:
+        in_t = max(0, int(input_tokens or 0))
+        out_t = max(0, int(output_tokens or 0))
+        with db_fn() as c:
+            c.execute(
+                "INSERT INTO mind_calls(trigger, role, provider, model, backend, input_tokens, output_tokens, total_tokens, cost_usd, latency_ms, ok, error) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (str(trigger or "unknown")[:80], str(role or "")[:24], str(provider or "")[:24], str(model or "")[:120],
+                 str(backend or "")[:24], in_t, out_t, in_t + out_t, round(float(cost_usd or 0.0), 6),
+                 max(0, int(latency_ms or 0)), 1 if ok else 0, str(error or "")[:240]),
+            )
+    except Exception:
+        pass
+
+
+def _ledger_mark(db_fn):
+    try:
+        with db_fn() as c:
+            row = c.execute("SELECT COALESCE(MAX(id), 0) FROM mind_calls").fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+
+
+def _ledger_since(db_fn, since_id=0):
+    out = {"calls": 0, "tokens": 0, "cost_usd": 0.0, "models": "", "providers": ""}
+    try:
+        with db_fn() as c:
+            rows = c.execute("SELECT model, provider, backend, total_tokens, cost_usd, ok FROM mind_calls WHERE id > ? ORDER BY id", (int(since_id or 0),)).fetchall()
+        models, providers = [], []
+        for r in rows:
+            out["calls"] += 1
+            out["tokens"] += int(r["total_tokens"] or 0)
+            out["cost_usd"] = round(out["cost_usd"] + float(r["cost_usd"] or 0.0), 6)
+            prov = str(r["provider"] or r["backend"] or "")
+            if r["model"] and str(r["model"]) not in models:
+                models.append(str(r["model"]))
+            if prov and prov not in providers:
+                providers.append(prov)
+        out["models"] = ", ".join(models)
+        out["providers"] = ", ".join(providers)
+    except Exception:
+        pass
+    return out
+
+
+def cloud_spend_today(db_fn):
+    try:
+        with db_fn() as c:
+            row = c.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM mind_calls WHERE date(created_at)=date('now','localtime')").fetchone()
+        return round(float(row[0] or 0.0), 6) if row else 0.0
+    except Exception:
+        return 0.0
+
+
+def cloud_cap_status(db_fn, settings):
+    cap = float(get_autonomy_config(settings).get("cloud_daily_cap_usd", 0.50) or 0.0)
+    spent = cloud_spend_today(db_fn) if db_fn is not None else 0.0
+    return {"cap_usd": round(cap, 4), "spent_usd": round(spent, 6), "remaining_usd": round(max(0.0, cap - spent), 6), "capped": bool(cap <= 0 or spent >= cap)}
+
+
+def mind_role_config(settings, role="living"):
+    """Provider and model for the living mind or the deep mind. Providers: local or cloud."""
+    s = settings or {}
+    role = "deep" if str(role or "").strip().lower() == "deep" else "living"
+    provider = str(s.get("mind_%s_provider" % role) or "cloud").strip().lower()
+    if provider not in ("local", "cloud"):
+        provider = "cloud"
+    local_model = str(s.get("model") or "qwen2.5:3b").strip()
+    cloud_model = str(s.get("turbo_model") or "gemini-flash-lite-latest").strip()
+    chosen = str(s.get("mind_%s_model" % role) or "").strip()
+    model = chosen or (local_model if provider == "local" else cloud_model)
+    return {"role": role, "provider": provider, "model": model, "local_model": local_model, "cloud_model": cloud_model}
+
+
+def record_mind_feed(db_fn, trigger="", kind="", saw="", needs="", tools="", choice="", why="", result="", next_wake="", model="", role="", provider="", calls=0, tokens=0, cost_usd=0.0, latency_ms=0):
+    """Add one readable row to the Mind feed for the phone app."""
+    try:
+        with db_fn() as c:
+            c.execute(
+                "INSERT INTO mind_feed(trigger, kind, saw, needs, tools, choice, why, result, next_wake, model, role, provider, calls, tokens, cost_usd, latency_ms) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (str(trigger or "")[:120], str(kind or "")[:48], str(saw or "")[:700], str(needs or "")[:400],
+                 str(tools or "")[:500], str(choice or "")[:300], str(why or "")[:300], str(result or "")[:400],
+                 str(next_wake or "")[:80], str(model or "")[:140], str(role or "")[:24], str(provider or "")[:40],
+                 max(0, int(calls or 0)), max(0, int(tokens or 0)), round(float(cost_usd or 0.0), 6), max(0, int(latency_ms or 0))),
+            )
+    except Exception:
+        pass
+
+
+def get_mind_feed(db_fn, limit=30):
+    try:
+        with db_fn() as c:
+            rows = c.execute(
+                "SELECT id, created_at, trigger, kind, saw, needs, tools, choice, why, result, next_wake, model, role, provider, calls, tokens, cost_usd, latency_ms "
+                "FROM mind_feed ORDER BY id DESC LIMIT ?", (max(1, min(100, int(limit or 30))),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def _next_wake_text(db_fn, settings=None):
+    st = get_state_all(db_fn)
+    if st.get("sleep_until_event"):
+        return "on next important event"
+    nxt = st.get("next_wake_at") or ""
+    if nxt:
+        return ("chosen " if st.get("next_wake_chosen") else "default ") + str(nxt)
+    return ""
 
 
 def is_quiet_hours(now=None, quiet_start="22:00", quiet_end="08:00"):
@@ -166,13 +402,13 @@ def is_quiet_hours(now=None, quiet_start="22:00", quiet_end="08:00"):
 
 
 def can_send_proactive(db_fn, settings, now=None):
-    """Proactive Arbiter: enforces mode, quiet hours, ~2h cooldown, and anti-nagging guard."""
+    """Proactive Arbiter: enforces mode, Isaac's contact door, cooldown, and one courtesy while a message waits."""
     dt = now or datetime.now()
     cfg = get_autonomy_config(settings)
     if cfg["autonomy_mode"] != "auto":
         return False, f"mode={cfg['autonomy_mode']}"
-    if is_quiet_hours(dt, cfg["quiet_start"], cfg["quiet_end"]):
-        return False, f"quiet_hours({cfg['quiet_start']}-{cfg['quiet_end']})"
+    if get_door(db_fn) != "open":
+        return False, "door_closed"
 
     st = get_state_all(db_fn)
     eff_interval = int(cfg["proactive_interval_min"])
@@ -195,10 +431,10 @@ def can_send_proactive(db_fn, settings, now=None):
             except ValueError:
                 pass
 
-    # Anti-nag guard: do not send a 3rd unprompted message if the user hasn't replied to the last 2
+    # One courtesy: do not push again while a message waits for his answer.
     unanswered = int(st.get("unanswered_proactives", 0) or 0)
-    if unanswered >= 2:
-        return False, "anti_nag(2_unanswered)"
+    if unanswered >= 1:
+        return False, "anti_nag(waiting_for_answer)"
     return True, "allowed"
 
 
@@ -209,74 +445,155 @@ def mark_user_engaged(db_fn):
     set_state(db_fn, "mind_state", "ENGAGED")
 
 
-def call_autonomy_llm(prompt, settings, api_key="", ollama_url="http://127.0.0.1:11434", json_mode=False):
-    """Route to configured Turbo endpoint first (Gemini native OR any OpenAI-compatible rented GPU / vLLM / RunPod / OpenRouter),
-    with automatic on-demand 5m local Ollama fallback."""
+def _estimate_tokens(text):
+    return max(1, int(len(str(text or "")) / 4)) if text else 0
+
+
+def _cloud_cost(in_tok, out_tok):
+    return round((max(0, int(in_tok or 0)) * CLOUD_PRICE_PER_M_INPUT + max(0, int(out_tok or 0)) * CLOUD_PRICE_PER_M_OUTPUT) / 1000000.0, 6)
+
+
+def _usage_tokens(prompt, txt, usage=None):
+    u = usage or {}
+    in_tok = u.get("input")
+    out_tok = u.get("output")
+    if in_tok is None:
+        in_tok = _estimate_tokens(prompt)
+    if out_tok is None:
+        out_tok = _estimate_tokens(txt)
+    return int(in_tok or 0), int(out_tok or 0)
+
+
+def _cloud_complete(prompt, settings, api_key="", json_mode=False, model="", max_tokens=400):
+    """One cloud completion (Gemini native or any OpenAI-compatible endpoint). Returns (text, backend, usage)."""
     s = settings or {}
     key = api_key or s.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "")
     base_url = (s.get("turbo_base_url") or "").strip().rstrip("/")
-    model = (s.get("turbo_model") or "gemini-flash-lite-latest").strip()
-
-    # Path A: Custom OpenAI-compatible endpoint (rented GPU: vLLM, RunPod, Vast.ai, OpenRouter, Together, Groq, etc.)
-    if base_url and "generativelanguage.googleapis.com" not in base_url and (key or s.get("turbo_preset") == "custom"):
+    model = (model or s.get("turbo_model") or "gemini-flash-lite-latest").strip()
+    if base_url and "generativelanguage.googleapis.com" not in base_url:
+        if not (key or s.get("turbo_preset") == "custom"):
+            raise RuntimeError("cloud API key missing")
         ep = base_url if base_url.endswith("/chat/completions") else (base_url + "/chat/completions")
-        payload = {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.65,
-            "max_tokens": 400,
-        }
+        payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.65, "max_tokens": int(max_tokens or 400)}
         try:
             req = urllib.request.Request(
-                ep,
-                data=json.dumps(payload).encode("utf-8"),
+                ep, data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})},
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=25) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
             txt = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-            if txt:
-                return txt, "openai_compat"
-        except Exception:
-            pass
-
-    # Path B: Native Gemini API
-    if key and (not base_url or "generativelanguage.googleapis.com" in base_url):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(key)}"
-        payload = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.65, "maxOutputTokens": 400},
-        }
-        try:
-            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
-            txt = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
-            if txt:
-                return txt, "gemini"
-        except Exception:
-            pass
-
-    # Fallback: local Ollama with 5m auto-unload
-    o_model = s.get("model") or "qwen2.5:3b"
+            if not txt:
+                raise RuntimeError("empty cloud response")
+            u = data.get("usage") or {}
+            return txt, "openai_compat", {"input": u.get("prompt_tokens"), "output": u.get("completion_tokens")}
+        except Exception as e:
+            raise RuntimeError("cloud call failed: " + str(e)[:180])
+    if not key:
+        raise RuntimeError("cloud API key missing")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(key)}"
     payload = {
-        "model": o_model,
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.65, "maxOutputTokens": int(max_tokens or 400)},
+    }
+    try:
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        txt = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+        if not txt:
+            raise RuntimeError("empty cloud response")
+        u = data.get("usageMetadata") or {}
+        return txt, "gemini", {"input": u.get("promptTokenCount"), "output": u.get("candidatesTokenCount")}
+    except Exception as e:
+        raise RuntimeError("cloud call failed: " + str(e)[:180])
+
+
+def _local_complete(prompt, settings, ollama_url="http://127.0.0.1:11434", json_mode=False, model="", max_tokens=320):
+    """One local Ollama completion with 5m auto-unload. Returns (text, backend, usage)."""
+    s = settings or {}
+    model = (model or s.get("model") or "qwen2.5:3b").strip()
+    payload = {
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "stream": False, "think": False,
-        "keep_alive": "5m",
-        "options": {"temperature": 0.65, "num_predict": 320},
+        "stream": False, "think": False, "keep_alive": "5m",
+        "options": {"temperature": 0.65, "num_predict": int(max_tokens or 320)},
     }
     req = urllib.request.Request(
         ollama_url.rstrip("/") + "/api/chat",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
+        headers={"Content-Type": "application/json"}, method="POST",
     )
     with urllib.request.urlopen(req, timeout=45) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    return ((data.get("message") or {}).get("content") or "").strip(), "ollama_fallback"
+    txt = ((data.get("message") or {}).get("content") or "").strip()
+    if not txt:
+        raise RuntimeError("local model returned empty text")
+    return txt, "ollama", {"input": data.get("prompt_eval_count"), "output": data.get("eval_count")}
+
+
+def call_autonomy_llm(prompt, settings, api_key="", ollama_url="http://127.0.0.1:11434", json_mode=False, role="deep", db_fn=None, trigger="", max_tokens=400):
+    """One model router for the living mind and the deep mind.
+
+    Each role has a provider (local or cloud) and a model. Living falls back across providers;
+    deep waits when the daily cloud cap is reached. Every real attempt goes to the call ledger.
+    Returns (text, engine_label). Existing tests and callers may still patch this function.
+    """
+    s = settings or {}
+    role = "deep" if str(role or "").strip().lower() == "deep" else "living"
+    cfg = mind_role_config(s, role)
+    trigger = str(trigger or (role + "_call"))[:80]
+    cap = float(get_autonomy_config(s).get("cloud_daily_cap_usd", 0.50) or 0.0)
+    spent = cloud_spend_today(db_fn) if db_fn is not None else 0.0
+    capped = bool(db_fn is not None and (cap <= 0 or spent >= cap))
+    errors = []
+
+    def _do_cloud(model_name):
+        t0 = time.time()
+        try:
+            txt, backend, usage = _cloud_complete(prompt, s, api_key=api_key, json_mode=json_mode, model=model_name, max_tokens=max_tokens)
+        except Exception as e:
+            log_mind_call(db_fn, trigger, role, "cloud", model_name, "cloud", latency_ms=int((time.time() - t0) * 1000), ok=False, error=str(e)[:200])
+            errors.append("cloud: " + str(e)[:160])
+            raise
+        in_t, out_t = _usage_tokens(prompt, txt, usage)
+        cost = _cloud_cost(in_t, out_t)
+        log_mind_call(db_fn, trigger, role, "cloud", model_name, backend, input_tokens=in_t, output_tokens=out_t, cost_usd=cost, latency_ms=int((time.time() - t0) * 1000), ok=True)
+        return txt, backend
+
+    def _do_local(model_name):
+        t0 = time.time()
+        try:
+            txt, backend, usage = _local_complete(prompt, s, ollama_url=ollama_url, json_mode=json_mode, model=model_name, max_tokens=min(int(max_tokens or 320), 400))
+        except Exception as e:
+            log_mind_call(db_fn, trigger, role, "local", model_name, "local", latency_ms=int((time.time() - t0) * 1000), ok=False, error=str(e)[:200])
+            errors.append("local: " + str(e)[:160])
+            raise
+        in_t, out_t = _usage_tokens(prompt, txt, usage)
+        log_mind_call(db_fn, trigger, role, "local", model_name, backend, input_tokens=in_t, output_tokens=out_t, cost_usd=0.0, latency_ms=int((time.time() - t0) * 1000), ok=True)
+        return txt, backend
+
+    if cfg["provider"] == "local":
+        try:
+            return _do_local(cfg["model"])
+        except Exception:
+            if capped or role == "deep":
+                if capped:
+                    raise RuntimeError("local model failed and daily cloud cap is reached: " + ("; ".join(errors)[:160]))
+                return _do_cloud(cfg["cloud_model"])
+            return _do_cloud(cfg["cloud_model"])
+    if capped:
+        if role == "deep":
+            raise RuntimeError("daily cloud cap reached ($%.4f of $%.2f); deep thinking waits" % (spent, cap))
+        return _do_local(cfg["local_model"])
+    try:
+        return _do_cloud(cfg["model"])
+    except Exception:
+        if role == "deep":
+            raise RuntimeError("cloud deep model failed: " + ("; ".join(errors)[:180]))
+        return _do_local(cfg["local_model"])
 
 
 def somatic_briefing(db_fn, vitals_fn=None):
@@ -332,6 +649,7 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         set_state(db_fn, "last_dream_day", today)
         set_state(db_fn, "mind_state", "IDLE")
         log_autonomy(db_fn, "dream", "SKIPPED", "no recent non-NSFW messages in last 24h")
+        record_mind_feed(db_fn, trigger="dream", kind="dream", saw="last 24h chat: no messages", choice="skip dream", why="no recent messages", result="skipped", next_wake=_next_wake_text(db_fn, settings), role="deep")
         return {"ok": True, "skipped": True, "reason": "no_recent_messages"}
 
     convo = "\n".join(f"{r['role']}: {r['content'][:220]}" for r in reversed(rows))
@@ -347,8 +665,11 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         '"builder_idea": {"title": "optional short upgrade idea you want Grok Bot to build for you, or empty string", "category": "ui|feature|memory|autonomy", "spec": "1 sentence describing why"}}' + "\n\n"
         + convo
     )
+    call_mark = _ledger_mark(db_fn)
+    t0 = time.time()
+    engine = ""
     try:
-        raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True)
+        raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True, role="deep", db_fn=db_fn, trigger="dream")
         parsed = local_guard.parse_llm_json(
             raw,
             required_keys=("diary", "goal", "mood", "takeaway", "new_memories", "open_loops"),
@@ -357,6 +678,8 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     except Exception as e:
         set_state(db_fn, "mind_state", "IDLE")
         log_autonomy(db_fn, "dream", "ERROR", str(e)[:200])
+        agg = _ledger_since(db_fn, call_mark)
+        record_mind_feed(db_fn, trigger="dream", kind="dream", saw=f"last 24h chat: {len(rows)} messages", choice="dream", why="nightly consolidation", result="ERROR: " + str(e)[:180], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="deep", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
         return {"ok": False, "error": str(e)[:200]}
 
     diary_txt = (parsed.get("diary") or "").strip()[:400]
@@ -377,7 +700,8 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         m_clean = str(mem or "").strip()
         if len(m_clean) >= 10:
             try:
-                memory_mind.add_episodic_memory(db_fn, m_clean[:300], importance=4, api_key=api_key)
+                # No hidden cloud embedding call here: the dream stays inside the one ledger and daily cap.
+                memory_mind.add_episodic_memory(db_fn, m_clean[:300], importance=4, api_key="")
                 saved_mems += 1
             except Exception:
                 pass
@@ -403,11 +727,16 @@ def run_dream_cycle(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         set_state(db_fn, "active_goal", goal_txt)
     set_state(db_fn, "mind_state", "IDLE")
     log_autonomy(db_fn, "dream", "CONSOLIDATED", f"engine={engine} saved_memories={saved_mems}")
+    agg = _ledger_since(db_fn, call_mark)
+    record_mind_feed(db_fn, trigger="dream", kind="dream", saw=f"last 24h chat: {len(rows)} messages", choice="nightly reflection", why="nightly dream", result=(diary_txt or goal_txt or "dream done")[:200], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="deep", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
     return {"ok": True, "engine": engine, "diary": diary_txt, "goal": goal_txt, "saved_memories": saved_mems}
 
 
 def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, reason="periodic_checkin", force=False):
     """Compose and deliver a natural in-character proactive check-in via ntfy + live chat thread."""
+    if get_door(db_fn) != "open":
+        log_autonomy(db_fn, "proactive", "BLOCKED", "door_closed")
+        return {"sent": False, "reason": "door_closed"}
     if not force:
         ok, why = can_send_proactive(db_fn, settings)
         if not ok:
@@ -432,14 +761,20 @@ def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.
         + f"Trigger: {reason}\n{brief}\n{loft_ctx}\n"
         + "Write only the message itself:"
     )
+    call_mark = _ledger_mark(db_fn)
+    t0 = time.time()
+    engine = ""
     try:
-        msg, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url)
+        msg, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, role="living", db_fn=db_fn, trigger=str(reason or "proactive"))
     except Exception as e:
         log_autonomy(db_fn, "proactive", "ERROR", f"llm failed: {str(e)[:150]}")
-        return {"sent": False, "reason": "llm_error", "error": str(e)[:200]}
+        agg = _ledger_since(db_fn, call_mark)
+        record_mind_feed(db_fn, trigger=str(reason or "proactive"), kind="proactive", saw=brief[:240], needs="door open", choice="check in", why=str(reason or ""), result="ERROR: " + str(e)[:160], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="living", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
+        return {"sent": False, "reason": "llm_error", "error": str(e)[:200], "model_called": True}
     msg = (msg or "").strip().strip('"')
     if not msg:
-        return {"sent": False, "reason": "empty_generation"}
+        record_mind_feed(db_fn, trigger=str(reason or "proactive"), kind="proactive", saw=brief[:240], needs="door open", choice="check in", why=str(reason or ""), result="empty generation", next_wake=_next_wake_text(db_fn, settings), model=engine, role="living", latency_ms=int((time.time() - t0) * 1000))
+        return {"sent": False, "reason": "empty_generation", "model_called": True}
 
     # Append to latest non-NSFW conversation so it's waiting in the chat UI
     conv_id = None
@@ -451,16 +786,19 @@ def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.
             c.execute("UPDATE conversations SET updated_at=datetime('now','localtime') WHERE id=?", (conv_id,))
     if conv_id is None:
         log_autonomy(db_fn, "proactive", "BLOCKED", "no non-NSFW conversation to post into")
-        return {"sent": False, "reason": "no_conversation", "engine": engine, "message": msg}
-
-    pushed = False
-    if callable(ntfy_fn):
-        pushed = bool(ntfy_fn(settings, "Gracie", msg))
+        record_mind_feed(db_fn, trigger=str(reason or "proactive"), kind="proactive", saw=brief[:240], needs="door open", choice="check in", why=str(reason or ""), result="no conversation to post into", next_wake=_next_wake_text(db_fn, settings), model=engine, role="living", latency_ms=int((time.time() - t0) * 1000))
+        return {"sent": False, "reason": "no_conversation", "engine": engine, "message": msg, "model_called": True}
 
     st = get_state_all(db_fn)
+    pushed = False
+    if callable(ntfy_fn) and get_door(db_fn) == "open" and int(st.get("unanswered_proactives", 0) or 0) < 1:
+        pushed = bool(ntfy_fn(settings, "Gracie", msg))
+
     set_state(db_fn, "last_proactive_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     set_state(db_fn, "unanswered_proactives", int(st.get("unanswered_proactives", 0) or 0) + 1)
     log_autonomy(db_fn, "proactive", "SENT", f"engine={engine} ntfy={pushed} conv={conv_id} trigger={reason}")
+    agg = _ledger_since(db_fn, call_mark)
+    record_mind_feed(db_fn, trigger=str(reason or "proactive"), kind="proactive", saw=brief[:240], needs=("door open" + (" · push sent" if pushed else " · app note only")), choice="message_isaac", why=str(reason or ""), result=msg[:220], next_wake=_next_wake_text(db_fn, settings), model=agg["models"] or engine, role="living", provider=agg["providers"], calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"], latency_ms=int((time.time() - t0) * 1000))
     return {"sent": True, "engine": engine, "ntfy": pushed, "conversation_id": conv_id, "message": msg}
 
 
@@ -568,7 +906,7 @@ def run_curiosity_explore(db_fn, settings, api_key="", ollama_url="http://127.0.
         '{"query": "concise 3-7 word web search query", "category": "short lowercase category label"}'
     )
     try:
-        raw_q, engine = call_autonomy_llm(pick_prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True)
+        raw_q, engine = call_autonomy_llm(pick_prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True, role="living", db_fn=db_fn, trigger="explore")
         q_parsed = local_guard.parse_llm_json(raw_q, required_keys=("query", "category"), defaults={"query": "best underground dark synthwave artists", "category": "music"})
         query = str(q_parsed.get("query") or "best cyberpunk noir novels").strip()[:120]
         cat = str(q_parsed.get("category") or "likes").strip().lower()[:32]
@@ -583,7 +921,22 @@ def run_curiosity_explore(db_fn, settings, api_key="", ollama_url="http://127.0.
     has_real_results = False
     try:
         import abilities as _ab
-        ws = _ab.google_ai_search(query, settings, api_key=api_key)
+        use_search_key = api_key
+        try:
+            cap = float(get_autonomy_config(settings).get("cloud_daily_cap_usd", 0.50) or 0.0)
+            if api_key and db_fn is not None and (cap <= 0 or cloud_spend_today(db_fn) >= cap):
+                use_search_key = ""
+        except Exception:
+            pass
+        _st0 = time.time()
+        ws = _ab.google_ai_search(query, settings, api_key=use_search_key)
+        if use_search_key:
+            _ws_txt = json.dumps(ws, default=str) if isinstance(ws, dict) else ""
+            _in_t = _estimate_tokens(query) + 24
+            _out_t = min(800, _estimate_tokens(_ws_txt))
+            log_mind_call(db_fn, "explore_search", "living", "cloud", str((settings or {}).get("turbo_model") or "gemini-flash-lite-latest"),
+                          "google_search", input_tokens=_in_t, output_tokens=_out_t, cost_usd=_cloud_cost(_in_t, _out_t),
+                          latency_ms=int((time.time() - _st0) * 1000), ok=bool(_ws_txt), error="" if _ws_txt else "empty search")
         ws_ok = isinstance(ws, dict) and ws.get("ok") and (ws.get("results") or ws.get("answer"))
         ws_str = json.dumps(ws, default=str) if isinstance(ws, dict) else ""
         if ws_ok and "429" not in ws_str[:300]:
@@ -628,7 +981,7 @@ def run_curiosity_explore(db_fn, settings, api_key="", ollama_url="http://127.0.
         '"reflection": "1-2 sentences on your personal take and why it fits or clashes with who you are"}'
     )
     try:
-        raw_r, _ = call_autonomy_llm(react_prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True)
+        raw_r, _ = call_autonomy_llm(react_prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True, role="living", db_fn=db_fn, trigger="explore")
         r_parsed = local_guard.parse_llm_json(raw_r, required_keys=("trait", "category", "reflection"), defaults={"trait": "", "category": cat, "reflection": "", "learned": ""})
         trait_txt = str(r_parsed.get("trait") or "").strip()[:220]
         final_cat = str(r_parsed.get("category") or cat).strip().lower()[:32] or "likes"
@@ -726,7 +1079,7 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
         "\"builder_wish_detail\": \"optional detail or empty\"}"
     )
     try:
-        raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True)
+        raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True, role="living", db_fn=db_fn, trigger="free_time")
         m_js = re.search(r"\{.*\}", raw or "", re.S)
         d = json.loads(m_js.group(0) if m_js else raw, strict=False)
         if not isinstance(d, dict):
@@ -765,7 +1118,7 @@ def run_free_time_session(db_fn, settings, api_key="", ollama_url="http://127.0.
                     f"Hop {hop_i + 1} of {max_hops}. Do you want to follow a deeper rabbit hole right now, or are you satisfied?\n"
                     'Return strict JSON ONLY: {"keep_going": true|false, "next_topic": "specific follow-up topic if true"}'
                 )
-                nraw, _ = call_autonomy_llm(nxt_prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True)
+                nraw, _ = call_autonomy_llm(nxt_prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True, role="living", db_fn=db_fn, trigger="free_time_followup")
                 nm = re.search(r"\{.*\}", nraw or "", re.S)
                 nd = json.loads(nm.group(0) if nm else nraw, strict=False)
                 if not nd.get("keep_going") or not str(nd.get("next_topic") or "").strip():
@@ -889,14 +1242,14 @@ def _apply_trait(db_fn, t):
 
 
 def _message_isaac(db_fn, settings, msg_txt, ntfy_fn=None, now=None):
-    """Post one message into the latest non-NSFW chat and optionally push it."""
+    """Post one message into the latest non-NSFW chat and push only when the door is open and no message waits."""
     msg = str(msg_txt or "").strip()[:600]
     if not msg:
         return "Skipped chat (empty message)"
     now = now or datetime.now()
     st_cur = get_state_all(db_fn)
-    if int(st_cur.get("unanswered_proactives", 0) or 0) >= 2:
-        return "Skipped chat (anti-nag)"
+    door = get_door(db_fn)
+    unanswered = int(st_cur.get("unanswered_proactives", 0) or 0)
     inserted = False
     with db_fn() as c:
         row = c.execute("SELECT id FROM conversations WHERE COALESCE(mode, 'gabriel') != 'nsfw' ORDER BY updated_at DESC LIMIT 1").fetchone()
@@ -907,13 +1260,19 @@ def _message_isaac(db_fn, settings, msg_txt, ntfy_fn=None, now=None):
     if not inserted:
         return "Skipped chat (no conversation yet)"
     set_state(db_fn, "last_proactive_at", now.strftime("%Y-%m-%d %H:%M:%S"))
-    set_state(db_fn, "unanswered_proactives", int(st_cur.get("unanswered_proactives", 0) or 0) + 1)
-    if callable(ntfy_fn):
+    set_state(db_fn, "unanswered_proactives", unanswered + 1)
+    pushed = False
+    if callable(ntfy_fn) and door == "open" and unanswered < 1:
         try:
             ntfy_fn(settings, "Gracie", msg[:220])
+            pushed = True
         except Exception:
             pass
-    return f"Initiated chat: {msg[:80]}"
+    if pushed:
+        return f"Initiated chat: {msg[:80]}"
+    if door != "open":
+        return f"Left note in chat (door closed, no push): {msg[:80]}"
+    return f"Left note in chat (no push while a message waits): {msg[:80]}"
 
 
 def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="wake"):
@@ -947,7 +1306,17 @@ def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url
     act = str(intent.get("action") or "").strip().lower()
     kind_label = (act or "noop") if new_schema else (legacy_kind or act or "noop")
 
-    if act in ("keep", "noop") or not act:
+    if act in ("sleep", "sleep_until_event") or decision.get("sleep_until_event"):
+        if act == "sleep_until_event" or decision.get("sleep_until_event"):
+            set_next_wake(db_fn, until_event=True)
+            out["kind"], out["detail"] = "sleep_until_event", "Sleeping until something important happens"
+        else:
+            wake_at = intent.get("wake_at") or intent.get("next_wake_at") or decision.get("wake_at") or decision.get("next_wake_at") or ""
+            mins = intent.get("duration_min") or intent.get("wake_in_min") or decision.get("wake_in_min") or decision.get("next_wake_min") or 30
+            stamp = set_next_wake(db_fn, at=wake_at, now=now) if wake_at else set_next_wake(db_fn, minutes=mins, now=now)
+            out["kind"], out["detail"] = "sleep", f"Sleeping until {stamp} (no model calls while asleep)"
+        out["sleep_choice"] = True
+    elif act in ("keep", "noop") or not act:
         cur = world_sim.active_intention(db_fn)
         out["kind"] = "keep" if (act == "keep" and cur) else "noop"
         out["detail"] = f"Kept intention: {cur['what']}" if (act == "keep" and cur) else "Stayed with the moment"
@@ -1020,6 +1389,20 @@ def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url
         msg_detail = _message_isaac(db_fn, settings, top_msg, ntfy_fn, now)
         if out["kind"] in ("noop", "keep"):
             out["kind"], out["detail"] = "message_isaac", msg_detail
+    # Top-level next-wake choice applies unless she chose sleep above.
+    if not out.get("sleep_choice"):
+        top_min = decision.get("next_wake_min", decision.get("wake_in_min"))
+        top_at = decision.get("next_wake_at") or decision.get("wake_at")
+        if top_at:
+            set_next_wake(db_fn, at=top_at, now=now)
+            out["next_wake_set"] = True
+        elif top_min not in (None, ""):
+            try:
+                mins = max(1, min(24 * 60, int(top_min)))
+            except (TypeError, ValueError):
+                mins = 30
+            set_next_wake(db_fn, minutes=mins, now=now)
+            out["next_wake_set"] = True
     return out
 
 
@@ -1150,6 +1533,8 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     """v6.5.0 living wake: read body, needs, loft, active intention, memories, hands, and what changed since last wake.
     She can choose ONE intention (with a real reason), use up to two of her own tools, or both."""
     now = datetime.now()
+    call_mark = _ledger_mark(db_fn)
+    t0 = time.time()
     set_state(db_fn, "mind_state", "THINKING")
     set_state(db_fn, "current_activity", "Deciding what I want to do")
     brief = somatic_briefing(db_fn)
@@ -1230,25 +1615,28 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         "Do not pick an action to fill a checklist; pick it because a need, a memory, a trait, an open loop, or what just happened pulls you toward it.\n"
         "Return ONLY valid JSON:\n"
         "{\"intention\": {\"what\": \"short first-person phrase\", \"why\": \"your real reason\", "
-        "\"action\": \"brew|read|vinyl|craft|work|rest|use_device|journal|explore|evolve_trait|message_isaac|keep|drop\", "
-        "\"room\": \"desk|cafecito|synth|couch|balcony (optional)\", \"duration_min\": 5, "
+        "\"action\": \"brew|read|vinyl|craft|work|rest|use_device|journal|explore|evolve_trait|message_isaac|sleep|sleep_until_event|keep|drop\", "
+        "\"room\": \"desk|cafecito|synth|couch|balcony (optional)\", \"duration_min\": 5, \"wake_at\": \"optional HH:MM for sleep\", "
         "\"device\": \"tv|music|book|computer|clock (for use_device)\", \"value\": \"optional\", "
         "\"target\": \"item name for craft\", \"entry\": \"journal text for journal\", \"topic\": \"topic for explore\", "
         "\"trait\": \"one trait for evolve_trait\", \"category\": \"values|likes|dislikes|music_books|quirks|contradictions|dreams_goals\", "
         "\"message\": \"text for message_isaac\"}, "
         "\"maybe_later\": [\"optional short ideas for another time\"], "
         "\"journal\": {\"title\": \"optional\", \"entry\": \"optional\", \"mood\": \"optional\"}, "
-        f"\"message_isaac\": \"optional short message\"{tools_schema_txt}}}\n"
+        f"\"message_isaac\": \"optional short message\", \"sleep_until_event\": false, \"next_wake_min\": 30{tools_schema_txt}}}\n"
         "Actions: brew (3m, cafecito), read (12m, current book), vinyl (15m, full record side), craft (15m, builds the item at the workbench), "
         "work (10m, tinkering), rest (10m), use_device (1m, device required), journal (written now), explore (web now, topic), "
-        "evolve_trait (only when a real moment showed you something about yourself; include the reason), message_isaac (only if fewer than 2 unanswered nudges).\n"
+        "evolve_trait (only when a real moment showed you something about yourself; include the reason), message_isaac (writes a chat note; only pushes when your door is open and no message waits), "
+        "sleep (set wake_at HH:MM or duration_min; no model calls while you sleep), sleep_until_event (rest until something important happens), "
+        "next_wake_min (optional minutes until your next wake; default is your normal interval).\n"
         f"Trigger: {trigger}\n{brief}\n{needs_line}\n{active_txt}\n{loft_ctx}\n"
         + (f"Who you are and what matters right now:\n{mind_ctx}\n" if mind_ctx else "")
         + hands_txt + last_tools_txt
         + f"What changed since your last wake: {ev_txt}\n"
         + (last_txt + "\n" if last_txt else "")
     )
-    raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True)
+    saw_txt = " | ".join(p for p in (ev_txt[:200], needs_line[:140], brief[:180], loft_ctx[:260]) if p)[:650]
+    raw, engine = call_autonomy_llm(prompt, settings, api_key=api_key, ollama_url=ollama_url, json_mode=True, role="living", db_fn=db_fn, trigger=trigger)
     decision = {}
     if raw:
         try:
@@ -1277,9 +1665,15 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         outcome["engine"] = engine
         if raw:
             world_sim.mark_events_seen(db_fn)
+        if not outcome.get("sleep_choice") and not outcome.get("next_wake_set"):
+            _schedule_default_next_wake(db_fn, settings, now=now)
     except Exception as e:
         outcome["ok"] = False
         outcome["detail"] = str(e)[:160]
+        try:
+            _schedule_default_next_wake(db_fn, settings, now=now)
+        except Exception:
+            pass
         try:
             import error_log as _el
             _el.log_error(db_fn, "agent_turn", e, context="trigger=%s" % trigger)
@@ -1308,6 +1702,25 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     set_state(db_fn, "current_activity", outcome["detail"] or "Chilling in loft")
     set_state(db_fn, "mind_state", "IDLE")
     log_autonomy(db_fn, "agent_turn", "OK" if outcome["ok"] else "ERROR", f"{outcome['kind']}: {outcome['detail']}")
+    try:
+        agg = _ledger_since(db_fn, call_mark)
+        tools_summary = "; ".join(
+            ("OK " if r.get("ok") else "ERR ") + str(r.get("name") or "?") + ": " + str(r.get("result") or r.get("error") or "")[:90]
+            for r in tool_results[:MAX_WAKE_TOOL_CALLS + 1]
+        )[:400]
+        why_txt = ""
+        if isinstance(decision, dict) and isinstance(decision.get("intention"), dict):
+            why_txt = str(decision["intention"].get("why") or "")
+        next_txt = _next_wake_text(db_fn, settings)
+        record_mind_feed(db_fn, trigger=trigger, kind=outcome.get("kind") or "noop", saw=saw_txt,
+                         needs=needs_line[:300], tools=tools_summary,
+                         choice=(str(outcome.get("kind") or "noop") + ": " + str(outcome.get("detail") or ""))[:280],
+                         why=why_txt[:240], result=str(outcome.get("detail") or "")[:300], next_wake=next_txt,
+                         model=agg["models"] or engine, role="living", provider=agg["providers"],
+                         calls=agg["calls"], tokens=agg["tokens"], cost_usd=agg["cost_usd"],
+                         latency_ms=int((time.time() - t0) * 1000))
+    except Exception:
+        pass
     return outcome
 
 
@@ -1322,8 +1735,11 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
             set_state(db_fn, "mind_state", "IDLE")
             set_state(db_fn, "current_activity", "Chilling in loft")
             # Mark the attempt so a failed wake waits for the next interval instead of retrying every 60 s.
-            set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            now_fail = datetime.now()
+            set_state(db_fn, "last_agent_turn_at", now_fail.strftime("%Y-%m-%d %H:%M:%S"))
+            _schedule_default_next_wake(db_fn, settings, now=now_fail)
             log_autonomy(db_fn, "agent_turn", "ERROR", f"{trigger}: {str(e)[:150]}")
+            record_mind_feed(db_fn, trigger=trigger, kind="error", choice="wake failed", result=str(e)[:240], next_wake=_next_wake_text(db_fn, settings), role="living")
         except Exception:
             pass
         try:
@@ -1335,16 +1751,19 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
 
 
 def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None, version="",
-                       tool_runner_fn=None, tool_schemas_fn=None, tool_text_fn=None):
-    """Single 0-RAM-bloat heartbeat tick: sense body, check due reminders, trigger dream/proactive only when warranted."""
+                       tool_runner_fn=None, tool_schemas_fn=None, tool_text_fn=None, now=None):
+    """One mind loop tick: sense body, check reminders, then run ONE scheduled choice (wake, dream, check-in, or rest).
+    No quiet hours: Isaac's door controls contact, and sleep makes zero model calls until her chosen wake or an event."""
     settings = get_settings_fn()
     cfg = get_autonomy_config(settings)
-    now = datetime.now()
-    quiet = is_quiet_hours(now, cfg["quiet_start"], cfg["quiet_end"])
+    now = now or datetime.now()
+    st_before = get_state_all(db_fn)
+    sleeping = _is_sleeping(st_before, now)
+    door = get_door(db_fn)
 
     if cfg["autonomy_mode"] == "paused":
         set_state(db_fn, "mind_state", "PAUSED")
-        return {"ok": True, "state": "PAUSED"}
+        return {"ok": True, "state": "PAUSED", "door": door, "sleeping": sleeping}
 
     # 1. Sense Pi 5 body (0 LLM calls)
     somatic = {}
@@ -1383,10 +1802,11 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
     except Exception:
         pass
     try:
-        world_sim.sim_tick(db_fn, mind_state=get_state_all(db_fn).get("mind_state", "IDLE"), quiet=quiet, now=now)
+        world_sim.sim_tick(db_fn, mind_state=get_state_all(db_fn).get("mind_state", "IDLE"), quiet=sleeping, now=now)
     except Exception:
         pass
-    set_state(db_fn, "mind_state", "QUIET" if quiet else "IDLE")
+    if not sleeping:
+        set_state(db_fn, "mind_state", "IDLE")
 
     # 2. Check due reminders (instant push via ntfy)
     fired_reminders = 0
@@ -1405,33 +1825,43 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
     except Exception:
         pass
 
-    # 3. Nightly 3 AM Dreaming consolidation (once per calendar day) + Weekly OS Auto-Update (Sundays at 3 AM)
+    # 3. ONE WILL LOOP: one scheduler step per tick. Dream, event wake, check-in, or chosen/timer wake.
+    # While asleep (timed or until event), the loop makes zero model calls.
     st = get_state_all(db_fn)
     today = now.strftime("%Y-%m-%d")
-    # Recurring autonomous Free-Time loop (~every 90 min outside quiet hours, only when user isn't mid-chat)
-    if not quiet and cfg["autonomy_mode"] == "auto":
-        ft_interval = max(30, int(cfg.get("free_time_interval_min", 90) or 90))
-        last_ft = _parse_dt(st.get("last_free_time_at") or "")
-        last_chat = _parse_dt(st.get("last_user_chat_at") or "")
-        chat_quiet = (not last_chat) or ((now - last_chat).total_seconds() >= 600)
-        ft_due = (not last_ft) or ((now - last_ft).total_seconds() >= ft_interval * 60)
-        if chat_quiet and ft_due:
-            key = api_key_fn() if callable(api_key_fn) else ""
-            try:
-                run_free_time_session(db_fn, settings, api_key=key)
-            except Exception as e:
-                log_autonomy(db_fn, "free_time", "ERROR", str(e)[:180])
-        # v6.3.0: cloud-first wake rhythm with a daily budget. Local fallback keeps the slower 30m pace.
+    actions = []
+    sleeping_at_start = sleeping
+    if sleeping_at_start:
+        set_state(db_fn, "mind_state", "SLEEPING")
+
+    iso_week = now.strftime("%Y-W%W")
+    if now.hour == int(cfg["dream_hour"]) and now.weekday() == 6 and st.get("last_apt_week") != iso_week and os.path.exists("/usr/local/sbin/gracie-sys-update"):
+        try:
+            import abilities as _ab
+            chk = _ab.system_updates("check")
+            if chk.get("ok") and chk.get("upgradable_count", 0) > 0:
+                upg = _ab.system_updates("upgrade")
+                log_autonomy(db_fn, "sys_update", "UPGRADED", f"count={chk.get('upgradable_count')} reboot={upg.get('reboot_required')}")
+                set_state(db_fn, "last_apt_result", {"week": iso_week, "upgraded": chk.get("upgradable_count"), "reboot_required": bool(upg.get("reboot_required"))})
+            else:
+                log_autonomy(db_fn, "sys_update", "UP_TO_DATE", "0 upgradable packages")
+                set_state(db_fn, "last_apt_result", {"week": iso_week, "upgraded": 0, "reboot_required": False})
+            set_state(db_fn, "last_apt_week", iso_week)
+        except Exception as e:
+            log_autonomy(db_fn, "sys_update", "ERROR", str(e)[:180])
+
+    if cfg["autonomy_mode"] == "auto":
         at_interval = max(1, int(cfg.get("agent_turn_interval_min", 10) or 10))
         try:
-            cloud_ready = bool(str(settings.get("turbo_base_url") or "").strip()) or bool(api_key_fn() if callable(api_key_fn) else "")
+            living_provider = mind_role_config(settings, "living")["provider"]
+            cloud_ready = living_provider == "local" or bool(str(settings.get("turbo_base_url") or "").strip()) or bool(api_key_fn() if callable(api_key_fn) else "")
         except Exception:
             cloud_ready = False
         if not cloud_ready:
             at_interval = max(at_interval, 30)
         last_at = _parse_dt(st.get("last_agent_turn_at") or "")
+        last_chat = _parse_dt(st.get("last_user_chat_at") or "")
         chat_free = (not last_chat) or ((now - last_chat).total_seconds() >= 180)
-        at_due = (not last_at) or ((now - last_at).total_seconds() >= at_interval * 60)
         ev_gap_ok = (not last_at) or ((now - last_at).total_seconds() >= 120)
         daily_max = int(cfg.get("agent_turn_daily_max", 150) or 150)
         wakes_today = 0
@@ -1453,40 +1883,102 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
         turn_tool_kw = {}
         if callable(tool_runner_fn):
             turn_tool_kw = {"tool_runner_fn": tool_runner_fn, "tool_schemas_fn": tool_schemas_fn, "tool_text_fn": tool_text_fn}
-        if budget_left and chat_free and event_row is not None and ev_gap_ok:
-            # Reality interrupted: wake now and let her drop or replace her plan.
-            try:
-                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn,
-                               trigger=f"event:{event_row.get('kind')}:{str(event_row.get('detail') or '')[:60]}", **turn_tool_kw)
-            except Exception as e:
-                log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
-        elif budget_left and chat_free and at_due:
-            try:
-                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger="heartbeat_timer", **turn_tool_kw)
-            except Exception as e:
-                log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
+        event_trigger = ""
+        if event_row is not None:
+            event_trigger = f"event:{event_row.get('kind')}:{str(event_row.get('detail') or '')[:60]}"
+        event_due = bool(budget_left and chat_free and event_row is not None and ev_gap_ok)
+        acted = False
 
-    if now.hour == cfg["dream_hour"] and st.get("last_dream_day") != today:
-        key = api_key_fn() if callable(api_key_fn) else ""
-        run_dream_cycle(db_fn, settings, api_key=key)
-        iso_week = now.strftime("%Y-W%W")
-        if now.weekday() == 6 and st.get("last_apt_week") != iso_week and os.path.exists("/usr/local/sbin/gracie-sys-update"):
-            try:
-                import abilities as _ab
-                chk = _ab.system_updates("check")
-                if chk.get("ok") and chk.get("upgradable_count", 0) > 0:
-                    upg = _ab.system_updates("upgrade")
-                    log_autonomy(db_fn, "sys_update", "UPGRADED", f"count={chk.get('upgradable_count')} reboot={upg.get('reboot_required')}")
-                    set_state(db_fn, "last_apt_result", {"week": iso_week, "upgraded": chk.get("upgradable_count"), "reboot_required": bool(upg.get("reboot_required"))})
+        if sleeping_at_start:
+            # Only a real event can wake her. Timed sleep and sleep-until-event make zero model calls.
+            if event_due:
+                _clear_wake_sleep(db_fn)
+                try:
+                    run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger=event_trigger, **turn_tool_kw)
+                    set_state(db_fn, "mind_state", "IDLE")
+                    actions.append("event_wake")
+                except Exception as e:
+                    log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
+                acted = True
+        else:
+            if event_due:
+                _clear_wake_sleep(db_fn)
+                try:
+                    run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger=event_trigger, **turn_tool_kw)
+                    set_state(db_fn, "mind_state", "IDLE")
+                    actions.append("event_wake")
+                except Exception as e:
+                    log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
+                acted = True
+            elif now.hour == int(cfg["dream_hour"]) and st.get("last_dream_day") != today:
+                cap_st = cloud_cap_status(db_fn, settings)
+                deep = mind_role_config(settings, "deep")
+                if cap_st["capped"] and deep["provider"] == "cloud":
+                    if st.get("last_dream_defer_day") != today:
+                        set_state(db_fn, "last_dream_defer_day", today)
+                        log_autonomy(db_fn, "dream", "DEFERRED", "daily cloud cap reached")
+                        record_mind_feed(db_fn, trigger="dream", kind="dream", saw="nightly consolidation due", choice="dream deferred", why="daily cloud cap reached", result="deep mind waits; living can still fall back to local", next_wake=_next_wake_text(db_fn, settings), role="deep")
+                    actions.append("dream_deferred")
                 else:
-                    log_autonomy(db_fn, "sys_update", "UP_TO_DATE", "0 upgradable packages")
-                    set_state(db_fn, "last_apt_result", {"week": iso_week, "upgraded": 0, "reboot_required": False})
-                set_state(db_fn, "last_apt_week", iso_week)
-            except Exception as e:
-                log_autonomy(db_fn, "sys_update", "ERROR", str(e)[:180])
+                    try:
+                        run_dream_cycle(db_fn, settings, api_key=key)
+                        actions.append("dream")
+                    except Exception as e:
+                        log_autonomy(db_fn, "dream", "ERROR", str(e)[:180])
+                    acted = True
+            if not acted and budget_left and chat_free:
+                next_at = _parse_dt(st.get("next_wake_at") or "")
+                chosen = bool(st.get("next_wake_chosen"))
+                if chosen and next_at:
+                    at_due = now >= next_at
+                    wake_trigger = "chosen_time"
+                elif next_at:
+                    at_due = now >= next_at
+                    wake_trigger = "heartbeat_timer"
+                else:
+                    at_due = (not last_at) or ((now - last_at).total_seconds() >= at_interval * 60)
+                    wake_trigger = "heartbeat_timer"
+                if at_due:
+                    _clear_wake_sleep(db_fn)
+                    try:
+                        run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger=wake_trigger, **turn_tool_kw)
+                        set_state(db_fn, "mind_state", "IDLE")
+                        actions.append(wake_trigger)
+                    except Exception as e:
+                        log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
+                    acted = True
+            if not acted:
+                due_loops = []
+                ok_pro, _why = can_send_proactive(db_fn, settings, now=now)
+                if ok_pro:
+                    try:
+                        due_loops = memory_mind.due_open_loops(db_fn, now=now)
+                    except Exception:
+                        due_loops = []
+                if ok_pro and due_loops:
+                    lp = due_loops[0]
+                    try:
+                        res = run_proactive_checkin(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, reason=f"open_loop: {lp['topic']}", force=False)
+                        res = res if isinstance(res, dict) else {}
+                        if res.get("sent"):
+                            memory_mind.resolve_open_loop(db_fn, lp["id"])
+                            actions.append("open_loop_followup")
+                        if res.get("sent") or res.get("model_called") or res.get("engine"):
+                            acted = True
+                    except Exception as e:
+                        log_autonomy(db_fn, "open_loop", "ERROR", str(e)[:180])
+                elif ok_pro:
+                    try:
+                        res = run_proactive_checkin(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, reason="2h_proactive_pulse")
+                        res = res if isinstance(res, dict) else {}
+                        if res.get("sent"):
+                            actions.append("proactive_sent")
+                        if res.get("sent") or res.get("model_called") or res.get("engine"):
+                            acted = True
+                    except Exception as e:
+                        log_autonomy(db_fn, "proactive", "ERROR", str(e)[:180])
 
-    # 4. Critical outage alert OR ~2h proactive check-in (outside quiet hours)
-    actions = []
+    # 4. Critical outage alert (system safety alerts still push even if Isaac's door is closed)
     if down and st.get("last_down_alert") != ",".join(sorted(down)):
         set_state(db_fn, "last_down_alert", ",".join(sorted(down)))
         if cfg["autonomy_mode"] == "auto" and callable(ntfy_fn):
@@ -1497,37 +1989,16 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
     elif not down and st.get("last_down_alert"):
         set_state(db_fn, "last_down_alert", "")
 
-    due_loops = memory_mind.due_open_loops(db_fn, now=now) if not quiet else []
-    ok_pro, _ = can_send_proactive(db_fn, settings, now=now)
-    if ok_pro and due_loops and cfg["autonomy_mode"] == "auto":
-        key = api_key_fn() if callable(api_key_fn) else ""
-        lp = due_loops[0]
-        try:
-            res = run_proactive_checkin(
-                db_fn, settings, api_key=key, ntfy_fn=ntfy_fn,
-                reason=f"open_loop: {lp['topic']}", force=False
-            )
-            if res.get("sent"):
-                memory_mind.resolve_open_loop(db_fn, lp["id"])
-                actions.append("open_loop_followup")
-        except Exception as e:
-            log_autonomy(db_fn, "open_loop", "ERROR", str(e)[:180])
-    elif ok_pro:
-        key = api_key_fn() if callable(api_key_fn) else ""
-        try:
-            res = run_proactive_checkin(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, reason="2h_proactive_pulse")
-            if res.get("sent"):
-                actions.append("proactive_sent")
-        except Exception as e:
-            log_autonomy(db_fn, "proactive", "ERROR", str(e)[:180])
-
     try:
         import error_log as _el
         _el.maybe_report_issue(db_fn, settings, version=version, now=now)
     except Exception:
         pass
 
-    return {"ok": True, "state": "QUIET" if quiet else "IDLE", "somatic": somatic, "fired_reminders": fired_reminders, "actions": actions}
+    st_after = get_state_all(db_fn)
+    sleeping_after = _is_sleeping(st_after, now)
+    return {"ok": True, "state": "SLEEPING" if sleeping_after else "IDLE", "somatic": somatic, "fired_reminders": fired_reminders, "actions": actions,
+            "door": get_door(db_fn), "sleeping": sleeping_after, "next_wake_at": st_after.get("next_wake_at") or "", "next_wake": _next_wake_text(db_fn, settings)}
 
 
 def autonomy_status(db_fn, settings, version="6.0.0"):
@@ -1537,10 +2008,25 @@ def autonomy_status(db_fn, settings, version="6.0.0"):
         logs = [dict(r) for r in c.execute("SELECT id, kind, decision, detail, created_at FROM autonomy_log ORDER BY id DESC LIMIT 20").fetchall()]
         diaries = [dict(r) for r in c.execute("SELECT id, day, summary, mood, created_at FROM diary_entries ORDER BY id DESC LIMIT 7").fetchall()]
     mind = memory_mind.mind_summary(db_fn)
+    door = get_door(db_fn)
+    roles = {"living": mind_role_config(settings, "living"), "deep": mind_role_config(settings, "deep")}
+    cap = cloud_cap_status(db_fn, settings)
+    feed = get_mind_feed(db_fn, limit=30)
     return {
         "version": version,
         "config": cfg,
-        "quiet_now": is_quiet_hours(None, cfg["quiet_start"], cfg["quiet_end"]),
+        "quiet_now": False,
+        "door": door,
+        "door_open": door == "open",
+        "door_label": "Open to talk" if door == "open" else "Not now",
+        "sleeping": _is_sleeping(st, datetime.now()),
+        "sleep_until_event": bool(st.get("sleep_until_event")),
+        "next_wake_at": st.get("next_wake_at") or "",
+        "next_wake": _next_wake_text(db_fn, settings),
+        "next_wake_chosen": bool(st.get("next_wake_chosen")),
+        "roles": roles,
+        "cloud_cap": cap,
+        "feed": feed,
         "mind_state": st.get("mind_state") or "IDLE",
         "somatic": st.get("somatic") or {},
         "last_heartbeat_at": st.get("last_heartbeat_at"),

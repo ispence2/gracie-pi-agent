@@ -1,6 +1,6 @@
 # Gracie's Own Life: Autonomy, Will, and Body
 
-**Status:** Draft design exploration. No app code is written yet. The world design in [world-design.md](world-design.md) still holds. This document covers the mind that will live in that world.
+**Status:** Living design record. Steps 1 and 2 are built (v6.5.x, v6.6.0); Steps 3–6 are next. The world design in [world-design.md](world-design.md) still holds. This document covers the mind that will live in that world.
 **Date:** 2026-12-29
 **Target app:** v6.4.0 and later
 
@@ -330,6 +330,8 @@ The world work waits until the mind base is stable. The autonomy work takes prio
 - **Done when:** her mind wakes and uses a tool while the app server is stopped; any of her tools can be called; a failed call comes back to her next wake; only one loop runs. (Covered by the v6.5.0 tests.)
 
 ### Step 2: One will loop, sleep, and a feed
+
+**Status: built in v6.6.0; local-vs-cloud bench script and results page are in `scripts/bench_living_mind.py` and `docs/living-mind-results.md`. The bench is not run on the Pi yet, so Gemini stays the default for both roles until it passes.** Merge it, then let the daemon pick up the new code. Legacy quiet-hours settings are ignored by the scheduler; Isaac's door controls pushes, and the Mind tab has a Feed subtab.
 
 - Fold agent wakes, free time, dreams, proactive messages, and check-ins into one scheduler with one call ledger and one daily cloud cap.
 - Add two model roles (living and deep) and a router. Try local first for living tasks; keep Gemini as the default until local passes speed and tool-use tests. Each role can swap to another provider or model.
