@@ -320,12 +320,14 @@ The world work waits until the mind base is stable. The autonomy work takes prio
 
 ### Step 1: Her own daemon and real hands
 
-- Move the heartbeat loop out of `server.py` into its own service and entry point.
-- Update the install and update scripts to manage both services. Remove the old heartbeat start from the server. Prevent two loops.
-- Share one tool runner between the app and the daemon. Wake prompts list her hands.
-- Autonomous wakes can call any tool, within a small limit per wake. Results and errors are logged and fed into the next wake.
+**Status: built in v6.5.0.** Merge it, then rerun `bash scripts/setup-gracie-update.sh` on the Pi once to install `gracie-mind.service` and hand over the heartbeat lock.
+
+- Move the heartbeat loop out of `server.py` into its own service and entry point (`mind_daemon.py`, `deploy/gracie-mind.service`).
+- Update the install and update scripts to manage both services. One shared heartbeat lock means only one loop runs. The server keeps only a guarded inline fallback until the daemon service is installed; after setup, the daemon owns the loop.
+- Share one tool runner between the app and the daemon. Wake prompts list all 40 of her tools.
+- Autonomous wakes can call up to two tools per wake. Results and errors are logged and fed into the next wake.
 - Remove the "Isaac must ask" gate for restarts for her.
-- **Done when:** her mind wakes and uses a tool while the app server is stopped; any of her tools can be called; a failed call comes back to her next wake; only one loop runs.
+- **Done when:** her mind wakes and uses a tool while the app server is stopped; any of her tools can be called; a failed call comes back to her next wake; only one loop runs. (Covered by the v6.5.0 tests.)
 
 ### Step 2: One will loop, sleep, and a feed
 

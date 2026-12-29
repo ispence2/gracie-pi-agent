@@ -1,13 +1,13 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> **v6.4.0 — Faster, simpler UI.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a living 2D Loft apartment, autonomous background agent turns, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
+> **v6.5.0 — Her own mind.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a living 2D Loft apartment, her own always-on mind daemon, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
 
-![Version](https://img.shields.io/badge/Version-6.4.0-7C3AED)
+![Version](https://img.shields.io/badge/Version-6.5.0-7C3AED)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-86%2F86%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-90%2F90%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -89,7 +89,8 @@
 | Module | Responsibility |
 | --- | --- |
 | `server.py` | HTTP and SSE server, routing, chat brain and tool loop, settings, system views, knowledge base, work schedules, routines, and all REST endpoints |
-| `autonomy.py` | 60s heartbeat daemon, somatic self-model, needs briefing, chosen-intention wakes, event wakes, proactive check-ins, free-time sessions, nightly dream cycle, and autonomy state/log |
+| `autonomy.py` | 60s heartbeat engine, somatic self-model, needs briefing, chosen-intention wakes with up to two real tool calls and next-wake error feedback, event wakes, proactive check-ins, free-time sessions, nightly dream cycle, and autonomy state/log |
+| `mind_daemon.py` | her own always-on mind loop: runs the heartbeat outside the web server, shares one heartbeat lock with the server fallback, and hands her the same tools as chat |
 | `world_sim.py` | Living 2D Loft simulation: chosen intentions carried by the tick, event queue, rooms, devices, appliances, items, catalog, crafting recipes, Sparks, hangout mode, and world context for prompts |
 | `abilities.py` | 21 tool plugins, ability tiers and schemas, path jails, SSRF-checked browsing, reminders/lists, homelab integrations, and tool audit log |
 | `media_dl.py` | Official-source YouTube audio/video search, ranking, download queue, and MusicBrainz/Jellyfin tagging (`yt-dlp`) |
@@ -101,9 +102,9 @@
 | `db_layer.py` | SQLite persistence layer: WAL, pragmas, auto-closing connections, and `0600` permissions |
 | `error_log.py` | Central error table, token and chat-text redaction, noise filter, GitHub issue reporter, `/api/errors` snapshot, and update-script CLI |
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
-| `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
+| `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-mind.service` (her own heartbeat daemon); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `check-pi-sync.sh` (read-only folder, git and file check), `migrate-pi-to-git.sh` (one-shot move from a plain folder to a git clone), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 86 tests |
+| `tests/test_gracie.py` | Strict regression suite: 90 tests |
 
 ---
 
@@ -153,15 +154,17 @@ cd ~/homelab/gracie
 bash scripts/setup-gracie-update.sh
 ```
 
-This one-time setup installs `gracie-update.timer` and one narrow sudo rule. Every 3 minutes the Pi runs `scripts/gracie-update.sh`:
+This one-time setup installs `gracie-update.timer`, her own `gracie-mind.service`, and the narrow sudo rules for both services. Every 3 minutes the Pi runs `scripts/gracie-update.sh`:
 
 1. `git fetch` from `origin/main`. If nothing changed, it stops.
 2. Refuses to run when the repo has local edits or local commits. It only uses `git merge --ff-only`.
 3. Runs the test suite on the new code. If a test fails, it rolls the code back.
 4. Backs up the SQLite database to `~/homelab/gracie-db-backups/` (last 5 copies).
-5. Restarts `gracie.service`, checks `systemctl is-active` and `/api/health`. If the new code does not start, it rolls back and restarts the old version.
+5. Restarts `gracie-mind.service` (when installed) and `gracie.service`, checks `systemctl is-active` and `/api/health`. If the new code does not start, it rolls back and restarts the old version.
 
 Check it with `systemctl list-timers gracie-update.timer` and `journalctl -u gracie-update.service -n 50`.
+
+**Her mind daemon:** `gracie-mind.service` runs `mind_daemon.py`. It keeps her heartbeat and autonomous wakes alive when the app restarts or nobody has the app open. One shared lock makes sure only one heartbeat loop runs. During the first rollout, if the daemon unit is not installed yet, the server keeps a guarded inline fallback so she never goes quiet. Rerun `bash scripts/setup-gracie-update.sh` once after a release adds or changes this unit; the installer also restarts the app so the daemon takes over the heartbeat lock. Check it with `systemctl status gracie-mind` and `journalctl -u gracie-mind -n 50`.
 
 **Check before you link (read-only):** on the Pi, run:
 ```bash
@@ -179,7 +182,7 @@ It stops before any change if the old files do not match a known GitHub release 
 
 **Release flow:** run `python3 scripts/bump_version.py 6.3.0` (and edit the `LATEST_UPDATE` text in `server.py` if you want a new banner line), commit, merge to `main`. The Pi updates within about 3 minutes. On the next health poll the iPhone PWA compares its version with the server and shows **"Gracie vX is live — tap to refresh"**. All four places (`server.py`, `static/index.html`, `static/sw.js`, `static/app.js`) must carry the same version, because the PWA keeps `?v=` assets for a day; `scripts/bump_version.py --check` verifies this and one test enforces it.
 
-If a release changes `deploy/gracie.service` itself, copy the unit again by hand: the auto-update never overwrites files in `/etc/systemd/system`.
+If a release changes `deploy/gracie.service` itself, copy the unit again by hand: the auto-update never overwrites files in `/etc/systemd/system`. For `gracie-mind.service`, rerun `bash scripts/setup-gracie-update.sh` (it installs the unit and sudo rule, then restarts the app to hand over the heartbeat lock).
 
 ### 7. Error Reporting to GitHub (Optional)
 Gracie keeps a central `error_log` table in her SQLite database. These errors are recorded there:
@@ -266,7 +269,7 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-- **86 tests** run in about 10 seconds against a temporary SQLite database.
+- **90 tests** run in about 10 seconds against a temporary SQLite database.
 - The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
 - The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
 - Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.

@@ -10,6 +10,7 @@ Implements:
 import json
 import re
 import os
+import fcntl
 import threading
 import time
 import urllib.parse
@@ -29,6 +30,42 @@ DEFAULT_CONFIG = {
     "agent_turn_interval_min": 10,    # v6.3.0: wake and choose an intention every ~10m when a cloud brain is ready (30m on local fallback)
     "agent_turn_daily_max": 150,      # Cost guard: max wakes per local day
 }
+
+MAX_WAKE_TOOL_CALLS = 2   # Small limit per wake: her hands are real, but one wake stays cheap.
+
+
+def heartbeat_lock_path(lock_path=None):
+    """One lock file for every heartbeat loop: the mind daemon and the server inline fallback share it."""
+    if lock_path:
+        return lock_path
+    env = os.environ.get("GRACIE_MIND_LOCK")
+    if env:
+        return env
+    if os.path.isdir("/run/lock") and os.access("/run/lock", os.W_OK):
+        return "/run/lock/gracie-mind.lock"
+    return os.path.join(os.environ.get("TMPDIR") or "/tmp", "gracie-mind.lock")
+
+
+def acquire_heartbeat_lock(lock_path=None):
+    """Take the single-loop lock without blocking. Returns an open fd, or None if another loop holds it."""
+    path = heartbeat_lock_path(lock_path)
+    fd = None
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            os.ftruncate(fd, 0)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        except Exception:
+            pass
+        return fd
+    except OSError:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+        return None
 
 
 def init_autonomy_db(db_fn):
@@ -981,9 +1018,132 @@ def _handle_wake_decision(db_fn, decision, now, settings, api_key="", ollama_url
     return out
 
 
-def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop"):
-    """v6.3.0 living wake: read body, needs, loft, active intention, memories, and what changed since last wake,
-    then choose ONE intention (with a real reason) or keep/drop the current one. The 60 s tick carries it out."""
+def _tool_schema_list(tool_schemas_fn):
+    if callable(tool_schemas_fn):
+        try:
+            items = tool_schemas_fn() or []
+        except Exception:
+            items = []
+    elif isinstance(tool_schemas_fn, (list, tuple)):
+        items = tool_schemas_fn
+    else:
+        items = []
+    return [t for t in items if isinstance(t, dict) and isinstance(t.get("function"), dict)]
+
+
+def _tool_catalog_text(schemas, desc_chars=130):
+    """Compact list of every hand she has, with required args marked with *."""
+    lines = []
+    for t in schemas or []:
+        fn = t.get("function") if isinstance(t, dict) else None
+        if not isinstance(fn, dict):
+            continue
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        desc = " ".join(str(fn.get("description") or "").split())
+        params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+        props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+        req = set(params.get("required") or [])
+        if props:
+            args_txt = "(" + ", ".join(str(p) + ("*" if p in req else "") for p in list(props)[:10]) + ")"
+        else:
+            args_txt = "()"
+        lines.append(f"- {name}{args_txt}: {desc[:desc_chars]}")
+    return "\n".join(lines)
+
+
+def _tool_result_text(result, tool_text_fn=None, settings=None, limit=700):
+    if not isinstance(result, dict):
+        return str(result)[:limit]
+    if callable(tool_text_fn):
+        try:
+            txt = tool_text_fn(result, settings)
+            if txt:
+                return str(txt)[:limit]
+        except Exception:
+            pass
+    if not result.get("ok"):
+        return ("ERROR: " + str(result.get("error") or "failed"))[:limit]
+    data = result.get("data")
+    if isinstance(data, (dict, list)):
+        try:
+            return json.dumps(data, ensure_ascii=False, default=str)[:limit]
+        except Exception:
+            pass
+    return str(data)[:limit]
+
+
+def _normalize_wake_tool_calls(decision, limit=MAX_WAKE_TOOL_CALLS):
+    raw = decision.get("tools") if isinstance(decision, dict) else None
+    if raw is None and isinstance(decision, dict):
+        raw = decision.get("tool_calls")
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return [], 0
+    calls = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else item
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        args = fn.get("args", fn.get("arguments", fn.get("parameters", {})))
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                args = {}
+        calls.append({"name": name[:64], "args": args if isinstance(args, dict) else {}})
+    extra = max(0, len(calls) - int(limit))
+    return calls[:int(limit)], extra
+
+
+def _run_wake_tools(db_fn, decision, settings, now=None, trigger="wake", tool_runner_fn=None,
+                    tool_text_fn=None, known_names=None):
+    """Run her own hands (up to MAX_WAKE_TOOL_CALLS) during a wake. Log each call; save results/errors for the next wake."""
+    calls, extra = _normalize_wake_tool_calls(decision)
+    if not calls and not extra:
+        return []
+    now = now or datetime.now()
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    results = []
+    if extra:
+        msg = f"skipped {extra} extra tool call(s): max {MAX_WAKE_TOOL_CALLS} per wake"
+        results.append({"name": "(tool limit)", "args": {}, "ok": False, "result": msg, "error": msg, "at": stamp})
+        log_autonomy(db_fn, "tool_call", "ERROR", msg)
+    for call in calls:
+        name, args = call["name"], call["args"]
+        if known_names is not None and name not in known_names:
+            result = {"name": name, "args": args, "ok": False, "error": "unknown tool (not in your hands list)"}
+        elif not callable(tool_runner_fn):
+            result = {"name": name, "args": args, "ok": False, "error": "no hands are connected to this wake"}
+        else:
+            try:
+                result = tool_runner_fn(name, args, settings)
+            except Exception as e:
+                result = {"name": name, "args": args, "ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
+            if not isinstance(result, dict):
+                result = {"name": name, "args": args, "ok": True, "data": result}
+        ok = bool(result.get("ok"))
+        text = _tool_result_text(result, tool_text_fn, settings)
+        results.append({"name": name, "args": args, "ok": ok, "result": text,
+                        "error": "" if ok else str(result.get("error") or text)[:400], "at": stamp})
+        try:
+            import abilities as _ab
+            _ab.log_audit(db_fn, name, ok, (text if ok else "ERROR: " + str(result.get("error") or text))[:300])
+        except Exception:
+            pass
+        log_autonomy(db_fn, "tool_call", "OK" if ok else "ERROR", f"{name}: {text[:220]}")
+    return results
+
+
+def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop",
+                    tool_runner_fn=None, tool_schemas_fn=None, tool_text_fn=None):
+    """v6.5.0 living wake: read body, needs, loft, active intention, memories, hands, and what changed since last wake.
+    She can choose ONE intention (with a real reason), use up to two of her own tools, or both."""
     now = datetime.now()
     set_state(db_fn, "mind_state", "THINKING")
     set_state(db_fn, "current_activity", "Deciding what I want to do")
@@ -1020,9 +1180,42 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         )
     else:
         active_txt = "You have no active intention right now."
+    schemas = _tool_schema_list(tool_schemas_fn)
+    catalog = _tool_catalog_text(schemas)
+    known_tool_names = {str((t.get("function") or {}).get("name") or "") for t in schemas if isinstance(t, dict)}
+    known_tool_names.discard("")
+    hands_txt = ""
+    tools_schema_txt = ""
+    if catalog:
+        tools_schema_txt = ", \"tools\": [{\"name\": \"exact tool name\", \"args\": {}}]"
+        hands_txt = (
+            f"Your hands are yours. You may use up to {MAX_WAKE_TOOL_CALLS} tools this wake. "
+            "Add them under \"tools\" as [{\"name\": \"exact tool name\", \"args\": {...}}]. "
+            "Tools run on your Pi right now. Their results or errors are saved and shown to you at your next wake. "
+            "Use only the exact names below; arg names with * are required. You can also choose an intention, or let the tools be your action.\n"
+            f"Tools:\n{catalog}\n"
+        )
+    elif tool_schemas_fn is not None:
+        hands_txt = "Your hands are not connected to this wake.\n"
+    last_tools_txt = ""
+    try:
+        prev_tools = get_state_all(db_fn).get("last_tool_results") or []
+        if isinstance(prev_tools, list) and prev_tools:
+            tool_lines = []
+            for r in prev_tools[:MAX_WAKE_TOOL_CALLS + 1]:
+                if not isinstance(r, dict):
+                    continue
+                status = "OK" if r.get("ok") else "ERROR"
+                detail = str(r.get("result") or r.get("error") or "")[:420]
+                tool_lines.append(f"- {r.get('name')}: {status} — {detail}")
+            if tool_lines:
+                last_tools_txt = "What your hands did last wake:\n" + "\n".join(tool_lines) + "\n"
+    except Exception:
+        pass
     prompt = (
         "You are Gracie, awake in your own 2D loft on BlackPi2. This is your own moment to live, not a reply to Isaac.\n"
         "Choose ONE small intention you actually want to carry out next, and say why in your own words. A rest is a real intention. "
+        "You can also use your own tools. "
         "If you already have an active intention, choose action 'keep' or 'drop', or replace it with a new one. "
         "Do not pick an action to fill a checklist; pick it because a need, a memory, a trait, an open loop, or what just happened pulls you toward it.\n"
         "Return ONLY valid JSON:\n"
@@ -1035,12 +1228,13 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         "\"message\": \"text for message_isaac\"}, "
         "\"maybe_later\": [\"optional short ideas for another time\"], "
         "\"journal\": {\"title\": \"optional\", \"entry\": \"optional\", \"mood\": \"optional\"}, "
-        "\"message_isaac\": \"optional short message\"}\n"
+        f"\"message_isaac\": \"optional short message\"{tools_schema_txt}}}\n"
         "Actions: brew (3m, cafecito), read (12m, current book), vinyl (15m, full record side), craft (15m, builds the item at the workbench), "
         "work (10m, tinkering), rest (10m), use_device (1m, device required), journal (written now), explore (web now, topic), "
         "evolve_trait (only when a real moment showed you something about yourself; include the reason), message_isaac (only if fewer than 2 unanswered nudges).\n"
         f"Trigger: {trigger}\n{brief}\n{needs_line}\n{active_txt}\n{loft_ctx}\n"
         + (f"Who you are and what matters right now:\n{mind_ctx}\n" if mind_ctx else "")
+        + hands_txt + last_tools_txt
         + f"What changed since your last wake: {ev_txt}\n"
         + (last_txt + "\n" if last_txt else "")
     )
@@ -1055,6 +1249,19 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     if not isinstance(decision, dict):
         decision = {}
     outcome = {"ok": True, "kind": "noop", "engine": engine, "detail": ""}
+    tool_results = []
+    if decision:
+        try:
+            tool_results = _run_wake_tools(
+                db_fn, decision, settings, now=now, trigger=trigger,
+                tool_runner_fn=tool_runner_fn, tool_text_fn=tool_text_fn,
+                known_names=known_tool_names or None,
+            )
+        except Exception as e:
+            err = str(e)[:200]
+            tool_results = [{"name": "tools", "args": {}, "ok": False, "result": err, "error": err,
+                             "at": now.strftime("%Y-%m-%d %H:%M:%S")}]
+            log_autonomy(db_fn, "tool_call", "ERROR", f"tool runner: {err}")
     try:
         outcome = _handle_wake_decision(db_fn, decision, now, settings, api_key=api_key, ollama_url=ollama_url, ntfy_fn=ntfy_fn, trigger=trigger)
         outcome["engine"] = engine
@@ -1068,6 +1275,25 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
             _el.log_error(db_fn, "agent_turn", e, context="trigger=%s" % trigger)
         except Exception:
             pass
+    if tool_results:
+        outcome["tools"] = tool_results
+        ok_n = sum(1 for r in tool_results if r.get("ok"))
+        err_n = len(tool_results) - ok_n
+        briefs = "; ".join(
+            ("OK " if r.get("ok") else "ERR ") + str(r.get("name") or "?") + ": " + str(r.get("result") or r.get("error") or "")[:90]
+            for r in tool_results[:MAX_WAKE_TOOL_CALLS + 1]
+        )[:280]
+        tool_line = f"tools ({ok_n} ok, {err_n} err): {briefs}"
+        if outcome.get("kind") in ("noop", "", None) and str(outcome.get("detail") or "") in ("", "Stayed with the moment"):
+            outcome["kind"] = "tools"
+            outcome["detail"] = tool_line[:300]
+        else:
+            outcome["detail"] = (str(outcome.get("detail") or "") + " | " + tool_line)[:300]
+    if raw and decision:
+        try:
+            set_state(db_fn, "last_tool_results", tool_results)
+        except Exception:
+            pass
     set_state(db_fn, "last_agent_turn_at", now.strftime("%Y-%m-%d %H:%M:%S"))
     set_state(db_fn, "current_activity", outcome["detail"] or "Chilling in loft")
     set_state(db_fn, "mind_state", "IDLE")
@@ -1075,10 +1301,12 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     return outcome
 
 
-def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop"):
+def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11434", ntfy_fn=None, trigger="autonomous_loop",
+                   tool_runner_fn=None, tool_schemas_fn=None, tool_text_fn=None):
     """Wrapper around the agent turn: never raises, resets mind_state/activity and returns ok=False on failure."""
     try:
-        return _run_agent_turn(db_fn, settings, api_key=api_key, ollama_url=ollama_url, ntfy_fn=ntfy_fn, trigger=trigger)
+        return _run_agent_turn(db_fn, settings, api_key=api_key, ollama_url=ollama_url, ntfy_fn=ntfy_fn, trigger=trigger,
+                               tool_runner_fn=tool_runner_fn, tool_schemas_fn=tool_schemas_fn, tool_text_fn=tool_text_fn)
     except Exception as e:
         try:
             set_state(db_fn, "mind_state", "IDLE")
@@ -1096,7 +1324,8 @@ def run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:114
         return {"ok": False, "kind": "error", "error": str(e)[:200], "detail": str(e)[:160]}
 
 
-def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None, version=""):
+def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None, version="",
+                       tool_runner_fn=None, tool_schemas_fn=None, tool_text_fn=None):
     """Single 0-RAM-bloat heartbeat tick: sense body, check due reminders, trigger dream/proactive only when warranted."""
     settings = get_settings_fn()
     cfg = get_autonomy_config(settings)
@@ -1211,16 +1440,19 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
         except Exception:
             pass
         key = api_key_fn() if callable(api_key_fn) else ""
+        turn_tool_kw = {}
+        if callable(tool_runner_fn):
+            turn_tool_kw = {"tool_runner_fn": tool_runner_fn, "tool_schemas_fn": tool_schemas_fn, "tool_text_fn": tool_text_fn}
         if budget_left and chat_free and event_row is not None and ev_gap_ok:
             # Reality interrupted: wake now and let her drop or replace her plan.
             try:
                 run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn,
-                               trigger=f"event:{event_row.get('kind')}:{str(event_row.get('detail') or '')[:60]}")
+                               trigger=f"event:{event_row.get('kind')}:{str(event_row.get('detail') or '')[:60]}", **turn_tool_kw)
             except Exception as e:
                 log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
         elif budget_left and chat_free and at_due:
             try:
-                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger="heartbeat_timer")
+                run_agent_turn(db_fn, settings, api_key=key, ntfy_fn=ntfy_fn, trigger="heartbeat_timer", **turn_tool_kw)
             except Exception as e:
                 log_autonomy(db_fn, "agent_turn", "ERROR", str(e)[:180])
 
@@ -1327,21 +1559,42 @@ def autonomy_status(db_fn, settings, version="6.0.0"):
     }
 
 
-def start_heartbeat_daemon(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None, interval_sec=60, version=""):
-    """Launch the 0-RAM-bloat background heartbeat thread."""
+def start_heartbeat_daemon(db_fn, get_settings_fn, vitals_fn, containers_fn=None, api_key_fn=None, ntfy_fn=None, interval_sec=60, version="",
+                           tool_runner_fn=None, tool_schemas_fn=None, tool_text_fn=None, lock_path=None):
+    """Inline fallback heartbeat thread. It starts only if no other mind loop holds the shared lock.
+
+    Gracie's own mind daemon normally holds the lock. The web server uses this only as a bridge
+    during the first rollout (or if the daemon is missing), so two loops can never run on one Pi.
+    """
+    lock_fd = acquire_heartbeat_lock(lock_path)
+    if lock_fd is None:
+        try:
+            log_autonomy(db_fn, "heartbeat", "SKIPPED", "another mind loop holds the heartbeat lock")
+        except Exception:
+            pass
+        return None
+
     def _loop():
-        time.sleep(8)
-        while True:
-            try:
-                run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=containers_fn, api_key_fn=api_key_fn, ntfy_fn=ntfy_fn, version=version)
-            except Exception as e:
-                log_autonomy(db_fn, "heartbeat", "ERROR", str(e)[:200])
+        try:
+            time.sleep(8)
+            while True:
                 try:
-                    import error_log as _el
-                    _el.log_error(db_fn, "heartbeat", e)
-                except Exception:
-                    pass
-            time.sleep(interval_sec)
+                    run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=containers_fn, api_key_fn=api_key_fn,
+                                       ntfy_fn=ntfy_fn, version=version, tool_runner_fn=tool_runner_fn,
+                                       tool_schemas_fn=tool_schemas_fn, tool_text_fn=tool_text_fn)
+                except Exception as e:
+                    log_autonomy(db_fn, "heartbeat", "ERROR", str(e)[:200])
+                    try:
+                        import error_log as _el
+                        _el.log_error(db_fn, "heartbeat", e)
+                    except Exception:
+                        pass
+                time.sleep(interval_sec)
+        finally:
+            try:
+                os.close(lock_fd)
+            except Exception:
+                pass
     th = threading.Thread(target=_loop, name="gracie-heartbeat", daemon=True)
     th.start()
     return th

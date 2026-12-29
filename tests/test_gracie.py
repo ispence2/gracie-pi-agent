@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.4.0")
+        self.assertEqual(server.VERSION, "6.5.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.4.0")
+        self.assertEqual(res["ui_version"], "6.5.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -1737,6 +1737,152 @@ class TestGracieBugfixes(unittest.TestCase):
                 world_sim.push_event(dbf, "isaac", "Another note", 1)
                 autonomy.run_heartbeat_tick(dbf, lambda: settings, lambda: vitals)
                 self.assertEqual(calls, [])
+
+    def test_v650_mind_daemon_runs_alone_and_single_lock(self):
+        import subprocess, sys, sqlite3, fcntl, shutil, contextlib, json as _j, autonomy
+        with tempfile.TemporaryDirectory() as td:
+            dbp = os.path.join(td, "mind.db")
+            c = sqlite3.connect(dbp)
+            c.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            c.execute("INSERT INTO settings(key, value) VALUES('autonomy_mode', ?)", (_j.dumps("paused"),))
+            c.commit()
+            c.close()
+            lockp = os.path.join(td, "mind.lock")
+            env = dict(os.environ, GRACIE_DB_PATH=dbp, GRACIE_MIND_LOCK=lockp)
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "mind_daemon.py"), "--once"],
+                               env=env, capture_output=True, text=True, timeout=90, cwd=ROOT)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with contextlib.closing(sqlite3.connect(dbp)) as ch:
+                ch.row_factory = sqlite3.Row
+                state = {row["key"]: row["value"] for row in ch.execute("SELECT key, value FROM self_state")}
+                kinds = [row["kind"] for row in ch.execute("SELECT kind FROM autonomy_log ORDER BY id")]
+            self.assertEqual(state.get("mind_state"), "PAUSED")
+            self.assertIn("mind_daemon", kinds)
+            fd = os.open(lockp, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                r2 = subprocess.run([sys.executable, os.path.join(ROOT, "mind_daemon.py"), "--once"],
+                                    env=env, capture_output=True, text=True, timeout=90, cwd=ROOT)
+                self.assertEqual(r2.returncode, 3, r2.stdout + r2.stderr)
+                @contextlib.contextmanager
+                def dbf():
+                    conn = sqlite3.connect(dbp)
+                    conn.row_factory = sqlite3.Row
+                    try:
+                        yield conn
+                        conn.commit()
+                    finally:
+                        conn.close()
+                self.assertIsNone(autonomy.start_heartbeat_daemon(dbf, lambda: {"autonomy_mode": "paused"}, lambda: {},
+                                                                 lock_path=lockp))
+                with dbf() as ch:
+                    row = ch.execute("SELECT decision FROM autonomy_log WHERE kind='heartbeat' ORDER BY id DESC LIMIT 1").fetchone()
+                self.assertEqual(row["decision"], "SKIPPED")
+            finally:
+                os.close(fd)
+
+    def test_v650_autonomy_hands_restart_gate_and_full_catalog(self):
+        import unittest.mock as mock, autonomy
+        hooks = server.mind_tool_hooks()
+        names = {t["function"]["name"] for t in hooks["tool_schemas_fn"]()}
+        self.assertIn("restart_container", names)
+        self.assertIn("write_journal_entry", names)
+        self.assertIn("save_skill", names)
+        self.assertEqual(len(names), len(server.AGENT_TOOLS) + 1)
+        fake = {"name": "jellyfin", "seconds": 2, "status": "running"}
+        with mock.patch.object(server, "restart_container", return_value=fake) as rr:
+            blocked = server.run_agent_tool("restart_container", {"container": "jellyfin"}, {}, "check the apps")
+            self.assertFalse(blocked["ok"])
+            self.assertTrue(blocked.get("blocked"))
+            rr.assert_not_called()
+            ok = hooks["tool_runner_fn"]("restart_container", {"container": "jellyfin"}, {})
+            self.assertTrue(ok["ok"], ok)
+            self.assertEqual(ok["data"]["name"], "jellyfin")
+            rr.assert_called_once_with("jellyfin")
+        catalog = autonomy._tool_catalog_text(hooks["tool_schemas_fn"]())
+        for nm in ("restart_container", "write_journal_entry", "save_skill", "manage_lists", "run_python", "system_updates", "propose_to_builder"):
+            self.assertIn(nm, catalog)
+
+    def test_v650_wake_uses_hands_and_errors_come_back_next_wake(self):
+        import unittest.mock as mock, autonomy, world_sim, memory_mind, abilities
+        with tempfile.TemporaryDirectory() as td:
+            dbf = self._mkdb(td, "hands.db")
+            with dbf() as c:
+                c.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            autonomy.init_autonomy_db(dbf)
+            memory_mind.init_mind_db(dbf)
+            world_sim.init_world_db(dbf)
+            abilities.init_abilities_db(dbf)
+            schemas = [
+                {"type": "function", "function": {"name": "manage_lists", "description": "Manage lists", "parameters": {"type": "object", "properties": {"action": {"type": "string"}, "item": {"type": "string"}}, "required": ["action"]}}},
+                {"type": "function", "function": {"name": "write_journal_entry", "description": "Write journal", "parameters": {"type": "object", "properties": {"entry": {"type": "string"}}, "required": ["entry"]}}},
+            ]
+            real_calls = []
+
+            def fake_runner(name, args, settings):
+                real_calls.append((name, args))
+                if name == "manage_lists":
+                    return {"name": name, "args": args, "ok": True, "data": {"items": [{"item": "buy beans"}]}}
+                return {"name": name, "args": args, "ok": False, "error": "disk full in journal"}
+
+            prompts = []
+            replies = [
+                '{"tools":[{"name":"manage_lists","args":{"action":"add","item":"buy beans"}},{"name":"write_journal_entry","args":{"entry":"hello"}}]}',
+                '{"intention":{"what":"Rest on the couch","why":"I want to think over what happened","action":"rest","room":"couch","duration_min":5}}',
+                '{"tools":[{"name":"manage_lists","args":{"action":"list"}},{"name":"manage_lists","args":{"action":"list"}},{"name":"manage_lists","args":{"action":"list"}}]}',
+            ]
+
+            def fake_llm(prompt, settings, **kw):
+                prompts.append(prompt)
+                return replies[len(prompts) - 1], "mock"
+
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+                out1 = autonomy.run_agent_turn(dbf, {}, trigger="test", tool_runner_fn=fake_runner, tool_schemas_fn=lambda: schemas)
+                out2 = autonomy.run_agent_turn(dbf, {}, trigger="test", tool_runner_fn=fake_runner, tool_schemas_fn=lambda: schemas)
+            self.assertTrue(out1["ok"], out1)
+            self.assertEqual(out1["kind"], "tools")
+            self.assertIn("Your hands are yours", prompts[0])
+            self.assertIn("manage_lists(action*, item)", prompts[0])
+            self.assertIn("write_journal_entry(entry*)", prompts[0])
+            self.assertEqual([c[0] for c in real_calls[:2]], ["manage_lists", "write_journal_entry"])
+            self.assertIn("1 ok, 1 err", out1["detail"])
+            self.assertIn("What your hands did last wake", prompts[1])
+            self.assertIn("manage_lists: OK", prompts[1])
+            self.assertIn("write_journal_entry: ERROR", prompts[1])
+            self.assertIn("disk full in journal", prompts[1])
+            self.assertEqual(out2["kind"], "rest")
+            self.assertEqual(autonomy.get_state_all(dbf).get("last_tool_results"), [])
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+                out3 = autonomy.run_agent_turn(dbf, {}, trigger="test", tool_runner_fn=fake_runner, tool_schemas_fn=lambda: schemas)
+            self.assertEqual(len(real_calls), 4)
+            self.assertEqual(out3["kind"], "tools")
+            self.assertIn("(tool limit)", out3["detail"])
+            with dbf() as c:
+                tcl = [dict(r) for r in c.execute("SELECT decision, detail FROM autonomy_log WHERE kind='tool_call' ORDER BY id")]
+            self.assertGreaterEqual(len(tcl), 4)
+            self.assertTrue(any(r["decision"] == "ERROR" and "write_journal_entry" in r["detail"] for r in tcl))
+            audits = abilities.get_recent_audit(dbf, limit=20)
+            self.assertTrue(any(a["tool_name"] == "manage_lists" and a["ok"] == 1 for a in audits))
+            self.assertTrue(any(a["tool_name"] == "write_journal_entry" and a["ok"] == 0 for a in audits))
+
+    def test_v650_mind_service_and_update_guardrails(self):
+        import subprocess, shutil
+        unit = _src(ROOT, "deploy", "gracie-mind.service")
+        setup = _src(ROOT, "scripts", "setup-gracie-update.sh")
+        upd = _src(ROOT, "scripts", "gracie-update.sh")
+        for needle in ("ExecStart=/usr/bin/python3 -u <REPO_DIR>/mind_daemon.py", "Restart=always",
+                       "EnvironmentFile=-<REPO_DIR>/.env", "User=<USER>", "WorkingDirectory=<REPO_DIR>"):
+            self.assertIn(needle, unit)
+        for needle in ("gracie-mind.service", "MIND_SERVICE", 'enable --now "$MIND_SERVICE"',
+                       "restart $MIND_SERVICE", "visudo -cf"):
+            self.assertIn(needle, setup)
+        for needle in ("MIND_SERVICE", "mind_unit_loaded", "restart_mind", "mind_active", "test_gracie.py",
+                       "src.backup(dst)", "git reset --hard"):
+            self.assertIn(needle, upd)
+        if shutil.which("bash"):
+            for rel in ("scripts/gracie-update.sh", "scripts/setup-gracie-update.sh"):
+                r = subprocess.run(["bash", "-n", os.path.join(ROOT, rel)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, rel + ": " + r.stderr)
 
 
 class TestErrorReporting(unittest.TestCase):

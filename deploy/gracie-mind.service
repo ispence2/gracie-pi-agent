@@ -1,0 +1,19 @@
+[Unit]
+Description=Gracie - Mind Daemon (her own heartbeat and life loop)
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=<USER>
+Group=<USER>
+WorkingDirectory=<REPO_DIR>
+EnvironmentFile=-<REPO_DIR>/.env
+ExecStart=/usr/bin/python3 -u <REPO_DIR>/mind_daemon.py
+Restart=always
+RestartSec=5
+MemoryHigh=200M
+MemoryMax=350M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Gracie auto-update (Raspberry Pi).
 # Pulls the latest main branch from GitHub, runs the test suite, backs up the
-# SQLite database, restarts gracie.service, and rolls back if anything fails.
+# SQLite database, restarts gracie.service and her mind daemon, and rolls back
+# if anything fails.
 #
 # Installed and scheduled by scripts/setup-gracie-update.sh. Runs as the repo
 # owner. Needs sudo only for:
-#   systemctl restart gracie
-#   systemctl is-active gracie
+#   systemctl restart gracie / gracie-mind
+#   systemctl is-active
 set -uo pipefail
 
 REPO_DIR="${GRACIE_REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 SERVICE="${GRACIE_SERVICE:-gracie}"
+MIND_SERVICE="${GRACIE_MIND_SERVICE:-gracie-mind}"
 BRANCH="${GRACIE_BRANCH:-main}"
 RUN_TESTS="${GRACIE_UPDATE_TESTS:-1}"
 BACKUP_KEEP="${GRACIE_BACKUP_KEEP:-5}"
@@ -74,6 +76,9 @@ as_root() {
 }
 restart_service() { as_root "$SYSTEMCTL" restart "$SERVICE"; }
 service_active() { as_root "$SYSTEMCTL" is-active --quiet "$SERVICE"; }
+mind_unit_loaded() { [ "$("$SYSTEMCTL" show -p LoadState --value "$MIND_SERVICE" 2>/dev/null || true)" = "loaded" ]; }
+restart_mind() { as_root "$SYSTEMCTL" restart "$MIND_SERVICE"; }
+mind_active() { as_root "$SYSTEMCTL" is-active --quiet "$MIND_SERVICE"; }
 
 # Wait until the service is active and /api/health answers HTTP 200.
 healthy() {
@@ -168,18 +173,42 @@ if ! backup_db; then
   fail "database backup failed; rolled back and did not restart"
 fi
 
-# 4) Restart and confirm the app answers. Roll back on failure.
+# 4) Restart her mind daemon (when installed) and the app; confirm both. Roll back on failure.
+MIND_INSTALLED=0
+if mind_unit_loaded; then MIND_INSTALLED=1; fi
+if [ "$MIND_INSTALLED" = "1" ]; then
+  if ! restart_mind; then
+    rollback "$BEFORE"
+    fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
+  fi
+else
+  log "$MIND_SERVICE is not installed yet; $SERVICE inline fallback will cover until setup runs"
+fi
 if ! restart_service; then
   rollback "$BEFORE"
+  if [ "$MIND_INSTALLED" = "1" ]; then restart_mind || true; fi
   fail "could not restart $SERVICE (is the sudo rule installed?)"
 fi
 if ! healthy 15; then
   log "$SERVICE is not healthy after restart"
   report_error "new version did not start: $SERVICE not healthy after restart"
   rollback "$BEFORE"
+  if [ "$MIND_INSTALLED" = "1" ]; then restart_mind || true; fi
   restart_service || true
   healthy 10 || log "service is still unhealthy after rollback; check: journalctl -u $SERVICE -n 80"
   fail "new version did not start; rolled back"
 fi
+if [ "$MIND_INSTALLED" = "1" ] && ! mind_active; then
+  log "$MIND_SERVICE is not active after restart"
+  report_error "new version did not keep $MIND_SERVICE active"
+  rollback "$BEFORE"
+  restart_mind || true
+  restart_service || true
+  fail "$MIND_SERVICE is not active; rolled back"
+fi
 
-log "updated to $(git rev-parse --short HEAD); $SERVICE is active"
+if [ "$MIND_INSTALLED" = "1" ]; then
+  log "updated to $(git rev-parse --short HEAD); $SERVICE is active and $MIND_SERVICE is active"
+else
+  log "updated to $(git rev-parse --short HEAD); $SERVICE is active (inline heartbeat fallback)"
+fi
