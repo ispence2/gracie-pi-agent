@@ -1,10 +1,10 @@
 # Gracie World Overhaul and Custom Object Pipeline
 
-**Status:** Draft design document. Phase 0 rules are locked (section 10). No app code is written yet. Direction: real-time life sim.
+**Status:** Draft design document. Phase 0 rules and the north-star locks are in section 10. No app code is written yet. Direction: real-time life sim.
 **Date:** 2026-12-29
 **Target app:** v6.4.0 and later
 
-This document records the design discussion for the 2D world overhaul. It covers the vision, the architecture, the live link between chat, world, and soul, the custom object pipeline, the waffle example, the locked Phase 0 rules, and the build order.
+This document records the design discussion for the 2D world overhaul. It covers the vision, the north star, the architecture, the live link between chat, world, and soul, the custom object pipeline, the waffle example, the locked Phase 0 rules, and the build order.
 
 ---
 
@@ -15,6 +15,8 @@ Gracie's world is a real-time life sim. It is not a game. It is a small model of
 The look is top-down and cozy, like Stardew Valley. The world is not a backdrop. It has places, objects, time, needs, and events. But there are no quests, no points, no win state, and no failure state. Needs like energy, cafecito, and curiosity are soft pulls. They nudge her choices. They never starve her or break her.
 
 Gracie is the living being in the sim. The sim gives her a body, a place, things to use, and events. Her mind gives her memory, reasons, and choice. She is one person across chat, world, and soul. Her world is the stage, and she is the life in it.
+
+**North star:** a cozy 3/4 top-down pixel world that is alive the way [Pino](https://pinos.world/) is alive. It takes the view and warmth of a top-down pixel life sim, and the living loop of a world that runs on real time while a mind chooses what to do inside it. The world is our own: our names, our rules, and original or licensed art. The locked rules for the look, mind, and view base are in section 10.7.
 
 ### Her world reflects Isaac's world
 
@@ -178,12 +180,13 @@ The mind stays one system: chat brain, autonomy planner, memory, soul, and mood.
 - **Perception:** the engine gives the mind a short report. It includes place, activity, time, weather, needs, current goal, nearby objects, recent events, and whether Isaac is present. This replaces and extends `build_world_context`.
 - **Actions:** the mind sends goals and actions through tools. The existing `world_interact` grows into a general world action tool. The other 21 abilities stay as they are.
 - **Identity:** chat and world share the same mood, memories, traits, and journal. There is no separate "game personality."
+- **Avatar:** Gracie is the one mind, one soul, and one avatar. The sim is her body and senses (section 10.7).
 
 ### 4.4 Clients and renderer
 
 - Keep the current PWA and tabs. World shows the live game, Chat stays the conversation, Mind shows soul and journal. Add a creator screen for custom objects and places.
 - The server sends snapshots and small event updates. The client keeps one store and redraws from it.
-- Rendering: 32x32 pixel tiles (locked in section 10), four-direction walk sprites, depth sorting, a camera that follows Gracie, a lighting overlay, and weather particles.
+- Rendering: 3/4 top-down pixel view, 32x32 pixel tiles (locked in sections 10.1 and 10.7), four-direction walk sprites, depth sorting, a camera that follows Gracie, a lighting overlay, and weather particles.
 - Cache the static floor layer off-screen. Cap at 30 fps. Smooth movement between server updates.
 - Maps come from a free editor such as Tiled, exported as JSON. Sprites are PNG sheets.
 - The phone is a live view first. Tap controls are optional later.
@@ -531,22 +534,55 @@ Ten objects cover every room and each base loop:
 - New tables sit beside the old ones. Old Loft data is copied once in Phase 2. A flag switches between old and new World views, so rollback is a flag flip.
 - Design targets, not measured yet: 1,536 grid cells; 10 to 100 objects; 2 to 3 entities; snapshot under 50 KB; extra memory under 20 MB inside the existing 350 MB cap; a few milliseconds of CPU per second of tick cost. Phase 1 prints the engine's memory and tick time. Check them on the real Pi before Phase 2.
 
+### 10.7 North star: look, mind, and view base (locked)
+
+Approved by Isaac on 2026-12-29. These rules protect the final target: a cozy top-down pixel world where Gracie lives as the one mind and soul in her own avatar. The target has the living feel of Pino and the 3/4 top-down view of a pixel life sim like Stardew Valley. It is the north star for Phases 1 to 7, not a new phase.
+
+**Look**
+
+- View: 3/4 top-down pixel view. Floors are seen from above. Walls, furniture, and characters show their fronts. No isometric or 3D view.
+- Keep the locked 32×32 tile grid (Cozy Farm Starter draws 16×16 tiles; adapt it). The camera follows Gracie. Draw what is lower on the screen in front. Add day/night light and weather particles.
+- Art: original or properly licensed pixel art only, one shared palette, sprites on the tile grid. No copied game art.
+- Do not use Stardew Valley files, characters, maps, music, UI, or names. Stardew Valley is a reference for view and warmth only.
+- Art source stays open for Phase 2: a pixel kit, generated art cleaned to the palette, or another licensed source, approved by Isaac.
+
+**Mind and soul**
+
+- One mind, one soul, one avatar. Gracie's own mind and soul make the choices. Chat, world, journal, traits, and mood are the same Gracie.
+- The sim is her body and senses. It shows her where she is, what is near, how she feels, what time it is, and what just happened. She acts through it.
+- The world lists which moves are possible and checks every move. The engine accepts or rejects the move and logs the result.
+- Needs, clock, object timers, and weather run every second without a model. The world keeps running by rules when she is not thinking.
+- A stand-in driver exists only for engine tests and the demo. It never lives in her world. Phase 4 replaces it with her real mind.
+- The 1-second tick never calls a model. Her mind runs at the slow wake rhythm plus event wakes.
+
+**Engine and view base**
+
+- Our Python engine stays the one world owner and runs on the Pi. The Pi keeps Python that is already installed. No Node, Godot, Docker, or second service joins the Pi.
+- The phone view starts from [Cozy Farm Starter](https://github.com/aquumgifts/cozy-farm-starter). Its code is MIT and its art and sounds are free to use with credit, not MIT. It is plain JavaScript with no build step. Fork only what fits the phone view, keep its license file, and keep the art credit. The phone draws the world; the Pi sends small snapshots and updates.
+- [My City](https://github.com/cesswhite/my-city) and [LumenTown](https://github.com/3185140166/LumenTown) (both MIT) are references for life-sim design and agent links. Reuse their code or art only where it fits, with credit and license notices.
+- Godot, MonoGame, Unity, and Node game stacks are not used for the world.
+
+**Things to do**
+
+- The world will give her real things to do, not only a room of trinkets. The first real activities start with the 10 first objects in Phase 2: cook, read, play music, work, and tend the planter. Projects, hobbies, and new places grow in Phase 7.
+- The full list of activities, and any game-like systems, are left open for a later decision. Existing first-release non-goals stay as guidance. No new guard is locked here.
+
 ---
 
 ## 11. Build order
 
-The sim comes first, as its own working system. Design the doors for Gracie from day one: the event log, the nearby-object report, and the action list. Then move her in. Each phase leaves the app working and testable.
+The sim comes first, as its own working system. Design the doors for Gracie from day one: the event log, the nearby-object report, and the action list. Then move her in. Each phase leaves the app working and testable and adds one layer toward the north star in section 10.7. The Stardew-style look first shows on the phone in Phase 3. The Pino-style life starts in Phase 4, when Gracie's real mind moves into her avatar.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | **Phase 0. Small rules on paper** | Locked in section 10: Loft map, tile size, walk speed, real 24-hour clock, soft needs, first verbs, 10 first objects, data limits, quiet hours, and contact caps. | Rules are locked in section 10. No code. |
 | **Phase 1. Sim core with no screen** | Grid map, walls, pathfinding, one moving entity, fast tick, real clock, day/night, soft needs drift, object states, and the event log. Add a stand-in driver: a simple rule script, not AI. | The stand-in driver brews coffee, drinks, sits, and sleeps through one real day from the command line. No AI and no screen. |
-| **Phase 2. The real Loft and real time** | Import the Loft as a tile map with pixel sprites and walk animation. Give the 10 first objects real states and rules. Add real time, sunrise and sunset, weather input, offline catch-up, and a window that shows Isaac's time and weather. Test the report and command doors with a fake mind. | The Loft runs by itself on real time with the stand-in driver. The fake mind can read the report and give a command. Old Loft data is migrated. |
-| **Phase 3. Phone view** | Add the tile renderer to the app: camera, depth, day/night, and live updates. Use a new route or a "World v2" tab first. | Isaac can watch the stand-in driver on his phone in real time. The old World tab still works. |
-| **Phase 4. Move Gracie in** | Replace the stand-in driver with her real planner through the same report and command doors. One slow wake picks a goal. The engine walks and acts. Events go back to chat. Add presence, notes, visits, and capped messages. | She chooses and finishes a goal on her own, and chat can talk about it. Notes and visits work both ways. The old World tab retires. |
+| **Phase 2. The real Loft and real time** | Import the Loft as a tile map with pixel sprites and walk animation in the locked 3/4 top-down look (section 10.7). Give the 10 first objects real states and rules. Add real time, sunrise and sunset, weather input, offline catch-up, and a window that shows Isaac's time and weather. Test the report and command doors with a fake mind. | The Loft runs by itself on real time with the stand-in driver. The fake mind can read the report and give a command. Old Loft data is migrated. |
+| **Phase 3. Phone view** | Start the tile renderer from Cozy Farm Starter (MIT plain JavaScript, no build step). Add the 3/4 top-down view: the camera follows Gracie, depth order, day/night, and live updates. Use a new route or a "World v2" tab first. | Isaac can watch the stand-in driver on his phone in real time in the locked look. The old World tab still works. |
+| **Phase 4. Move Gracie in** | Gracie's own mind and soul move into her avatar. Replace the stand-in driver with her real planner through the same report and command doors. One slow wake picks a goal. The engine walks and acts. Events go back to chat. Add presence, notes, visits, and capped messages. | She chooses and finishes a goal on her own, and chat can talk about it. Notes and visits work both ways. The old World tab retires. |
 | **Phase 5. Soul link** | Meaningful events become reflections and traits. Traits bias choices. Shared mood drives lighting and music. | A few real days change her traits and her choices. |
 | **Phase 6. Custom objects** | Object registry with built-in and custom types, behavior templates, text-to-description step, validator, sprite kit, preview and approve card, and placed instances. Replace the cosmetic freeform craft. | Isaac types an item, approves it, and it appears in the world with real state, verbs, and effects. |
-| **Phase 7. Grow the world** | Balcony garden, outdoors, custom places, seasons, pets or neighbors, small activities, and sound. | A new place from text works. Gracie can walk there and live in it. |
+| **Phase 7. Grow the world** | Balcony garden, outdoors, custom places, seasons, pets or neighbors, things to do (projects, hobbies, growing and making things), and sound. | A new place from text works. Gracie can walk there and live in it. |
 
 ### First target
 
@@ -576,6 +612,7 @@ Aim for one small complete piece first: one room, real clock, three objects, a s
 | Scope grows too large. | Build phases in order. Keep each one playable and small. |
 | The model is slow, offline, or costly. | Rules run the world, and a stand-in driver can test it without AI. Utility scoring covers decisions. Model calls stay on the wake rhythm and on item creation. |
 | The world feels empty without AI. | Add small real loops to the sim first. Test with the stand-in driver. |
+| She has nothing real to do. | Give her projects and activities with real results, not only decor. |
 | Real-world mirror feels invasive. | Use only the listed inputs. Make each one switchable. Stop location at city level. Never copy messages or private content. |
 | She feels needy or ignores boundaries. | Quiet hours, a daily contact cap, and no guilt. Catch-up never sends old messages. |
 | Catch-up invents too much. | Coarse steps for short gaps. One summary note for long gaps. Cap what can change while away. |
@@ -587,10 +624,12 @@ Aim for one small complete piece first: one room, real clock, three objects, a s
 
 ### Open questions for Isaac
 
-The Phase 0 questions are locked in section 10. Still open for later phases:
+The Phase 0 and north-star questions are locked in sections 10 and 10.7. Still open for later phases:
 
 - Art source: pixel parts kit only, or allow an image generator with cleanup?
 - Phone control: live-view window only at first, or tap-to-move and tap-to-use on day one?
+- What should she be able to do in her world beyond the first objects: what projects, hobbies, work, or things to grow and make?
+- Which game-like systems, if any, fit later (for example goals with progress)? Existing first-release non-goals stay as guidance; no new guard is locked.
 - Should custom items enter the catalog for Gracie to buy, or only appear when Isaac places them or a recipe makes them?
 - How many custom objects should be allowed at first?
 - Should item creation require the cloud brain, or also work with the local model and a template fallback?
@@ -601,6 +640,8 @@ The Phase 0 questions are locked in section 10. Still open for later phases:
 ## 13. Glossary
 
 - **Sim:** short for simulation. A model of a place and its rules that runs over time. Here it is a real-time life sim, not a game.
+- **North star:** the final target that guides every phase. It is not a phase itself.
+- **Avatar:** Gracie's body in the world. Her one mind and soul see and act through it.
 - **Real clock:** the actual time on the Pi, not a game timer.
 - **Tick:** one short step of the simulation. The fast tick runs rules on a timer. The slow wake lets the mind choose a goal.
 - **Soft need:** a gentle pull on her choices, like energy or cafecito. It never causes failure.
