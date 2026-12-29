@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.5.1";
+  var APP_VERSION = "6.5.2";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -3460,7 +3460,7 @@
     }
 
     // Live LED Update Marquee Wall Board (Gracie's #507 request!)
-    var updTxt = String((_wData && _wData.latest_update) || "v6.0.0 — Gracie's Living Apartment");
+    var updTxt = String((_wData && _wData.latest_update) || "Gracie's Loft — Live");
     ctx.fillStyle = "rgba(8,6,18,0.92)";
     ctx.strokeStyle = "rgba(139,92,246,0.55)";
     ctx.lineWidth = 1.2;

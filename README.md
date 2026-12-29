@@ -1,8 +1,8 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> **v6.5.1 — Her own mind.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a living 2D Loft apartment, her own always-on mind daemon, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
+> **v6.5.2 — Her own mind.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body: a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS.
 
-![Version](https://img.shields.io/badge/Version-6.5.1-7C3AED)
+![Version](https://img.shields.io/badge/Version-6.5.2-7C3AED)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)

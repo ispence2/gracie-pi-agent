@@ -645,7 +645,7 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
     return {"ok": True, "room": room, "activity": activity, "sparks": sparks}
 
 
-def interact(db_fn, action, payload=None, actor="isaac"):
+def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
     """Direct live 2D sim interaction (zero chat required) with strict 400 validation."""
     init_world_db(db_fn)
     p = payload if isinstance(payload, dict) else {}
@@ -1025,7 +1025,7 @@ def interact(db_fn, action, payload=None, actor="isaac"):
             sparks=?, now_playing=?, updated_at=datetime('now','localtime') WHERE id=1""",
             (room, tx, ty, activity, thought, lighting, music_on, energy, vibe, curiosity, cafecito, sparks, now_playing),
         )
-    return get_world_snapshot(db_fn), 200
+    return get_world_snapshot(db_fn, latest_update=latest_update), 200
 
 
 def award_sparks(db_fn, amount, reason="task", cooldown_sec=600):

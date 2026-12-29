@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.5.1")
+        self.assertEqual(server.VERSION, "6.5.2")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.5.1")
+        self.assertEqual(res["ui_version"], "6.5.2")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -1056,6 +1056,9 @@ class TestGracieV280(unittest.TestCase):
             self.assertNotIn("v6.2.0", ctx_live)
             snap = world_sim.get_world_snapshot(_db, latest_update="v6.0.0 — Test Marquee")
             self.assertEqual(snap["latest_update"], "v6.0.0 — Test Marquee")
+            res_live, code_live = world_sim.interact(_db, "drop_gift", {"name": "Marquee Test", "icon": "🧪"}, actor="isaac", latest_update="v6.0.0 — Test Marquee")
+            self.assertEqual(code_live, 200)
+            self.assertEqual(res_live["latest_update"], "v6.0.0 — Test Marquee")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "server.py")) as f:
             self.assertIn('path.startswith("/sprites/")', f.read())
@@ -1879,7 +1882,7 @@ class TestGracieBugfixes(unittest.TestCase):
         for needle in ("ExecStart=/usr/bin/python3 -u <REPO_DIR>/mind_daemon.py", "Restart=always",
                        "EnvironmentFile=-<REPO_DIR>/.env", "User=<USER>", "WorkingDirectory=<REPO_DIR>"):
             self.assertIn(needle, unit)
-        for needle in ("gracie-mind.service", "MIND_SERVICE", 'enable --now "$MIND_SERVICE"',
+        for needle in ("gracie-mind.service", "MIND_SERVICE", 'enable "$MIND_SERVICE"', 'restart "$MIND_SERVICE"',
                        "restart $MIND_SERVICE", "visudo -cf", "service_from_update_unit",
                        "shlex.split(raw)", "verified: the running app reports"):
             self.assertIn(needle, setup)
@@ -1908,6 +1911,7 @@ class TestGracieBugfixes(unittest.TestCase):
         self.assertIn("isNewerVersion(h.version, APP_VERSION)", js)
         self.assertIn("shortActivity", js)
         self.assertIn('b.className = "update-banner"', js)
+        self.assertNotIn("v6.0.0 — Gracie's Living Apartment", js)
         for needle in (".topbar .title-row{", ".presence-pill{", ".update-banner{", "#presenceText{"):
             self.assertIn(needle, css)
         # The old v6.2.0 LED board text must not leak into her prompt; the live update text is dynamic.
@@ -1915,7 +1919,8 @@ class TestGracieBugfixes(unittest.TestCase):
         self.assertIn('def build_world_context(db_fn, latest_update="")', ws)
         self.assertIn('"latest_update": latest_update or ""', ws)
         self.assertIn("latest_update=latest_update", mm)
-        self.assertIn("latest_update=LATEST_UPDATE", srv)
+        self.assertGreaterEqual(srv.count("latest_update=LATEST_UPDATE"), 2)
+        self.assertIn('def interact(db_fn, action, payload=None, actor="isaac", latest_update="")', ws)
         self.assertIn('var ub = $("#updateBanner"); if (ub) ub.remove();', js)
         if shutil.which("node"):
             m = re.search(r"function isNewerVersion\(a, b\) \{.*?\n  \}", js, re.S)
@@ -1936,6 +1941,9 @@ class TestGracieBugfixes(unittest.TestCase):
         self.assertIn("the running app reports v$LIVE_VERSION", setup)
         self.assertIn("app service '$SERVICE' is not installed", setup)
         self.assertIn("using active app service", setup)
+        self.assertIn("script_hash", setup)
+        self.assertIn("GRACIE_SETUP_REEXEC", setup)
+        self.assertIn("setup script changed after the merge", setup)
         # The updater must require the live version to match the repo, and repair a stale
         # server even when the checkout is already up to date.
         self.assertIn("expected_version", upd)
@@ -1956,6 +1964,43 @@ class TestGracieBugfixes(unittest.TestCase):
                 r = subprocess.run(["bash", "-c", cmd, "_", setup_path] + units, capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(r.stdout.split(), ["gabriel", "gabriel", "gabriel"])
+            # A broken old unit naming unloaded 'gracie' must fall back to the active 'gabriel' service.
+            with tempfile.TemporaryDirectory() as td:
+                unit_file = os.path.join(td, "gracie-update.service")
+                with open(unit_file, "w", encoding="utf-8") as f:
+                    f.write("[Service]\nEnvironment=GRACIE_SERVICE=gracie\n")
+                fake = os.path.join(td, "systemctl")
+                fake_src = '''#!/usr/bin/env python3
+import sys
+a = sys.argv[1:]
+UNIT = %r
+if len(a) >= 5 and a[0] == "show" and a[1] == "-p" and a[3] == "--value":
+    key, name = a[2], a[4]
+    if key == "FragmentPath" and name == "gracie-update.service":
+        print(UNIT)
+    elif key == "LoadState":
+        print("loaded" if name == "gabriel" else "not-found")
+    elif key == "ExecStart" and name == "gabriel":
+        print("{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -u /home/issy/homelab/gracie/server.py }")
+    elif key == "WorkingDirectory" and name == "gabriel":
+        print("/home/issy/homelab/gracie")
+    sys.exit(0)
+if a[:2] == ["is-active", "--quiet"]:
+    sys.exit(0 if a[2] == "gabriel" else 3)
+if a and a[0] == "list-units":
+    print("gracie-mind.service loaded active running mind")
+    print("gabriel.service loaded active running app")
+    sys.exit(0)
+sys.exit(0)
+''' % unit_file
+                with open(fake, "w", encoding="utf-8") as f:
+                    f.write(fake_src)
+                os.chmod(fake, 0o755)
+                funcs = ("unit_load_state", "unit_is_active", "unit_matches_repo", "service_from_update_unit", "detect_app_service")
+                cmd = "set -e; " + "; ".join('eval "$(sed -n \'/^%s() {/,/^}/p\' "$1")"' % fn for fn in funcs) + '; REPO_DIR=/home/issy/homelab/gracie; UNIT_DIR="$2"; SYSTEMCTL="$3"; SERVICE=""; say() { :; }; detect_app_service; printf "%s" "$SERVICE"'
+                r = subprocess.run(["bash", "-c", cmd, "_", setup_path, td, fake], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), "gabriel")
             # Run the real expected_version and healthy functions against a small local /api/health server.
             versions = {"v": "6.4.0"}
 
@@ -1977,7 +2022,7 @@ class TestGracieBugfixes(unittest.TestCase):
             try:
                 env = dict(os.environ, REPO_DIR=ROOT, HEALTH_URL="http://127.0.0.1:%d/api/health" % httpd.server_port)
                 cmd = 'eval "$(sed -n \'/^expected_version() {/,/^}/p\' "$1")"; eval "$(sed -n \'/^healthy() {/,/^}/p\' "$1")"; expected_version; service_active() { return 0; }; if healthy 1 "$2"; then echo MATCH; else echo STALE; fi'
-                r = subprocess.run(["bash", "-c", cmd, "_", upd_path, "6.5.1"], env=env, capture_output=True, text=True)
+                r = subprocess.run(["bash", "-c", cmd, "_", upd_path, server.VERSION], env=env, capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(r.stdout.split(), [server.VERSION, "STALE"])
                 versions["v"] = server.VERSION

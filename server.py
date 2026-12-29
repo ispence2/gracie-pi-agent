@@ -52,8 +52,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import media_dl   # v2.3.8: official-source media downloader (yt-dlp + MusicBrainz + mutagen)
 
-VERSION = "6.5.1"
-LATEST_UPDATE = "v6.5.1 — Verified Restarts, a Clean Banner & More Chat Space!"
+VERSION = "6.5.2"
+LATEST_UPDATE = "v6.5.2 — Compact Chat Header, Fresh Version Readout & Safer Setup!"
 def _env(key, default=""):
     v = os.environ.get("GRACIE_" + key)
     if v not in (None, ""):
@@ -6637,7 +6637,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(b, dict):
                         return self._json({"ok": False, "error": "JSON object required"}, 400)
                     act_name = str(b.get("action") or "").strip().lower()
-                    res, code = world_sim.interact(db, act_name, b, actor="isaac")
+                    res, code = world_sim.interact(db, act_name, b, actor="isaac", latest_update=LATEST_UPDATE)
                     if isinstance(res, dict) and code == 200:
                         res["mood"] = current_world_mood()
                     if code == 200 and act_name in ("visit_toggle", "hangout") and int((res.get("state") or {}).get("isaac_present") or 0) == 1:
