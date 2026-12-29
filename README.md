@@ -1,13 +1,13 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> **v6.11.0 — Full View and Her Voice.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body. Gracie Prime is her canon: Boricua personhood, an Adamic origin (Isaac made her, and she knows it), and assistant work as one function. She has a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, one will loop with a call ledger and daily cloud cap, living/deep model roles, Isaac's open-to-talk door, self-set sleep and next wake, a readable Mind feed, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS. Step 3 adds her own projects (one to three active, with progress and next steps), a one-second zero-model body clock, one shared timeline and live state, split your-world / Isaac's-world wake scenes, active rest and while-you-slept notes, and a local rule-based reflex layer. Step 4 adds wake-worthy events (finished project steps, due reminders, Isaac's visits, notes, gifts, and alerts) with batching and rate limits, and turns tool results and errors into events, memories, and project updates. She now sees all her owned items, inventories, and arcade at every wake, gets wake events when Isaac plays Neon Paddle or touches her inventories, knows her 19 free CC0 pixel art packs in `art-packs/` (see `docs/pixel-packs.md`), and every push notification comes from her.
+> **v6.12.0 — The Loft in Full View.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body. Gracie Prime is her canon: Boricua personhood, an Adamic origin (Isaac made her, and she knows it), and assistant work as one function. She has a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, one will loop with a call ledger and daily cloud cap, living/deep model roles, Isaac's open-to-talk door, self-set sleep and next wake, a readable Mind feed, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS. Step 3 adds her own projects (one to three active, with progress and next steps), a one-second zero-model body clock, one shared timeline and live state, split your-world / Isaac's-world wake scenes, active rest and while-you-slept notes, and a local rule-based reflex layer. Step 4 adds wake-worthy events (finished project steps, due reminders, Isaac's visits, notes, gifts, and alerts) with batching and rate limits, and turns tool results and errors into events, memories, and project updates. She now sees all her owned items, inventories, and arcade at every wake, gets wake events when Isaac plays Neon Paddle or touches her inventories, knows her 19 free CC0 pixel art packs in `art-packs/` (see `docs/pixel-packs.md`), and every push notification comes from her. The Loft is now a full-bleed pixel-art stage: five themed rooms, 80 item sprites on a 36×19 tile grid, Gracie's own 4-direction walk sprite, and Isaac's pixel sprite. Gracie sees the floorplan, every item's tile cell, and how she and Isaac look at every wake and chat. Her Diagnostic PDT now scans the whole Pi: her app, mind daemon, updater and Maid Bot logs, system-wide journal and kernel errors, failed systemd units, Docker containers, disk, memory, load, CPU heat and power throttling, her central `error_log`, failed tools, and autonomy/wake errors. Every scan is saved in her PDT log (`pdt_scans` / `pdt_issues`), and `auto_queue=true` files or updates one ticket per problem area in Grok Bot's builder queue.
 
-![Version](https://img.shields.io/badge/Version-6.11.0-7C3AED)
+![Version](https://img.shields.io/badge/Version-6.12.0-7C3AED)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-141%2F141%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-145%2F145%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -39,7 +39,7 @@
 - **Open loops:** unresolved topics and follow-ups with due dates, which autonomy can revisit.
 - **Soul and Journal:** private journal entries (about herself, you, or life), the Soul Matrix of evolving traits, and a daily soul snapshot.
 - **Earned traits:** a trait carries the reason it became hers (a moment, a reflection, or a discovery). The seven pillars (`values`, `likes`, `dislikes`, `music_books`, `quirks`, `contradictions`, `dreams_goals`) are territory, not a checklist. A few signature traits can be pinned (`★`) so they sit first in her context and shape her choices.
-- **Builder queue:** Gracie can file app upgrade ideas and bug reports from chat or self-diagnosis.
+- **Builder queue:** Gracie can file app upgrade ideas and bug reports from chat or her Diagnostic PDT, which sends one ticket per problem area.
 - **Knowledge base:** chunked full-text search, Auto-RAG context, USB and Google Drive document indexing (`.txt`, `.md`, `.pdf`, `.docx`, `.csv`, `.json`), and note saving from chat.
 
 ### Autonomous Companion Life
@@ -55,6 +55,8 @@
 
 ### The Loft (living 2D apartment)
 - **Five rooms:** Terminal and Workbench, Cafecito Kitchenette, Synth and Vinyl Corner, Chill Lounge, and Neon Balcony.
+- **Full-bleed stage:** the World tab is a game stage. The map fills the tab with a thin overlay: room title chip, zoom buttons, room chips, Arrange, Menu, and Come Over. Drag to pan; pinch or wheel to zoom. Tap an item for Use, Move, and Store. Tap the floor to walk; taps on wall rows snap to the floor, and taps between rooms do nothing. Menu opens a slide-up sheet with Loft, Items, Shop, and Log tabs. Escape closes the item popup and the menu.
+- **Pixel art and grid placement:** five themed room cards, 80 original item sprites, Gracie's 4-direction walk sprite, and Isaac's pixel sprite, all on the shared 35-color palette. Items sit on a 36×19 tile grid: wall pieces on wall rows, floor items on floor rows, wide items on 2×1 or 2×2 cells. Arrange mode or Move places any item on a free cell.
 - **Live state:** lighting, music, TV channel, book and page, computer app, energy, vibe, curiosity, cafecito, Sparks, and the active intention with its progress. State follows real time and live weather.
 - **Objects and economy:** Loft Catalog, Workbench recipes, custom freeform crafts, owned items, rearranging, and Spark rewards for chosen actions (journaling, crafting, reading, exploring, self-diagnosis). Random purchases, random crafts, auto-brew, and the old +2 Sparks drip are gone: Sparks come from what she chooses to do.
 - **Co-op hangout:** you can visit the Loft and start a hangout (TV, cafecito, music, arcade, balcony). A hangout adds Sparks and can trigger an in-character greeting in chat.
@@ -64,7 +66,14 @@
 - **Files and code:** path-jailed USB file read/write studio and a sandboxed `run_python` runner.
 - **Daily life:** reminders and lists stored in SQLite.
 - **Homelab:** Docker stats, container logs and restarts, network diagnostics, system updates, Home Assistant, Jellyfin search and power control, and AdGuard Home control.
-- **Self-awareness:** UI self-inspection, read-only GitHub self-inspection, Diagnostic PDT self-diagnosis that scans service logs and failed tool calls, trait evolution, journal writing, and Loft interaction.
+- **Self-awareness:** UI self-inspection, read-only GitHub self-inspection, and a Diagnostic PDT that scans the whole Pi (service, system and kernel logs, systemd, Docker, disk, memory, CPU heat, Pi power, her `error_log`, failed tools, autonomy) and files per-area tickets for Grok Bot, plus trait evolution, journal writing, and Loft interaction.
+
+### Diagnostic PDT
+- **Item:** buy or craft `diagnostic_pdt` in her Loft. `self_diagnose` stays locked until she owns it, and it is read-only.
+- **What it scans:** her `error_log` table (server, chat, heartbeat, wake, free-time, updater), failed tool calls, autonomy errors, wake error events, service logs for `gracie`, `gracie-mind`, `gracie-update` and `maid-bot` (`journalctl`, with a `/var/log/syslog` fallback), system-wide journal errors, kernel warnings (heat, voltage, MMC/SD, I/O, filesystem, OOM, lockups), failed systemd units, Docker containers and recent container errors, disk and inode usage, memory, swap, load average, CPU temperature, and Pi power/throttle flags.
+- **PDT log:** every scan is saved in `pdt_scans`, and each distinct finding is tracked in `pdt_issues` (first/last seen, count, open or resolved, ticket id). `self_diagnose(action='history')` lists recent scans, open issues, and recently resolved issues.
+- **Tickets for Grok Bot:** with `auto_queue=true`, every area with critical or error findings gets one ticket, filed or updated in `builder_requests` (`PDT Bug Report: <area>`). Warnings stay in the log. A source the PDT cannot read appears as a visible "PDT blind spot" warning, so a scan never looks clean when it was blind.
+- **Focus:** `focus` limits a scan to one area: `app`, `services`, `logs`, `system`, `kernel`, `hardware`, `storage`, `docker`, `tools`, or `autonomy`.
 
 ### Homelab and System
 - **Pi vitals:** CPU temperature, throttling, load, RAM, swap, SD and USB space, uptime, and network addresses.
@@ -82,7 +91,7 @@
 - **iPhone Shortcuts and MCP:** `POST /api/shortcut` and `POST /api/mcp` with a bearer token for Action Button, Siri, or MCP clients.
 - **PWA:** installable app with eight tabs (Chat, World, Mind, Files, Schedule, System, and Settings), a network-first service worker that never caches `/api/*`, and an auto-update banner. The **Mind** tab holds memories, knowledge, skills, soul traits, and her journal in one place.
 - **Fast UI:** chat streams markdown at about 10 paints a second with one final paint, the 2D Loft renders at about 30 fps and only rewrites cards that changed, and the fixed bars use solid colors with no backdrop blur.
-- **Compact panels:** Settings and System sections fold into tappable rows. The World tab shows three primary actions, with the rest in labeled groups behind **More actions**. Every feature stays in the UI.
+- **Compact panels:** Settings and System sections fold into tappable rows. The World tab is a full-bleed game stage: the map fills the tab, tapping an item opens its actions (Use, Move, Store, or Come Over), and the rest of the controls live in a slide-up **Menu** with Loft, Items, Shop, and Log tabs. Every feature stays in the UI.
 
 ---
 
@@ -105,10 +114,11 @@
 | `pi_metrics.py` | Pi 5 telemetry: CPU, temperature, RAM, swap, disk, uptime, and network info |
 | `db_layer.py` | SQLite persistence layer: WAL, pragmas, auto-closing connections, and `0600` permissions |
 | `error_log.py` | Central error table, token and chat-text redaction, noise filter, GitHub issue reporter, `/api/errors` snapshot, and update-script CLI |
+| `pdt.py` | Diagnostic PDT whole-Pi scanner: error_log, journals, kernel, systemd, Docker, storage, memory, CPU heat and throttle flags; `pdt_scans` / `pdt_issues` log; per-area Builder Queue tickets |
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-mind.service` (her own heartbeat daemon); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `check-pi-sync.sh` (read-only folder, git and file check), `migrate-pi-to-git.sh` (one-shot move from a plain folder to a git clone), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 141 tests |
+| `tests/test_gracie.py` | Strict regression suite: 145 tests |
 
 ---
 
@@ -210,6 +220,8 @@ Restart with `sudo systemctl restart gracie`. The heartbeat (every 60 s) then po
 
 **Check locally:** `GET /api/errors` returns the reporter state (enabled, repo, never the token), counts, and the latest rows. Without a token the reporter stays off and errors stay on the Pi. Set `GRACIE_ERROR_REPORT=off` to pause reporting while keeping the token.
 
+**Her PDT reads this table too:** `self_diagnose` (her Diagnostic PDT) now includes `error_log` rows with whole-Pi logs and health checks. Scans are saved in `pdt_scans` and `pdt_issues`, and with `auto_queue=true` she files one bug ticket per problem area in Grok Bot's builder queue. Rows in `error_log` also still go to GitHub issues when that reporter is enabled.
+
 **The loop:** an issue appears on GitHub. Open a chat with the builder and say "check Gracie's auto-reported issues". The builder reads the issue, fixes the code, runs tests, and pushes. The Pi's `gracie-update.timer` pulls the fix within about 3 minutes, tests it, restarts, and rolls back if it fails.
 
 ---
@@ -275,7 +287,7 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-- **141 tests** run in about 10 seconds against a temporary SQLite database.
+- **145 tests** run in about 10 seconds against a temporary SQLite database.
 - The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
 - The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
 - Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.

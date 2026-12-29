@@ -78,7 +78,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.11.0"
+VERSION = "6.12.0"
 LATEST_UPDATE = _readme_release(VERSION)
 
 def _env(key, default=""):

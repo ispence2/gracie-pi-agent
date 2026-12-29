@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var APP_VERSION = "6.11.0";
+  var APP_VERSION = "6.12.0";
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var BT = "\x60";
@@ -2128,6 +2128,7 @@
       if (state.threadsOpen) { closeThreads(); return; }
       if (!$("#mupSheet").classList.contains("hidden")) { closeMup(); return; }
       if (!$("#sheet").classList.contains("hidden")) { closeSheet(); return; }
+      if (state.tab === "world" && typeof wEscapeClose === "function" && wEscapeClose()) return;
       if (state.tab === "settings") { setTab(state.prevTab || "chat"); return; }
       return;
     }
@@ -3438,7 +3439,7 @@
     if (!_wSprites[key]) {
       var img = new Image();
       img.onerror = function () { _wSprites[key] = false; };
-      img.src = "/sprites/" + encodeURIComponent(key) + ".png";
+      img.src = "/sprites/" + encodeURIComponent(key) + ".png?v=" + encodeURIComponent(APP_VERSION);
       _wSprites[key] = img;
     }
     return null;
@@ -3454,7 +3455,7 @@
     cozy:     { glow: "rgba(244,114,182,0.20)", rim: "#f472b6", floor: "#191018" }
   };
 
-  var _wRipples = [], _wLastWander = 0, _wMicroDx = 0, _wMicroDy = 0;
+  var _wRipples = [], _wLastWander = 0, _wMicroDx = 0, _wMicroDy = 0, _wFace = "down", _wMoving = false, _wIFace = "down", _wIMoving = false;
   function worldInteract(action, extra, okMsg) {
     var stNow = _wData && _wData.state;
     if (action !== "visit_toggle" && !(stNow && stNow.isaac_present)) {
@@ -3464,7 +3465,7 @@
     var payload = Object.assign({ action: action }, extra || {});
     api("/api/world/interact", { method: "POST", body: payload }).then(function (d) {
       if (d && d.ok) {
-        _wData = d;
+        _wData = d; _wDrawList = null;
         _wLocalAt = Date.now();
         _wMicroDx = 0; _wMicroDy = 0;
         renderWorldCards();
@@ -3489,7 +3490,7 @@
         _wIx = d.state.isaac_x != null ? Number(d.state.isaac_x) : 62;
         _wIy = d.state.isaac_y != null ? Number(d.state.isaac_y) : 74;
       }
-      _wData = d;
+      _wData = d; _wDrawList = null;
       renderWorldCards();
     }).catch(function () { _wFetching = false; });
   }
@@ -3517,10 +3518,33 @@
         chip.innerHTML = "";
       }
     }
+    // World v3: cancel arrange mode when Isaac leaves; rebuild room zoom chips; sync the camera once.
+    if (!st.isaac_present && _wArrange.on) {
+      _wArrange.on = false; _wArrange.id = null; _wHover = null;
+      var stgEl = $("#worldCanvas");
+      if (stgEl && stgEl.parentElement) stgEl.parentElement.classList.remove("arranging");
+    }
+    if (_wArrange.on && _wArrange.id != null && !wSelectedItem()) _wArrange.id = null;
+    var arrBtn = $("#wArrangeBtn");
+    if (arrBtn) arrBtn.setAttribute("aria-pressed", _wArrange.on ? "true" : "false");
+    var chipsEl = $("#worldRoomChips");
+    if (chipsEl) {
+      var rmap = wRooms();
+      setWorldHtml(chipsEl, ROOM_ORDER.map(function (k) {
+        var g = rmap[k];
+        if (!g) return "";
+        return '<button type="button" class="loft-room-chip" data-room="' + esc(k) + '" aria-pressed="false" title="Zoom to ' + esc(g.label) + '">' + g.icon + " " + esc(g.label) + "</button>";
+      }).join(""));
+      wSyncChips();
+    }
+    var wcvInit = $("#worldCanvas");
+    if (!_wCam.init && wcvInit) { _wCam.init = true; wCamFocusRoom(wcvInit, st.room || "couch", true); wSyncChips(); }
     var hint = $("#worldHint");
-    if (hint) hint.textContent = st.isaac_present
-      ? "Tap the floor to walk as Isaac. Tap an item to use it. Gracie stays free."
-      : "Gracie is doing her own thing. Tap Come Over to step inside and use her stuff.";
+    if (hint) hint.textContent = !st.isaac_present
+      ? "Tap an item to see its actions. Tap Come Over to step inside."
+      : (_wArrange.on
+        ? (_wArrange.id != null ? "Tap a tile to place the item. Tap the item again to put it back." : "Tap an item to pick it up, then tap a tile to place it. Built-in fixtures stay put.")
+        : "Drag to pan. Pinch or use − / ＋ to zoom. Tap an item for actions. Tap the floor to walk.");
     var actCard = $("#worldActionsCard");
     if (actCard) {
       var locked = !st.isaac_present;
@@ -3548,6 +3572,13 @@
         });
       }
     }
+    var shopCard = $("#worldShopCard");
+    if (shopCard) {
+      shopCard.classList.toggle("loft-locked", !st.isaac_present);
+      shopCard.querySelectorAll("button, select, input").forEach(function (el) { el.disabled = !st.isaac_present; });
+    }
+    var sheetLock = $("#worldSheet");
+    if (sheetLock) sheetLock.classList.toggle("loft-locked", !st.isaac_present);
     var _fillPick = function (sel, opts, val, fallback) {
       if (!sel) return;
       var list = (opts && opts.length) ? opts : [fallback];
@@ -3621,7 +3652,8 @@
           var fnLbl = it.function_label || "";
           return '<div class="loft-item' + (usedBy ? ' in-use' : '') + '"><div class="loft-item-icon">' + esc(it.icon || "✨") + '</div><div class="loft-item-body"><div class="loft-item-title">' + esc(it.name || "Item") + '<span class="loft-room-tag">' + esc(it.room || "loft") + '</span>' + (fnLbl ? '<span class="loft-item-fn">' + esc(fnLbl) + '</span>' : '') + '</div>' +
             (it.note ? '<div class="loft-item-note">' + esc(it.note) + '</div>' : '') + (usedBy ? '<div class="loft-item-used">● ' + esc(usedBy) + '</div>' : '') + '</div>' +
-            (isaacHereNow ? '<button type="button" class="loft-item-use w-use-item" data-id="' + esc(it.id) + '" title="Use ' + esc(it.name || "item") + '" aria-label="Use ' + esc(it.name || "item") + '">Use</button>' +
+            (isaacHereNow ? '<button type="button" class="loft-item-move w-move-item" data-id="' + esc(it.id) + '" title="Move on the tile grid" aria-label="Move ' + esc(it.name || "item") + '">Move</button>' +
+            '<button type="button" class="loft-item-use w-use-item" data-id="' + esc(it.id) + '" title="Use ' + esc(it.name || "item") + '" aria-label="Use ' + esc(it.name || "item") + '">Use</button>' +
             '<button type="button" class="loft-item-store w-store-item" data-id="' + esc(it.id) + '" title="Store in inventory" aria-label="Store ' + esc(it.name || "item") + '">📦</button>' +
             '<button type="button" class="loft-item-rm w-rm-item" data-id="' + esc(it.id) + '" title="Tidy up" aria-label="Tidy up ' + esc(it.name || "item") + '">×</button>' : '') + '</div>';
         }).join("") : '<div class="loft-empty">No items yet.</div>') + '</div>');
@@ -3683,369 +3715,713 @@
           return '<div class="loft-log-row"><span class="loft-log-time">' + esc((l.created_at || "").slice(11, 16)) + '</span><span class="loft-log-actor' + aCls + '">' + esc(actor) + '</span><div class="loft-log-text">' + esc(l.detail) + '</div></div>';
         }).join("") : '<div class="loft-empty">Quiet in the loft so far.</div>') + '</div>');
     }
+    wRenderItemPop();
   }
 
+
+  // ---------- Loft world v2: zoomable 32px tile map, themed rooms, grid arrangement ----------
+  var W_PW = 1152, W_PH = 608, W_TILE = 32, W_TW = 36, W_TH = 19;
+  var ROOM_ORDER = ["desk", "cafecito", "balcony", "synth", "couch"];
+  var ROOM_GRID = {
+    desk:     { tx: 1,  ty: 2,  tw: 11, th: 7, wall_rows: 3, label: "Terminal & Workbench", icon: "🖥️", cx: 22, cy: 38 },
+    cafecito: { tx: 24, ty: 2,  tw: 11, th: 7, wall_rows: 3, label: "Cafecito Kitchenette", icon: "☕", cx: 78, cy: 36 },
+    balcony:  { tx: 16, ty: 1,  tw: 8,  th: 5, wall_rows: 2, label: "Neon Balcony", icon: "🌙", cx: 52, cy: 18 },
+    synth:    { tx: 1,  ty: 10, tw: 11, th: 7, wall_rows: 3, label: "Synth & Vinyl Corner", icon: "🎹", cx: 22, cy: 76 },
+    couch:    { tx: 14, ty: 10, tw: 20, th: 7, wall_rows: 3, label: "Chill Lounge", icon: "🛋️", cx: 54, cy: 74 }
+  };
+  var W_ZOOM_MIN = 0.4, W_ZOOM_MAX = 4.5;
+  var _wCam = { x: W_PW / 2, y: W_PH / 2, scale: 1, mode: "follow", room: "", init: false };
+  var _wArrange = { on: false, id: null };
+  var _wHover = null;
+  var _wPop = { id: null }, _wSheet = { open: false, pane: "loft" };
+
+  function wRooms() {
+    var out = {}, srv = (_wData && _wData.rooms) || {}, order = (_wData && _wData.grid && _wData.grid.order) || ROOM_ORDER;
+    order.forEach(function (k) {
+      var f = ROOM_GRID[k], r = srv[k] || {};
+      if (!f) return;
+      out[k] = {
+        key: k, tx: r.tx != null ? Number(r.tx) : f.tx, ty: r.ty != null ? Number(r.ty) : f.ty,
+        tw: r.tw != null ? Number(r.tw) : f.tw, th: r.th != null ? Number(r.th) : f.th,
+        wall_rows: r.wall_rows != null ? Number(r.wall_rows) : f.wall_rows,
+        label: r.label || f.label, icon: f.icon, cx: f.cx, cy: f.cy
+      };
+    });
+    return out;
+  }
+  function wItemRect(it) {
+    var gx = it.gx != null ? Number(it.gx) : Math.floor((Number(it.x) || 0) / 100 * W_PW / W_TILE);
+    var gy = it.gy != null ? Number(it.gy) : Math.floor((Number(it.y) || 0) / 100 * W_PH / W_TILE);
+    var fw = Math.max(1, Number(it.fw) || 1), fh = Math.max(1, Number(it.fh) || 1);
+    return { gx: gx, gy: gy, fw: fw, fh: fh, x: gx * W_TILE, y: gy * W_TILE, w: fw * W_TILE, h: fh * W_TILE };
+  }
+  function wRoomAtCell(gx, gy) {
+    var rooms = wRooms();
+    for (var i = 0; i < ROOM_ORDER.length; i++) {
+      var k = ROOM_ORDER[i], g = rooms[k];
+      if (g && gx >= g.tx && gx < g.tx + g.tw && gy >= g.ty && gy < g.ty + g.th) return k;
+    }
+    return "";
+  }
+  function wRoomAtPoint(wx, wy) {
+    var rooms = wRooms();
+    for (var i = 0; i < ROOM_ORDER.length; i++) {
+      var k = ROOM_ORDER[i], g = rooms[k];
+      if (g && wx >= g.tx * W_TILE && wx < (g.tx + g.tw) * W_TILE && wy >= g.ty * W_TILE && wy < (g.ty + g.th) * W_TILE) return g;
+    }
+    return null;
+  }
+  function wSelectedItem() {
+    if (!_wArrange.on || _wArrange.id == null) return null;
+    return ((_wData && _wData.items) || []).filter(function (x) { return Number(x.id) === _wArrange.id; })[0] || null;
+  }
+  // Items with their tile rects, sorted back to front. Rebuilt only when new loft data arrives.
+  var _wDrawList = null;
+  function wDrawItems() {
+    if (_wDrawList) return _wDrawList;
+    var arr = ((_wData && _wData.items) || []).map(function (it) { return { it: it, r: wItemRect(it) }; });
+    arr.sort(function (a, b) {
+      return (a.r.gy + a.r.fh) - (b.r.gy + b.r.fh) || a.r.gy - b.r.gy || a.r.gx - b.r.gx;
+    });
+    _wDrawList = arr;
+    return arr;
+  }
+  function wCellFromPoint(wx, wy, fw, fh) {
+    var ox = ((fw || 1) - 1) * W_TILE / 2, oy = ((fh || 1) - 1) * W_TILE / 2;
+    return { gx: Math.floor((wx - ox) / W_TILE), gy: Math.floor((wy - oy) / W_TILE) };
+  }
+  // Client-side copy of the server grid rules: same room, wall/floor row, footprint in bounds, no overlap.
+  function wCellCheck(item, gx, gy) {
+    var rooms = wRooms(), key = wRoomAtCell(gx, gy);
+    if (!key) return { ok: false, error: "That spot is outside every room." };
+    var g = rooms[key], r = wItemRect(item), wall = item.mount === "wall";
+    for (var dy = 0; dy < r.fh; dy++) {
+      for (var dx = 0; dx < r.fw; dx++) {
+        var cx = gx + dx, cy = gy + dy;
+        if (cx < g.tx || cx >= g.tx + g.tw || cy < g.ty || cy >= g.ty + g.th) return { ok: false, error: "It needs more room there." };
+        var row = cy - g.ty, isWall = row < g.wall_rows;
+        if (wall && !isWall) return { ok: false, error: "Wall pieces only go on the wall rows." };
+        if (!wall && isWall) return { ok: false, error: "Floor items only go on the floor rows." };
+        var others = (_wData && _wData.items) || [];
+        for (var i = 0; i < others.length; i++) {
+          var o = others[i];
+          if (Number(o.id) === Number(item.id)) continue;
+          var or = wItemRect(o);
+          if (cx >= or.gx && cx < or.gx + or.fw && cy >= or.gy && cy < or.gy + or.fh) return { ok: false, error: "That cell is already taken." };
+        }
+      }
+    }
+    return { ok: true, error: "" };
+  }
+  function wCvW(cv) { return Math.max(120, Math.round(cv.clientWidth || 960)); }
+  function wCvH(cv) { return Math.max(120, Math.round(cv.clientHeight || 640)); }
+  // Full-bleed stage: the backing store follows the CSS size times DPR, so drawing stays crisp and 1 unit = 1 CSS px.
+  function wCanvasSize(cv) {
+    var cw = wCvW(cv), ch = wCvH(cv), dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    var bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
+    if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+    return { W: cw, H: ch, dpr: cv.width / cw };
+  }
+  function wFitScale(cv) { return Math.min(wCvW(cv) / W_PW, wCvH(cv) / W_PH); }
+  function wScreenToWorld(cv, sx, sy) {
+    var s = _wCam.scale, cw = wCvW(cv), ch = wCvH(cv);
+    return { x: (sx - cw / 2) / s + _wCam.x, y: (sy - ch / 2) / s + _wCam.y };
+  }
+  // Visible map band between the top HUD and the bottom controls, in canvas px.
+  var _wBandKey = "", _wBandCv = null, _wBandVal = null;
+  function wBandKey(cv, ch) {
+    var st = (_wData && _wData.state) || {};
+    return wCvW(cv) + "x" + ch + "|" + (_wSheet.open ? 1 : 0) + "|" + (_wArrange.on ? 1 : 0) + "|" + (_wPop.id != null ? 1 : 0) + "|" + (st.isaac_present ? 1 : 0);
+  }
+  function wHudBand(cv) {
+    var ch = wCvH(cv), key = wBandKey(cv, ch);
+    if (_wBandVal && _wBandCv === cv && _wBandKey === key) return _wBandVal;
+    var top = 92, bot = 168;
+    var te = document.querySelector(".world-top"), be = document.querySelector(".world-bottom");
+    if (te && te.offsetHeight) top = Math.max(56, Math.min(140, te.offsetHeight - 12));
+    if (be && be.offsetHeight) bot = Math.max(80, Math.min(ch * 0.42, be.offsetHeight - 18));
+    var availH = Math.max(180, ch - top - bot);
+    _wBandVal = { top: top, bottom: bot, availH: availH, offsetY: top + availH / 2 - ch / 2 };
+    _wBandKey = key; _wBandCv = cv;
+    return _wBandVal;
+  }
+  function wClampCam(cv) {
+    var fit = wFitScale(cv);
+    _wCam.scale = Math.max(fit, Math.min(W_ZOOM_MAX, _wCam.scale || fit));
+    var s = _wCam.scale, cw = wCvW(cv), ch = wCvH(cv), vw = cw / s, vh = ch / s;
+    if (vw >= W_PW) _wCam.x = Math.max(W_PW - vw / 2, Math.min(vw / 2, _wCam.x));
+    else _wCam.x = Math.max(vw / 2, Math.min(W_PW - vw / 2, _wCam.x));
+    // When the whole world height fits, the map may slide up behind the top HUD so rooms stay above the bottom controls.
+    if (vh >= W_PH) _wCam.y = Math.max(W_PH - vh / 2, Math.min(vh / 2 + 96 / s, _wCam.y));
+    else _wCam.y = Math.max(vh / 2, Math.min(W_PH - vh / 2, _wCam.y));
+  }
+  function wCamFocusRoom(cv, key, follow, centerX, centerY) {
+    var g = wRooms()[key] || ROOM_GRID[key];
+    if (!cv || !g) return;
+    var cw = wCvW(cv), ch = wCvH(cv), band = wHudBand(cv);
+    var fitW = (cw - 12) / (g.tw * W_TILE), fitH = band.availH / (g.th * W_TILE);
+    var sc = Math.min(fitW, fitH);
+    if (sc < 0.95) sc = Math.min(0.95, fitH);   // keep tiles readable on tall phone screens
+    sc = Math.max(wFitScale(cv), Math.min(2.6, sc));
+    var halfW = cw / (2 * sc), halfH = band.availH / (2 * sc);
+    var rx0 = g.tx * W_TILE, ry0 = g.ty * W_TILE, rx1 = rx0 + g.tw * W_TILE, ry1 = ry0 + g.th * W_TILE;
+    var wideX = (rx1 - rx0) > 2 * halfW, wideY = (ry1 - ry0) > 2 * halfH;
+    var cx = (rx0 + rx1) / 2, cy = (ry0 + ry1) / 2;
+    if (wideX) {
+      if (centerX != null) cx = centerX;
+      else if (follow) cx = (_wGx / 100) * W_PW;
+      cx = Math.max(rx0 + halfW, Math.min(rx1 - halfW, cx));
+    }
+    if (wideY) {
+      if (centerY != null) cy = centerY;
+      else if (follow) cy = (_wGy / 100) * W_PH;
+      cy = Math.max(ry0 + halfH, Math.min(ry1 - halfH, cy));
+    }
+    _wCam.scale = sc;
+    _wCam.x = cx;
+    _wCam.y = cy - band.offsetY / sc;
+    _wCam.mode = follow ? "follow" : "focus";
+    _wCam.room = key;
+    _wCam.w = cw; _wCam.h = ch;
+    wClampCam(cv);
+  }
+  function wZoomFit(cv) {
+    _wCam.scale = wFitScale(cv);
+    _wCam.x = W_PW / 2;
+    _wCam.y = W_PH / 2 - wHudBand(cv).offsetY / _wCam.scale;
+    _wCam.mode = "whole"; _wCam.room = "";
+    _wCam.w = wCvW(cv); _wCam.h = wCvH(cv);
+    wClampCam(cv);
+  }
+  function wZoomBy(cv, factor, sx, sy) {
+    var cw = wCvW(cv), ch = wCvH(cv);
+    if (sx == null) { sx = cw / 2; sy = ch / 2; }
+    var before = wScreenToWorld(cv, sx, sy);
+    var ns = Math.max(wFitScale(cv), Math.min(W_ZOOM_MAX, _wCam.scale * factor));
+    _wCam.scale = ns;
+    _wCam.x = before.x - (sx - cw / 2) / ns;
+    _wCam.y = before.y - (sy - ch / 2) / ns;
+    _wCam.mode = "free"; _wCam.room = "";
+    wClampCam(cv);
+    wSyncChips();
+  }
+  function wSyncChips() {
+    var box = $("#worldRoomChips");
+    if (!box) return;
+    var on = (_wCam.mode === "follow" || _wCam.mode === "focus") ? _wCam.room : "";
+    box.querySelectorAll(".loft-room-chip").forEach(function (ch) {
+      var act = ch.getAttribute("data-room") === on;
+      ch.classList.toggle("on", act);
+      ch.setAttribute("aria-pressed", act ? "true" : "false");
+    });
+    // Title chip names the room in view; whole / free views fall back to Gracie's room.
+    var rt = $("#worldRoomTitle");
+    if (rt) {
+      var rms = wRooms(), viewKey = (_wCam.mode === "focus" || _wCam.mode === "follow") ? on : ((_wData && _wData.state && _wData.state.room) || on);
+      var lbl = (rms[viewKey] && rms[viewKey].label) || (ROOM_GRID[viewKey] && ROOM_GRID[viewKey].label);
+      if (lbl) rt.textContent = lbl;
+    }
+  }
+  function wSheetSet(open) {
+    var sheet = $("#worldSheet"), wrap = $("#worldWrap"), btn = $("#wBtnMenu");
+    _wSheet.open = !!open;
+    if (sheet) sheet.classList.toggle("hidden", !_wSheet.open);
+    if (wrap) wrap.classList.toggle("sheet-open", _wSheet.open);
+    if (btn) {
+      btn.setAttribute("aria-expanded", _wSheet.open ? "true" : "false");
+      btn.textContent = _wSheet.open ? "✕ Close" : "☰ Menu";
+    }
+    if (_wSheet.open) { _wPop.id = null; wRenderItemPop(); }
+  }
+  function wPopClose() { _wPop.id = null; wRenderItemPop(); }
+  function wEscapeClose() {
+    if (_wSheet.open) { wSheetSet(false); return true; }
+    if (_wPop.id != null) { wPopClose(); return true; }
+    return false;
+  }
+  function wRenderItemPop() {
+    var el = $("#worldItemPop"), wrap = $("#worldWrap");
+    if (!el) return;
+    var st = (_wData && _wData.state) || {};
+    var it = _wPop.id != null ? ((_wData && _wData.items) || []).filter(function (x) { return Number(x.id) === Number(_wPop.id); })[0] : null;
+    if (!it || _wSheet.open || _wArrange.on) {
+      if (_wPop.id != null && !it) _wPop.id = null;
+      el.classList.add("hidden"); el.innerHTML = "";
+      if (wrap) wrap.classList.remove("pop-open");
+      return;
+    }
+    var present = !!st.isaac_present;
+    var g = wRooms()[it.room] || ROOM_GRID[it.room] || {};
+    var usedBy = it.used_by === "both" ? "Gracie & Isaac are here" : (it.used_by === "gracie" ? "Gracie is using it" : (it.used_by === "isaac" ? "Isaac is using it" : ""));
+    var fnLbl = it.function_label || "Use";
+    var html = '<div class="world-pop-head"><span class="world-pop-ic">' + esc(it.icon || "✨") + '</span><div class="world-pop-title"><b>' + esc(it.name || "Item") + '</b><small>' + esc((g.icon || "") + " " + (g.label || it.room || "Loft")) + (it.function_label ? " · " + esc(it.function_label) : "") + '</small></div><button type="button" class="world-pop-x" data-pop="close" aria-label="Close item actions">✕</button></div>';
+    if (usedBy) html += '<div class="loft-item-used world-pop-used">● ' + esc(usedBy) + '</div>';
+    if (!present) {
+      html += '<div class="world-pop-note">Step inside to use it or move it.</div><div class="world-pop-btns"><button type="button" class="world-pop-btn primary" data-pop="visit">🚪 Come Over</button></div>';
+    } else {
+      html += '<div class="world-pop-btns"><button type="button" class="world-pop-btn primary" data-pop="use">' + esc(fnLbl) + '</button><button type="button" class="world-pop-btn" data-pop="move">Move</button><button type="button" class="world-pop-btn" data-pop="store">📦 Store</button></div>';
+    }
+    el.innerHTML = html;
+    el.classList.remove("hidden");
+    if (wrap) wrap.classList.add("pop-open");
+  }
+  function wArrangeSet(on, pickId) {
+    var st = (_wData && _wData.state) || {};
+    if (on && !st.isaac_present) { toast("Tap Come Over to step inside first."); return; }
+    _wArrange.on = !!on;
+    _wArrange.id = (on && pickId != null) ? Number(pickId) : null;
+    if (!on) _wHover = null;
+    if (on) { wPopClose(); if (_wSheet.open) wSheetSet(false); }
+    var btn = $("#wArrangeBtn");
+    if (btn) btn.setAttribute("aria-pressed", on ? "true" : "false");
+    var cv = $("#worldCanvas");
+    if (cv && cv.parentElement) cv.parentElement.classList.toggle("arranging", !!on);
+    if (on && _wArrange.id != null && cv) {
+      var it = wSelectedItem();
+      if (it && it.room) {
+        var r = wItemRect(it);
+        wCamFocusRoom(cv, it.room, false, (r.gx + r.fw / 2) * W_TILE, (r.gy + r.fh / 2) * W_TILE);
+        wSyncChips();
+      }
+    }
+    renderWorldCards();
+  }
+  function wMoveItem(id, gx, gy, name) {
+    api("/api/world/interact", { method: "POST", body: { action: "move_item", id: id, gx: gx, gy: gy } }).then(function (d) {
+      if (d && d.ok) {
+        _wData = d; _wDrawList = null; _wLocalAt = Date.now(); _wMicroDx = 0; _wMicroDy = 0;
+        _wArrange.id = null;
+        renderWorldCards();
+        toast("Moved " + (name || "item") + ".");
+        window.setTimeout(fetchWorld, 1800);
+      }
+    }).catch(function (e) { toast(e && e.message ? e.message : "Could not move that item."); });
+  }
+  function wTapArrange(cv, wx, wy) {
+    var st = (_wData && _wData.state) || {};
+    if (!st.isaac_present) { toast("Tap Come Over to step inside first."); return; }
+    var sel = wSelectedItem();
+    var c = wCellFromPoint(wx, wy, sel ? (sel.fw || 1) : 1, sel ? (sel.fh || 1) : 1);
+    var items = ((_wData && _wData.items) || []).slice().sort(function (a, b) {
+      var ra = wItemRect(a), rb = wItemRect(b);
+      return (rb.gy + rb.fh) - (ra.gy + ra.fh);
+    });
+    var hit = null;
+    for (var i = 0; i < items.length; i++) {
+      var r = wItemRect(items[i]);
+      if (c.gx >= r.gx && c.gx < r.gx + r.fw && c.gy >= r.gy && c.gy < r.gy + r.fh) { hit = items[i]; break; }
+    }
+    if (!sel) {
+      if (!hit) { toast("Tap an item to pick it up."); return; }
+      if (hit.movable === false) { toast("That piece is fixed in place."); return; }
+      _wArrange.id = Number(hit.id);
+      renderWorldCards();
+      toast("Picked " + (hit.name || "item") + ". Tap a tile to place it.");
+      return;
+    }
+    if (hit && Number(hit.id) === Number(sel.id)) {
+      _wArrange.id = null; renderWorldCards(); toast("Put it back down."); return;
+    }
+    var chk = wCellCheck(sel, c.gx, c.gy);
+    if (!chk.ok) { toast(chk.error); return; }
+    wMoveItem(Number(sel.id), c.gx, c.gy, sel.name || "item");
+  }
   function drawWorldFrame(ts) {
     if (!_wActive) { _wRaf = 0; return; }
     _wRaf = requestAnimationFrame(drawWorldFrame);
     if (document.hidden) return;
     ts = ts || 0;
-    if (ts - _wLastDraw < 31) return;   // v6.3.0: cap the loft loop at ~30 fps to save phone paint work
+    if (ts - _wLastDraw < 31) return;   // cap the loft loop at ~30 fps to save phone paint work
     _wLastDraw = ts;
     var cv = $("#worldCanvas");
     if (!cv || !cv.getContext) { cancelAnimationFrame(_wRaf); _wRaf = 0; return; }
-    var ctx = cv.getContext("2d"), W = cv.width, H = cv.height, t = ts * 0.001;
+    var ctx = cv.getContext("2d"), t = ts * 0.001, sz = wCanvasSize(cv), W = sz.W, H = sz.H, dpr = sz.dpr;
     var st = (_wData && _wData.state) || { target_x: 54, target_y: 74, lighting: "violet", music_on: 1, thought: "Loading loft…", room: "couch" };
     var pal = _wLighting[st.lighting] || _wLighting.violet;
     var sky = (_wData && _wData.sky) || "night";
+    var wxCond = (_wData && _wData.weather && _wData.weather.cond) || "clear";
+    var rooms = wRooms();
+
+    // Camera: start zoomed on Gracie's active room; follow her room unless the user panned or zoomed.
+    if (!_wCam.init) { _wCam.init = true; wCamFocusRoom(cv, st.room || "couch", true); wSyncChips(); }
+    if (_wCam.mode === "follow" && !_wArrange.on && rooms[st.room] && _wCam.room !== st.room) { wCamFocusRoom(cv, st.room, true); wSyncChips(); }
+    wClampCam(cv);
 
     if (t - _wLastWander > 5.5) {
       _wLastWander = t;
-      _wMicroDx = (Math.random() - 0.5) * 8;
-      _wMicroDy = (Math.random() - 0.5) * 5;
+      _wMicroDx = (Math.random() - 0.5) * 5;
+      _wMicroDy = (Math.random() - 0.5) * 3;
     }
-    var tx = Math.max(10, Math.min(90, (Number(st.target_x) || 54) + _wMicroDx));
-    var ty = Math.max(16, Math.min(86, (Number(st.target_y) || 74) + _wMicroDy));
+    var tx = Math.max(6, Math.min(94, (Number(st.target_x) || 54) + _wMicroDx));
+    var ty = Math.max(10, Math.min(90, (Number(st.target_y) || 74) + _wMicroDy));
+    var wMdx = tx - _wGx, wMdy = ty - _wGy;
+    _wMoving = Math.abs(wMdx) + Math.abs(wMdy) > 0.2;
+    if (_wMoving) {
+      if (Math.abs(wMdx) > Math.abs(wMdy) * 0.9) _wFace = wMdx < 0 ? "left" : "right";
+      else _wFace = wMdy < 0 ? "up" : "down";
+    }
     _wGx += (tx - _wGx) * 0.045;
     _wGy += (ty - _wGy) * 0.045;
+    var gxPx = (_wGx / 100) * W_PW, gyPx = (_wGy / 100) * W_PH;
 
-    ctx.fillStyle = pal.floor;
+    // Full-bleed stage: refit when the stage size changes (first paint, rotation, resize).
+    if (_wCam.w !== W || _wCam.h !== H) {
+      _wCam.w = W; _wCam.h = H;
+      if (!_wCam.init || _wCam.mode === "follow" || _wCam.mode === "focus") wCamFocusRoom(cv, _wCam.room || st.room || "couch", _wCam.mode === "follow");
+      else if (_wCam.mode === "whole") wZoomFit(cv);
+      else wClampCam(cv);
+    } else if (_wCam.mode === "follow" && !_wArrange.on && rooms[st.room]) {
+      // Cropped room (wide lounge on a tall phone): keep Gracie in view while she walks.
+      var fg = rooms[st.room], fs = _wCam.scale, fband = wHudBand(cv), fhw = W / (2 * fs), fhh = fband.availH / (2 * fs);
+      var fx0 = fg.tx * W_TILE, fy0 = fg.ty * W_TILE, fx1 = fx0 + fg.tw * W_TILE, fy1 = fy0 + fg.th * W_TILE;
+      if (fx1 - fx0 > 2 * fhw) _wCam.x += (Math.max(fx0 + fhw, Math.min(fx1 - fhw, gxPx)) - _wCam.x) * 0.07;
+      if (fy1 - fy0 > 2 * fhh) {
+        var fty = Math.max(fy0 + fhh, Math.min(fy1 - fhh, gyPx)) - fband.offsetY / fs;
+        _wCam.y += (fty - _wCam.y) * 0.07;
+      }
+      wClampCam(cv);
+    }
+    var s = _wCam.scale, camX = _wCam.x, camY = _wCam.y;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#07070f";
     ctx.fillRect(0, 0, W, H);
-    ctx.strokeStyle = "rgba(255,255,255,0.035)";
-    ctx.lineWidth = 1;
-    for (var gx = 40; gx < W; gx += 40) { ctx.beginPath(); ctx.moveTo(gx, 96); ctx.lineTo(gx, H); ctx.stroke(); }
-    for (var gy = 100; gy < H; gy += 40) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
-
-    var grad = ctx.createLinearGradient(0, 0, 0, 96);
-    if (sky === "day") { grad.addColorStop(0, "#1d4ed8"); grad.addColorStop(1, "#60a5fa"); }
-    else if (sky === "sunset") { grad.addColorStop(0, "#4c1d95"); grad.addColorStop(0.6, "#db2777"); grad.addColorStop(1, "#f59e0b"); }
-    else if (sky === "dawn") { grad.addColorStop(0, "#1e1b4b"); grad.addColorStop(1, "#fb7185"); }
-    else { grad.addColorStop(0, "#050714"); grad.addColorStop(1, "#1e1b4b"); }
-    ctx.fillStyle = grad;
-    ctx.fillRect(14, 10, W - 28, 82);
-    ctx.strokeStyle = pal.rim;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(14, 10, W - 28, 82);
-
-    if (sky === "night" || sky === "dawn") {
-      for (var si = 0; si < 22; si++) {
-        var sx = 28 + ((si * 97) % (W - 56)), sy = 18 + ((si * 37) % 62);
-        var al = 0.35 + 0.55 * Math.abs(Math.sin(t * 1.4 + si));
-        ctx.fillStyle = "rgba(255,255,255," + al.toFixed(2) + ")";
-        ctx.fillRect(sx, sy, 2.5, 2.5);
-      }
-      ctx.fillStyle = "#fde68a";
-      ctx.beginPath(); ctx.arc(W - 68, 38, 12, 0, Math.PI * 2); ctx.fill();
-    } else {
-      ctx.fillStyle = "#fde047";
-      ctx.beginPath(); ctx.arc(W - 76, 40, 14, 0, Math.PI * 2); ctx.fill();
-    }
-    var wxCond = (_wData && _wData.weather && _wData.weather.cond) || "clear";
-    if (wxCond === "cloudy" || wxCond === "rain") {
-      ctx.fillStyle = "rgba(226,232,240,0.28)";
-      for (var ci = 0; ci < 3; ci++) {
-        var cx = 40 + (((t * 14) + ci * 230) % (W - 90));
-        ctx.beginPath(); ctx.ellipse(cx, 32 + (ci % 2) * 14, 34, 12, 0, 0, Math.PI * 2); ctx.fill();
-      }
-    }
-    if (wxCond === "rain") {
-      ctx.strokeStyle = "rgba(147,197,253,0.55)"; ctx.lineWidth = 1.4;
-      for (var rni = 0; rni < 26; rni++) {
-        var rx = 20 + ((rni * 27) % (W - 40)), ry = 14 + (((t * 130) + rni * 19) % 74);
-        ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx - 4, ry + 9); ctx.stroke();
-      }
-    }
-
-    // Live LED Update Marquee Wall Board (Gracie's #507 request!)
-    var updTxt = String((_wData && _wData.latest_update) || "Gracie's Loft — Live");
-    ctx.fillStyle = "rgba(8,6,18,0.92)";
-    ctx.strokeStyle = "rgba(139,92,246,0.55)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.roundRect(14, 98, W - 28, 22, 6); ctx.fill(); ctx.stroke();
     ctx.save();
-    ctx.beginPath(); ctx.rect(20, 98, W - 40, 22); ctx.clip();
-    ctx.font = "600 11.5px ui-monospace, SFMono-Regular, Menlo, monospace";
-    var mw = ctx.measureText(updTxt).width + 80;
-    var mx = W - 20 - ((t * 42) % (mw + W));
-    ctx.fillStyle = "#c4b5fd";
-    ctx.fillText("★ " + updTxt + "   ·   ★ " + updTxt, mx, 113);
-    ctx.restore();
+    ctx.setTransform(s * dpr, 0, 0, s * dpr, (W / 2 - camX * s) * dpr, (H / 2 - camY * s) * dpr);
+    ctx.imageSmoothingEnabled = false;
 
-    var zones = [
-      { id: "balcony",  x: 250, y: 58,  w: 220, h: 46, lbl: "Neon Balcony",    ic: "🌙" },
-      { id: "desk",     x: 36,  y: 128, w: 210, h: 108, lbl: "Terminal Desk",  ic: "🖥️" },
-      { id: "cafecito", x: 474, y: 128, w: 210, h: 108, lbl: "Cafecito Bar",   ic: "☕" },
-      { id: "synth",    x: 36,  y: 298, w: 210, h: 126, lbl: "Synth & Vinyl",  ic: "🎹" },
-      { id: "couch",    x: 290, y: 298, w: 240, h: 126, lbl: "Chill Lounge",   ic: "🛋️" }
-    ];
-    zones.forEach(function (z) {
-      var active = st.room === z.id;
-      ctx.fillStyle = active ? pal.glow : "rgba(255,255,255,0.035)";
-      ctx.strokeStyle = active ? pal.rim : "rgba(255,255,255,0.12)";
-      ctx.lineWidth = active ? 2.2 : 1.2;
-      ctx.beginPath(); ctx.roundRect(z.x, z.y, z.w, z.h, 14); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = active ? "#f5f3ff" : "rgba(226,232,240,0.68)";
-      ctx.font = "600 14px system-ui, -apple-system, sans-serif";
-      ctx.fillText(z.ic + " " + z.lbl, z.x + 12, z.y + 24);
-      if (z.id === "synth" && st.music_on) {
-        for (var bi = 0; bi < 8; bi++) {
-          var bh = 8 + Math.abs(Math.sin(t * 5 + bi * 0.9)) * 28;
-          ctx.fillStyle = bi % 2 ? "#f59e0b" : "#a78bfa";
-          ctx.fillRect(z.x + 18 + bi * 22, z.y + z.h - 14 - bh, 12, bh);
+    // Dust stars behind the rooms (no sky box anymore; each room has its own windows).
+    for (var si = 0; si < 64; si++) {
+      var sxw = ((si * 211) % W_PW) + ((si * 37) % 13), syw = ((si * 149) % W_PH) + ((si * 53) % 11);
+      ctx.fillStyle = "rgba(167,139,250," + (0.08 + 0.14 * Math.abs(Math.sin(t * 0.9 + si))).toFixed(2) + ")";
+      ctx.fillRect(sxw, syw, 2, 2);
+    }
+
+    // Themed room backdrops on the tile grid
+    ROOM_ORDER.forEach(function (key) {
+      var g = rooms[key];
+      if (!g) return;
+      var rx = g.tx * W_TILE, ry = g.ty * W_TILE, rw = g.tw * W_TILE, rh = g.th * W_TILE;
+      var img = key === "desk" ? getWorldSprite("room_desk") : getWorldSprite("room_" + key);
+      if (img) {
+        ctx.drawImage(img, rx, ry, rw, rh);
+      } else {
+        ctx.fillStyle = "#111326"; ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeStyle = "rgba(255,255,255,.14)"; ctx.lineWidth = 1 / s;
+        ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+      }
+      if (key === st.room) {
+        ctx.save(); ctx.globalAlpha = 0.3; ctx.fillStyle = pal.glow; ctx.fillRect(rx, ry, rw, rh); ctx.restore();
+        ctx.strokeStyle = pal.rim; ctx.lineWidth = 2 / s;
+        ctx.strokeRect(rx + 1 / s, ry + 1 / s, rw - 2 / s, rh - 2 / s);
+      }
+      if (key === "balcony" && (wxCond === "rain" || wxCond === "cloudy")) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(rx, ry + 28, rw, rh - 28); ctx.clip();
+        if (wxCond === "rain") {
+          ctx.strokeStyle = "rgba(147,197,253,0.55)"; ctx.lineWidth = 1.4;
+          for (var rni = 0; rni < 22; rni++) {
+            var rxx = rx + ((rni * 31) % rw), ryy = ry + 28 + (((t * 150) + rni * 23) % Math.max(1, rh - 28));
+            ctx.beginPath(); ctx.moveTo(rxx, ryy); ctx.lineTo(rxx - 5, ryy + 10); ctx.stroke();
+          }
         }
+        ctx.restore();
+      }
+      if (_wArrange.on) {
+        ctx.lineWidth = 1 / s;
+        ctx.strokeStyle = "rgba(255,255,255,0.11)";
+        for (var gcx = g.tx; gcx <= g.tx + g.tw; gcx++) { ctx.beginPath(); ctx.moveTo(gcx * W_TILE, ry); ctx.lineTo(gcx * W_TILE, ry + rh); ctx.stroke(); }
+        for (var gcy = g.ty; gcy <= g.ty + g.th; gcy++) { ctx.beginPath(); ctx.moveTo(rx, gcy * W_TILE); ctx.lineTo(rx + rw, gcy * W_TILE); ctx.stroke(); }
+        ctx.fillStyle = "rgba(139,92,246,0.10)"; ctx.fillRect(rx, ry, rw, g.wall_rows * W_TILE);
+        ctx.fillStyle = "rgba(56,189,248,0.05)"; ctx.fillRect(rx, ry + g.wall_rows * W_TILE, rw, rh - g.wall_rows * W_TILE);
       }
     });
 
-    // Live Glowing Amber Nixie Tube Wall Clock (renders real Georgia ET time once Gracie crafts nixie_clock!)
-    var hasNixie = ((_wData && _wData.items) || []).some(function (it) { return it.sprite_key === "nixie_clock" || /nixie|clock/i.test(it.name || ""); });
-    if (hasNixie) {
-      if (!_wClockTxt || Date.now() - _wClockAt > 20000) {
-        _wClockTxt = new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
-        _wClockAt = Date.now();
-      }
-      var clkTxt = _wClockTxt;
-      ctx.fillStyle = "rgba(18,10,6,0.94)";
-      ctx.strokeStyle = "#f59e0b";
-      ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.roundRect(268, 128, 184, 34, 8); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = "#fbbf24";
-      ctx.shadowColor = "#f59e0b"; ctx.shadowBlur = 10;
-      ctx.font = "700 16px ui-monospace, SFMono-Regular, Menlo, monospace";
-      ctx.textAlign = "center";
-      ctx.fillText("🕰️ " + clkTxt + " ET", 360, 151);
-      ctx.textAlign = "left";
-      ctx.shadowBlur = 0;
-    }
-
-    // Render real furniture & appliances at their own spots. Used items glow and show who is there.
-    ctx.imageSmoothingEnabled = false;
-    var items = (_wData && _wData.items) || [];
-    ctx.font = "20px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    items.slice(0, 18).forEach(function (it) {
-      var px = (Number(it.x) / 100) * W, py = (Number(it.y) / 100) * H;
-      var sk = String(it.sprite_key || "");
-      var spr = getWorldSprite(sk);
+    // Items on the grid, sorted back to front (cached list; rebuilt when loft data changes)
+    var drawItems = wDrawItems();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    drawItems.forEach(function (ent) {
+      var it = ent.it, r = ent.r;
       if (it.used_by) {
         ctx.save();
         ctx.strokeStyle = it.used_by === "isaac" ? "rgba(96,165,250,0.88)" : (it.used_by === "both" ? "rgba(244,114,182,0.9)" : "rgba(167,139,250,0.9)");
         ctx.fillStyle = it.used_by === "isaac" ? "rgba(96,165,250,0.15)" : "rgba(139,92,246,0.17)";
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.ellipse(px, py + 8, 24, 12, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.lineWidth = 2 / s;
+        ctx.beginPath(); ctx.ellipse(r.x + r.w / 2, r.y + r.h - 5, r.w * 0.42, Math.max(6, r.h * 0.16), 0, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
         ctx.restore();
       }
+      var spr = getWorldSprite(String(it.sprite_key || ""));
       if (spr) {
-        ctx.drawImage(spr, px - 16, py - 16, 32, 32);
-      } else if (sk === "crt_tv" || it.function === "tv") {
-        ctx.save();
-        ctx.fillStyle = "#090d1a"; ctx.strokeStyle = st.tv_on ? "#38bdf8" : "rgba(148,163,184,0.55)"; ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.roundRect(px - 28, py - 17, 56, 34, 6); ctx.fill(); ctx.stroke();
-        if (st.tv_on) {
-          for (var tvl = 0; tvl < 4; tvl++) {
-            ctx.fillStyle = tvl % 2 ? "rgba(56,189,248,0.4)" : "rgba(167,139,250,0.4)";
-            ctx.fillRect(px - 23, py - 12 + tvl * 6 + ((t * 8) % 3), 46, 2.5);
-          }
-          ctx.fillStyle = "#bae6fd"; ctx.font = "600 8px monospace"; ctx.fillText("TV LIVE", px, py + 15);
-        } else {
-          ctx.fillStyle = "rgba(148,163,184,0.75)"; ctx.font = "600 8px monospace"; ctx.fillText("TV", px, py + 4);
-        }
-        ctx.restore();
-      } else if (sk === "desk_terminal" || sk === "ultrawide_rig" || it.function === "terminal") {
-        ctx.save();
-        ctx.fillStyle = "#10122a"; ctx.strokeStyle = it.used_by ? "#34d399" : "#8b5cf6"; ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.roundRect(px - 22, py - 14, 44, 26, 5); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = it.used_by ? "rgba(52,211,153,0.7)" : "rgba(139,92,246,0.55)";
-        ctx.fillRect(px - 17, py - 8 + ((t * 14) % 6), 22, 2); ctx.fillRect(px - 17, py - 2 + ((t * 9) % 4), 30, 2);
-        ctx.fillStyle = "#c4b5fd"; ctx.fillRect(px - 8, py + 12, 16, 3);
-        ctx.restore();
-      } else if (sk === "turntable") {
-        ctx.save();
-        ctx.translate(px, py); ctx.rotate(st.music_on ? t * 2.4 : 0);
-        ctx.fillStyle = "#09090b"; ctx.beginPath(); ctx.arc(0, 0, 16, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = "#a78bfa"; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(0, 0, 11, 0, Math.PI * 1.4); ctx.stroke();
-        ctx.fillStyle = "#f59e0b"; ctx.beginPath(); ctx.arc(0, 0, 4.5, 0, Math.PI * 2); ctx.fill();
-        ctx.restore();
+        ctx.drawImage(spr, r.x, r.y, r.w, r.h);
       } else {
-        ctx.fillText(it.icon || "✨", px, py + 7);
+        ctx.fillStyle = "rgba(17,19,38,0.92)"; ctx.strokeStyle = "rgba(139,92,246,0.5)"; ctx.lineWidth = 1 / s;
+        ctx.beginPath(); ctx.roundRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 5); ctx.fill(); ctx.stroke();
+        ctx.font = Math.max(10, Math.min(r.w, r.h) * 0.5) + "px system-ui, sans-serif";
+        ctx.fillStyle = "#f5f3ff";
+        ctx.fillText(it.icon || "✨", r.x + r.w / 2, r.y + r.h / 2 + 1);
       }
-      if (sk === "espresso_machine" || it.function === "coffee") {
-        if (it.used_by || /brew|ready/i.test(String(it.state || ""))) {
-          ctx.save(); ctx.fillStyle = "rgba(255,255,255,0.32)";
-          for (var sti = 0; sti < 3; sti++) {
-            ctx.beginPath(); ctx.arc(px + Math.sin(t * 2 + sti) * 4, py - 12 - ((t * 14 + sti * 11) % 20), 2.4, 0, Math.PI * 2); ctx.fill();
-          }
+      if (_wArrange.on) {
+        if (Number(it.id) === _wArrange.id) {
+          ctx.save(); ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 2.5 / s;
+          ctx.setLineDash([6 / s, 4 / s]); ctx.lineDashOffset = -(t * 16 / s) % (10 / s);
+          ctx.strokeRect(r.x - 2 / s, r.y - 2 / s, r.w + 4 / s, r.h + 4 / s);
           ctx.restore();
+        } else {
+          ctx.strokeStyle = "rgba(255,255,255,0.07)"; ctx.lineWidth = 1 / s;
+          ctx.strokeRect(r.x + 0.5 / s, r.y + 0.5 / s, r.w - 1 / s, r.h - 1 / s);
         }
-      }
-      if (it.used_by) {
-        ctx.save();
-        ctx.font = "600 10px system-ui, sans-serif";
-        ctx.fillStyle = it.used_by === "isaac" ? "#bfdbfe" : (it.used_by === "both" ? "#fbcfe8" : "#ddd6fe");
-        ctx.fillText(it.used_by === "both" ? "Gracie + Isaac" : (it.used_by === "isaac" ? "Isaac" : "Gracie"), px, py - 21);
-        ctx.restore();
       }
     });
-    ctx.textAlign = "left";
 
-    var gxPx = (_wGx / 100) * W, gyPx = (_wGy / 100) * H;
+    // Arrange hover ghost
+    if (_wArrange.on && _wHover && _wArrange.id != null) {
+      var selIt = wSelectedItem();
+      if (selIt) {
+        var selR = wItemRect(selIt);
+        var chk = wCellCheck(selIt, _wHover.gx, _wHover.gy);
+        var hx = _wHover.gx * W_TILE, hy = _wHover.gy * W_TILE, hw = selR.fw * W_TILE, hh = selR.fh * W_TILE;
+        ctx.save();
+        ctx.fillStyle = chk.ok ? "rgba(56,189,248,0.20)" : "rgba(245,158,11,0.24)";
+        ctx.fillRect(hx, hy, hw, hh);
+        var gspr = getWorldSprite(String(selIt.sprite_key || ""));
+        if (gspr) { ctx.globalAlpha = 0.62; ctx.drawImage(gspr, hx, hy, hw, hh); ctx.globalAlpha = 1; }
+        ctx.strokeStyle = chk.ok ? "#38bdf8" : "#fbbf24"; ctx.lineWidth = 2 / s;
+        ctx.strokeRect(hx + 1 / s, hy + 1 / s, hw - 2 / s, hh - 2 / s);
+        ctx.restore();
+      }
+    }
+    ctx.textBaseline = "alphabetic";
+
+    // Gracie sprite
     var gPose = String(st.gracie_pose || "");
-    var bob = (gPose === "sit" || gPose === "lie") ? 0 : Math.sin(t * 3.4) * 3.5;
-
+    var bob = (gPose === "sit" || gPose === "lie") ? 0 : Math.sin(t * 3.4) * 2.4;
     var moodStr = String((_wData && _wData.mood) || "content").toLowerCase();
     var hCol = /flirty|affectionate|loving|warm/.test(moodStr) ? "244,114,182" : (/pissed|annoyed|fiery/.test(moodStr) ? "245,158,11" : (/sleepy|tired|dream/.test(moodStr) ? "56,189,248" : "139,92,246"));
-    var halo = ctx.createRadialGradient(gxPx, gyPx + bob, 4, gxPx, gyPx + bob, 40);
-    halo.addColorStop(0, "rgba(" + hCol + ",0.58)");
+    var halo = ctx.createRadialGradient(gxPx, gyPx + bob, 4, gxPx, gyPx + bob, 58);
+    halo.addColorStop(0, "rgba(" + hCol + ",0.5)");
     halo.addColorStop(1, "rgba(" + hCol + ",0)");
     ctx.fillStyle = halo;
-    ctx.beginPath(); ctx.arc(gxPx, gyPx + bob, 38, 0, Math.PI * 2); ctx.fill();
-
-    ctx.fillStyle = "rgba(0,0,0,0.45)";
-    ctx.beginPath(); ctx.ellipse(gxPx, gyPx + 24, 16, 6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(gxPx, gyPx + bob, 56, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,0.42)";
+    ctx.beginPath(); ctx.ellipse(gxPx, gyPx + 18, 20, 8, 0, 0, Math.PI * 2); ctx.fill();
 
     ctx.save();
     if (gPose === "lie") { ctx.translate(gxPx, gyPx + 6); ctx.rotate(-0.42); ctx.scale(1.02, 0.86); ctx.translate(-gxPx, -gyPx); }
     else if (gPose === "sit") { ctx.translate(gxPx, gyPx + 3); ctx.scale(0.95, 0.84); ctx.translate(-gxPx, -gyPx); }
+    var gDirs = { down: 0, left: 1, right: 2, up: 3 };
+    var gSheet = getWorldSprite("gracie_sheet");
     var gSpr = getWorldSprite("gracie_idle");
-    if (gSpr) {
+    if (gSheet) {
+      var gRow = gDirs[_wFace] || 0;
+      var gCol = (_wMoving && gPose !== "sit" && gPose !== "lie") ? (Math.floor(t * 8) % 4) : 0;
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(gSpr, gxPx - 24, gyPx - 32 + bob, 48, 48);
+      ctx.drawImage(gSheet, gCol * 48, gRow * 48, 48, 48, gxPx - 28, gyPx - 46 + bob, 56, 56);
+    } else if (gSpr) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(gSpr, gxPx - 28, gyPx - 46 + bob, 56, 56);
     } else {
-    ctx.fillStyle = "#7c3aed";
-    ctx.beginPath(); ctx.roundRect(gxPx - 13, gyPx - 2 + bob, 26, 22, 9); ctx.fill();
-    ctx.fillStyle = "#1e1b2e";
-    ctx.beginPath(); ctx.arc(gxPx, gyPx - 14 + bob, 17, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#f1c29b";
-    ctx.beginPath(); ctx.arc(gxPx, gyPx - 12 + bob, 12.5, 0, Math.PI * 2); ctx.fill();
-    var blinking = (t % 4.2) > 4.05 || /sleepy|dream/.test(moodStr) || /resting|dreaming/i.test(st.activity || "");
-    ctx.fillStyle = "#1e1b2e";
-    if (blinking) {
-      ctx.fillRect(gxPx - 6.5, gyPx - 13 + bob, 4, 1.5);
-      ctx.fillRect(gxPx + 2.5, gyPx - 13 + bob, 4, 1.5);
-    } else {
-      ctx.beginPath(); ctx.arc(gxPx - 4.5, gyPx - 13 + bob, 2, 0, Math.PI * 2); ctx.arc(gxPx + 4.5, gyPx - 13 + bob, 2, 0, Math.PI * 2); ctx.fill();
-    }
-    if (/resting|dreaming/i.test(st.activity || "") || gPose === "lie") {
-      ctx.font = "600 13px system-ui"; ctx.fillStyle = "rgba(186,230,253,0.85)";
-      ctx.fillText("Zzz", gxPx + 16, gyPx - 24 - ((t * 10) % 14));
-    } else if (/flirty|affectionate|loving/.test(moodStr)) {
-      ctx.font = "13px system-ui";
-      ctx.fillText("💜", gxPx + 16, gyPx - 22 - ((t * 12) % 16));
-    }
-    ctx.strokeStyle = "#9f1239"; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.arc(gxPx, gyPx - 9.5 + bob, 3.8, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-    ctx.strokeStyle = "#c4b5fd"; ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.arc(gxPx, gyPx - 14 + bob, 13.5, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+      ctx.fillStyle = "#7c3aed";
+      ctx.beginPath(); ctx.roundRect(gxPx - 15, gyPx - 6 + bob, 30, 25, 10); ctx.fill();
+      ctx.fillStyle = "#1e1b2e";
+      ctx.beginPath(); ctx.arc(gxPx, gyPx - 22 + bob, 18, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#f1c29b";
+      ctx.beginPath(); ctx.arc(gxPx, gyPx - 19 + bob, 13.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#1e1b2e";
+      ctx.beginPath(); ctx.arc(gxPx - 4.5, gyPx - 20 + bob, 2, 0, Math.PI * 2); ctx.arc(gxPx + 4.5, gyPx - 20 + bob, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#9f1239"; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(gxPx, gyPx - 15 + bob, 3.8, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      ctx.strokeStyle = "#c4b5fd"; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(gxPx, gyPx - 22 + bob, 15, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
     }
     ctx.restore();
 
-    var thFull = String(st.thought || "Chilling 💜").replace(/\s+/g, " ").trim() || "Chilling 💜";
-    ctx.font = "500 13px system-ui, -apple-system, sans-serif";
-    ctx.textAlign = "left";
-    var thWords = Array.from(thFull).slice(0, 150).join("").split(" ");
-    var thLines = [], thCur = "";
-    for (var twi = 0; twi < thWords.length; twi++) {
-      var cand = thCur ? thCur + " " + thWords[twi] : thWords[twi];
-      if (!thCur || ctx.measureText(cand).width <= 276) {
-        thCur = cand;
-      } else {
-        thLines.push(thCur);
-        thCur = thWords[twi];
-      }
-      if (thLines.length >= 3) break;
-    }
-    if (thCur && thLines.length < 3) thLines.push(thCur);
-    if (!thLines.length) thLines.push("…");
-    if (thLines.join(" ").split(" ").length < thWords.length) {
-      var tLast = thLines[thLines.length - 1];
-      while (tLast.length > 1 && ctx.measureText(tLast + "…").width > 276) tLast = tLast.slice(0, -1);
-      thLines[thLines.length - 1] = tLast.replace(/\s+$/, "") + "…";
-    }
-    var thMaxW = 0;
-    thLines.forEach(function (ln) { thMaxW = Math.max(thMaxW, ctx.measureText(ln).width); });
-    var bw = Math.min(300, thMaxW + 24);
-    var bLineH = 16;
-    var bh = 14 + thLines.length * bLineH;
-    var bx = Math.max(12, Math.min(W - bw - 12, gxPx - bw / 2));
-    var by = Math.max(14, gyPx - bh - 34 + bob);
-    ctx.fillStyle = "rgba(15,12,28,0.92)";
-    ctx.strokeStyle = pal.rim;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 12); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = "#f5f3ff";
-    thLines.forEach(function (ln, li) { ctx.fillText(ln, bx + 12, by + 18 + li * bLineH); });
-
+    // Isaac
+    var ixPx = 0, iyPx = 0, isaacOn = false;
     if (st.isaac_present) {
+      isaacOn = true;
       var itx = Number(st.isaac_x != null ? st.isaac_x : Math.min(90, _wGx + 9));
       var ity = Number(st.isaac_y != null ? st.isaac_y : _wGy + 2);
       if (!isFinite(_wIx)) _wIx = itx;
       if (!isFinite(_wIy)) _wIy = ity;
       _wIx += (itx - _wIx) * 0.12;
       _wIy += (ity - _wIy) * 0.12;
-      var ixPx = (_wIx / 100) * W, iyPx = (_wIy / 100) * H;
+      ixPx = (_wIx / 100) * W_PW; iyPx = (_wIy / 100) * W_PH;
+      // Face the way he walks. Isaac only moves when a hangout target changes.
+      var iMdx = itx - _wIx, iMdy = ity - _wIy;
+      _wIMoving = Math.hypot(iMdx, iMdy) > 0.6;
+      if (_wIMoving) {
+        if (Math.abs(iMdx) > Math.abs(iMdy) * 0.9) _wIFace = iMdx < 0 ? "left" : "right";
+        else _wIFace = iMdy < 0 ? "up" : "down";
+      }
       var iPose = String(st.isaac_pose || "");
-      var ibob = (iPose === "sit" || iPose === "lie") ? 0 : Math.sin(t * 3.1 + 1.2) * 2.4;
-      var iHalo = ctx.createRadialGradient(ixPx, iyPx + ibob, 4, ixPx, iyPx + ibob, 44);
-      iHalo.addColorStop(0, "rgba(96,165,250,0.46)");
-      iHalo.addColorStop(1, "rgba(96,165,250,0)");
+      var ibob = (iPose === "sit" || iPose === "lie") ? 0 : Math.sin(t * 3.1 + 1.2) * 2;
+      // Soft gold-violet presence glow: he reads as Isaac, with a hint of somewhere else.
+      var iHalo = ctx.createRadialGradient(ixPx, iyPx + ibob, 4, ixPx, iyPx + ibob, 58);
+      iHalo.addColorStop(0, "rgba(251,191,36,0.20)");
+      iHalo.addColorStop(0.55, "rgba(139,92,246,0.14)");
+      iHalo.addColorStop(1, "rgba(139,92,246,0)");
       ctx.fillStyle = iHalo;
-      ctx.beginPath(); ctx.arc(ixPx, iyPx + ibob, 42, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "rgba(0,0,0,0.48)";
-      ctx.beginPath(); ctx.ellipse(ixPx, iyPx + 28, 20, 7, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(ixPx, iyPx + ibob, 56, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "rgba(0,0,0,0.45)";
+      ctx.beginPath(); ctx.ellipse(ixPx, iyPx + 20, 21, 8, 0, 0, Math.PI * 2); ctx.fill();
       ctx.save();
       if (iPose === "lie") { ctx.translate(ixPx, iyPx + 6); ctx.rotate(-0.42); ctx.scale(1.02, 0.86); ctx.translate(-ixPx, -iyPx); }
       else if (iPose === "sit") { ctx.translate(ixPx, iyPx + 3); ctx.scale(0.95, 0.84); ctx.translate(-ixPx, -iyPx); }
+      var iSheet = getWorldSprite("isaac_sheet");
       var iSpr = getWorldSprite("isaac_idle");
-      if (iSpr) {
+      if (iSheet) {
+        var iRow = gDirs[_wIFace] || 0;
+        var iCol = (_wIMoving && iPose !== "sit" && iPose !== "lie") ? (Math.floor(t * 8) % 4) : 0;
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(iSpr, ixPx - 28, iyPx - 36 + ibob, 56, 56);
+        ctx.drawImage(iSheet, iCol * 48, iRow * 48, 48, 48, ixPx - 28, iyPx - 46 + ibob, 56, 56);
+      } else if (iSpr) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(iSpr, ixPx - 28, iyPx - 46 + ibob, 56, 56);
       } else {
         ctx.fillStyle = "#2563eb";
-        ctx.beginPath(); ctx.roundRect(ixPx - 16, iyPx - 2 + ibob, 32, 28, 11); ctx.fill();
+        ctx.beginPath(); ctx.roundRect(ixPx - 17, iyPx - 8 + ibob, 34, 29, 11); ctx.fill();
         ctx.strokeStyle = "rgba(147,197,253,0.85)"; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.roundRect(ixPx - 16, iyPx - 2 + ibob, 32, 28, 11); ctx.stroke();
+        ctx.beginPath(); ctx.roundRect(ixPx - 17, iyPx - 8 + ibob, 34, 29, 11); ctx.stroke();
         ctx.fillStyle = "#18181b";
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 17 + ibob, 19, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 24 + ibob, 19, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#8d5524";
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 14 + ibob, 15.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 21 + ibob, 15.5, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#18181b";
-        ctx.beginPath(); ctx.arc(ixPx - 5.2, iyPx - 15 + ibob, 2.2, 0, Math.PI * 2); ctx.arc(ixPx + 5.2, iyPx - 15 + ibob, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ixPx - 5.2, iyPx - 22 + ibob, 2.2, 0, Math.PI * 2); ctx.arc(ixPx + 5.2, iyPx - 22 + ibob, 2.2, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = "#fde68a"; ctx.lineWidth = 1.8;
-        ctx.beginPath(); ctx.arc(ixPx, iyPx - 11 + ibob, 4.2, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+        ctx.beginPath(); ctx.arc(ixPx, iyPx - 17.5 + ibob, 4.2, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
       }
       ctx.restore();
-      // Phone-friendly name tag so Isaac's avatar is easy to spot on the loft floor.
-      ctx.font = "700 13px system-ui, -apple-system, sans-serif";
-      ctx.textAlign = "left";
-      var itag = "Isaac · you";
-      var itw = ctx.measureText(itag).width + 14;
-      var itx0 = Math.max(4, Math.min(W - itw - 4, ixPx - itw / 2));
-      var ity0 = Math.min(H - 22, iyPx + 31);
-      ctx.fillStyle = "rgba(30,64,175,0.94)";
-      ctx.beginPath(); ctx.roundRect(itx0, ity0, itw, 19, 9); ctx.fill();
-      ctx.strokeStyle = "rgba(147,197,253,0.75)"; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.roundRect(itx0, ity0, itw, 19, 9); ctx.stroke();
-      ctx.fillStyle = "#eff6ff";
-      ctx.fillText(itag, itx0 + 7, ity0 + 13.5);
-      ctx.textAlign = "center";
-      ctx.font = "14px system-ui";
-      ctx.fillText("💜", (gxPx + ixPx) / 2 - 6, Math.min(gyPx, iyPx) - 24 - ((t * 14) % 18));
+      // A few faint drifting motes: the only sign that he is not from here.
+      for (var mi = 0; mi < 3; mi++) {
+        var mAng = t * 0.45 + mi * 2.1, mRad = 22 + mi * 5;
+        var mx = ixPx + Math.cos(mAng) * mRad, my = iyPx - 30 + Math.sin(mAng * 1.3 + mi) * 11;
+        var mTw = 0.28 + 0.28 * Math.sin(t * 2.4 + mi * 1.9);
+        if (mTw <= 0.05) continue;
+        ctx.fillStyle = mi === 2 ? "rgba(103,232,249," + mTw.toFixed(2) + ")" : "rgba(251,191,36," + mTw.toFixed(2) + ")";
+        ctx.fillRect(mx - 1.2, my - 1.2, 2.4, 2.4);
+      }
     }
 
-    if (st.music_on) {
-      ctx.font = "15px system-ui, sans-serif";
-      ctx.fillStyle = "rgba(245,158,11,0.75)";
-      ctx.fillText("♪", 60 + Math.sin(t * 2.2) * 14, 304 - ((t * 18) % 34));
-      ctx.fillStyle = "rgba(167,139,250,0.75)";
-      ctx.fillText("♫", 110 + Math.cos(t * 1.9) * 14, 312 - (((t * 18) + 16) % 34));
+    // Music notes over the synth corner
+    if (st.music_on && rooms.synth) {
+      var sg = rooms.synth, sx0 = (sg.tx + sg.tw * 0.5) * W_TILE, sy0 = (sg.ty + 1.2) * W_TILE;
+      ctx.font = "18px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillStyle = "rgba(245,158,11,0.8)";
+      ctx.fillText("♪", sx0 - 46 + Math.sin(t * 2.2) * 12, sy0 - ((t * 16) % 30));
+      ctx.fillStyle = "rgba(167,139,250,0.8)";
+      ctx.fillText("♫", sx0 + 36 + Math.cos(t * 1.9) * 12, sy0 - (((t * 16) + 14) % 30));
+      ctx.textBaseline = "alphabetic";
     }
+
+    // Tap ripples (world space)
     for (var ri = _wRipples.length - 1; ri >= 0; ri--) {
       var rp = _wRipples[ri];
       var age = t - rp.t;
       if (age > 0.7) { _wRipples.splice(ri, 1); continue; }
       ctx.strokeStyle = "rgba(196,181,253," + (1 - age / 0.7).toFixed(2) + ")";
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(rp.x, rp.y, 8 + age * 42, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = 2 / s;
+      ctx.beginPath(); ctx.arc(rp.x, rp.y, 6 + age * 46, 0, Math.PI * 2); ctx.stroke();
     }
+    ctx.restore();
+
+    // ---------- Screen-space HUD over the map ----------
+    var toScr = function (wx, wy) { return { x: (wx - camX) * s + W / 2, y: (wy - camY) * s + H / 2 }; };
+    var updTxt = String((_wData && _wData.latest_update) || "Gracie's Loft — Live");
+    var mBarW = Math.max(140, W - 20);
+    ctx.fillStyle = "rgba(8,6,18,0.82)";
+    ctx.strokeStyle = "rgba(139,92,246,0.45)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.roundRect(10, 64, mBarW, 22, 7); ctx.fill(); ctx.stroke();
+    ctx.save();
+    ctx.beginPath(); ctx.rect(17, 64, mBarW - 14, 22); ctx.clip();
+    ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    var mw = ctx.measureText(updTxt).width + 80;
+    var mx = 10 + mBarW - 10 - ((t * 42) % (mw + mBarW));
+    ctx.fillStyle = "#c4b5fd";
+    ctx.fillText("★ " + updTxt + "   ·   ★ " + updTxt, mx, 79);
+    ctx.restore();
+
+    // Room name tags: always for the active room; all rooms while zoomed out.
+    ctx.font = "600 11.5px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ROOM_ORDER.forEach(function (key) {
+      var g = rooms[key];
+      if (!g) return;
+      var active = key === st.room;
+      if (s >= 1.55 || _wCam.mode === "follow" || _wCam.mode === "focus") return;
+      var p = toScr(g.tx * W_TILE + 6, g.ty * W_TILE + 6);
+      var lbl = g.icon + " " + g.label;
+      var tw = ctx.measureText(lbl).width + 16;
+      if (p.x + tw < 6 || p.x > W - 6 || p.y + 22 < 6 || p.y > H - 6) return;
+      ctx.fillStyle = active ? "rgba(8,6,18,0.9)" : "rgba(8,6,18,0.72)";
+      ctx.strokeStyle = active ? pal.rim : "rgba(255,255,255,0.16)";
+      ctx.lineWidth = active ? 1.4 : 1;
+      ctx.beginPath(); ctx.roundRect(p.x, p.y, tw, 21, 8); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = active ? "#f5f3ff" : "#d7d3ee";
+      ctx.fillText(lbl, p.x + 8, p.y + 11.5);
+    });
+
+    // Gracie thought bubble (screen space)
+    var gScr = toScr(gxPx, gyPx);
+    if (gScr.x > -60 && gScr.x < W + 60 && gScr.y > -80 && gScr.y < H + 80) {
+      var thFull = String(st.thought || "Chilling 💜").replace(/\s+/g, " ").trim() || "Chilling 💜";
+      ctx.font = "500 13px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+      var thWords = Array.from(thFull).slice(0, 150).join("").split(" ");
+      var thLines = [], thCur = "";
+      for (var twi = 0; twi < thWords.length; twi++) {
+        var cand = thCur ? thCur + " " + thWords[twi] : thWords[twi];
+        if (!thCur || ctx.measureText(cand).width <= 276) thCur = cand;
+        else { thLines.push(thCur); thCur = thWords[twi]; }
+        if (thLines.length >= 3) break;
+      }
+      if (thCur && thLines.length < 3) thLines.push(thCur);
+      if (!thLines.length) thLines.push("…");
+      if (thLines.join(" ").split(" ").length < thWords.length) {
+        var tLast = thLines[thLines.length - 1];
+        while (tLast.length > 1 && ctx.measureText(tLast + "…").width > 276) tLast = tLast.slice(0, -1);
+        thLines[thLines.length - 1] = tLast.replace(/\s+$/, "") + "…";
+      }
+      var thMaxW = 0;
+      thLines.forEach(function (ln) { thMaxW = Math.max(thMaxW, ctx.measureText(ln).width); });
+      var bw = Math.min(300, thMaxW + 24), bLineH = 16, bh = 14 + thLines.length * bLineH;
+      var bx = Math.max(10, Math.min(W - bw - 10, gScr.x - bw / 2));
+      var by = Math.max(42, Math.min(H - bh - 38, gScr.y - 48 * s - bh - 14));
+      ctx.fillStyle = "rgba(15,12,28,0.93)";
+      ctx.strokeStyle = pal.rim;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 12); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#f5f3ff";
+      thLines.forEach(function (ln, li) { ctx.fillText(ln, bx + 12, by + 18 + li * bLineH); });
+    }
+
+    // Isaac name tag + heart
+    if (isaacOn) {
+      var iScr = toScr(ixPx, iyPx);
+      if (iScr.x > -40 && iScr.x < W + 40 && iScr.y > -40 && iScr.y < H + 40) {
+        ctx.font = "700 13px system-ui, -apple-system, sans-serif";
+        ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+        var itag = "Isaac · you";
+        var itw = ctx.measureText(itag).width + 14;
+        var itx0 = Math.max(4, Math.min(W - itw - 4, iScr.x - itw / 2));
+        var ity0 = Math.min(H - 24, iScr.y + 26);
+        ctx.fillStyle = "rgba(30,64,175,0.94)";
+        ctx.beginPath(); ctx.roundRect(itx0, ity0, itw, 19, 9); ctx.fill();
+        ctx.strokeStyle = "rgba(147,197,253,0.75)"; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.roundRect(itx0, ity0, itw, 19, 9); ctx.stroke();
+        ctx.fillStyle = "#eff6ff";
+        ctx.fillText(itag, itx0 + 7, ity0 + 13.5);
+        if (gScr.x > -40 && gScr.x < W + 40) {
+          ctx.font = "14px system-ui, sans-serif"; ctx.textAlign = "center";
+          ctx.fillText("💜", (gScr.x + iScr.x) / 2 - 6, Math.min(gScr.y, iScr.y) - 34 - ((t * 14) % 18));
+        }
+      }
+    }
+
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
   }
 
   // ---------- v6.8.0: Neon Paddle — real co-op arcade mini-game with Gracie
@@ -4183,55 +4559,180 @@
     _wBound = true;
     var cv = $("#worldCanvas");
     if (cv) {
-      var wTapAt = 0, wTouchStart = null;
-      var handleWorldTap = function (clientX, clientY) {
+      var wPtrs = {}, wPinch = null, wDrag = null;
+      var wCanvasPos = function (clientX, clientY) {
         var r = cv.getBoundingClientRect();
-        if (!r.width || !r.height) return;
+        return { x: clientX - r.left, y: clientY - r.top };
+      };
+      var wTap = function (sx, sy) {
+        if (_wSheet.open) { wSheetSet(false); return; }
         var st = (_wData && _wData.state) || {};
-        if (!st.isaac_present) {
-          toast("Tap Come Over to step inside first.");
+        var wp = wScreenToWorld(cv, sx, sy);
+        if (_wArrange.on) {
+          if (!st.isaac_present) { toast("Tap Come Over to step inside first."); return; }
+          wTapArrange(cv, wp.x, wp.y);
           return;
         }
-        var px = ((clientX - r.left) / r.width) * 100;
-        var py = ((clientY - r.top) / r.height) * 100;
-        px = Math.max(0, Math.min(100, px)); py = Math.max(0, Math.min(100, py));
-        _wRipples.push({ x: (px / 100) * cv.width, y: (py / 100) * cv.height, t: performance.now() * 0.001 });
-        var dist = Math.hypot(px - _wGx, py - _wGy);
-        var hitItem = null;
-        ((_wData && _wData.items) || []).forEach(function (it) {
-          if (hitItem) return;
-          var idx = (px - Number(it.x)) * cv.width / 100, idy = (py - Number(it.y)) * cv.height / 100;
-          if (Math.hypot(idx, idy) < 32) hitItem = it;
-        });
-        if (hitItem) {
-          worldInteract("use_appliance", { id: Number(hitItem.id) }, (hitItem.function_label || "Use") + ": " + (hitItem.name || "item"));
-        } else if (dist < 11) {
-          toast("Gracie is doing her own thing 💜");
-        } else {
-          worldInteract("move_to", { x: Math.round(px), y: Math.round(py) });
+        if (wp.x < 0 || wp.y < 0 || wp.x > W_PW || wp.y > W_PH) return;
+        var drawItems = wDrawItems(), hit = null;
+        for (var i = drawItems.length - 1; i >= 0; i--) {
+          var r = drawItems[i].r;
+          if (wp.x >= r.x && wp.x < r.x + r.w && wp.y >= r.y && wp.y < r.y + r.h) { hit = drawItems[i].it; break; }
+        }
+        if (hit) {
+          _wPop.id = Number(hit.id);
+          wRenderItemPop();
+          return;
+        }
+        if (_wPop.id != null) wPopClose();
+        if (!st.isaac_present) { toast("Tap Come Over to step inside first."); return; }
+        var fg = wRoomAtPoint(wp.x, wp.y);
+        if (!fg) return;   // taps on the dark space between rooms do nothing
+        var walkX = Math.max((fg.tx + 0.5) * W_TILE, Math.min((fg.tx + fg.tw - 0.5) * W_TILE, wp.x));
+        var walkY = Math.max((fg.ty + fg.wall_rows + 0.5) * W_TILE, Math.min((fg.ty + fg.th - 0.5) * W_TILE, wp.y));
+        _wRipples.push({ x: walkX, y: walkY, t: performance.now() * 0.001 });
+        var gxp = (_wGx / 100) * W_PW, gyp = (_wGy / 100) * W_PH;
+        if (Math.hypot(walkX - gxp, walkY - gyp) < 42) { toast("Gracie is doing her own thing 💜"); return; }
+        var px = Math.max(4, Math.min(96, (walkX / W_PW) * 100));
+        var py = Math.max(6, Math.min(94, (walkY / W_PH) * 100));
+        worldInteract("move_to", { x: Math.round(px * 10) / 10, y: Math.round(py * 10) / 10 });
+      };
+      cv.addEventListener("pointerdown", function (ev) {
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
+        try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
+        var p = wCanvasPos(ev.clientX, ev.clientY);
+        wPtrs[ev.pointerId] = { x: p.x, y: p.y };
+        var ids = Object.keys(wPtrs);
+        if (ids.length === 2) {
+          var a = wPtrs[ids[0]], b = wPtrs[ids[1]];
+          var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+          var wpt = wScreenToWorld(cv, mx, my);
+          wPinch = { d: Math.max(12, Math.hypot(a.x - b.x, a.y - b.y)), scale: _wCam.scale, wx: wpt.x, wy: wpt.y };
+          wDrag = null;
+        } else if (ids.length === 1) {
+          wDrag = { x: p.x, y: p.y, cx: _wCam.x, cy: _wCam.y, moved: false, t: Date.now() };
+        }
+      });
+      cv.addEventListener("pointermove", function (ev) {
+        var p = wCanvasPos(ev.clientX, ev.clientY);
+        if (wPtrs[ev.pointerId]) { wPtrs[ev.pointerId].x = p.x; wPtrs[ev.pointerId].y = p.y; }
+        if (wPinch) {
+          var ids = Object.keys(wPtrs);
+          if (ids.length < 2) return;
+          var a = wPtrs[ids[0]], b = wPtrs[ids[1]];
+          var d = Math.max(12, Math.hypot(a.x - b.x, a.y - b.y));
+          var mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          var ns = Math.max(wFitScale(cv), Math.min(W_ZOOM_MAX, wPinch.scale * (d / wPinch.d)));
+          _wCam.scale = ns;
+          _wCam.x = wPinch.wx - (mid.x - wCvW(cv) / 2) / ns;
+          _wCam.y = wPinch.wy - (mid.y - wCvH(cv) / 2) / ns;
+          _wCam.mode = "free"; _wCam.room = "";
+          wClampCam(cv);
+          ev.preventDefault();
+          return;
+        }
+        if (wDrag && wPtrs[ev.pointerId] && (ev.pointerType !== "mouse" || ev.buttons)) {
+          var dx = p.x - wDrag.x, dy = p.y - wDrag.y;
+          if (!wDrag.moved && Math.hypot(dx, dy) > 5) wDrag.moved = true;
+          if (wDrag.moved) {
+            _wCam.x = wDrag.cx - dx / _wCam.scale;
+            _wCam.y = wDrag.cy - dy / _wCam.scale;
+            _wCam.mode = "free"; _wCam.room = "";
+            wClampCam(cv);
+            if (cv.parentElement) cv.parentElement.classList.add("dragging");
+            ev.preventDefault();
+          }
+        }
+        if (_wArrange.on && !wDrag) {
+          var wp = wScreenToWorld(cv, p.x, p.y);
+          var sel = wSelectedItem();
+          var c = wCellFromPoint(wp.x, wp.y, sel ? (sel.fw || 1) : 1, sel ? (sel.fh || 1) : 1);
+          if (!_wHover || _wHover.gx !== c.gx || _wHover.gy !== c.gy) _wHover = c;
+        } else if (_wHover) {
+          _wHover = null;
+        }
+      });
+      var wEndPtr = function (ev) {
+        var was = wPtrs[ev.pointerId];
+        delete wPtrs[ev.pointerId];
+        if (wPinch) {
+          wPinch = null;
+          var ids = Object.keys(wPtrs);
+          if (ids.length === 1) {
+            var rem = wPtrs[ids[0]], rp = wCanvasPos(ev.clientX, ev.clientY);
+            wDrag = { x: rem.x, y: rem.y, cx: _wCam.x, cy: _wCam.y, moved: true, t: Date.now() };
+          }
+          return;
+        }
+        if (cv.parentElement) cv.parentElement.classList.remove("dragging");
+        if (!was) return;
+        var moved = wDrag ? wDrag.moved : false;
+        var quick = Date.now() - (wDrag ? wDrag.t : 0) < 650;
+        wDrag = null;
+        if (!moved && quick && ev.type === "pointerup") {
+          var p = wCanvasPos(ev.clientX, ev.clientY);
+          wTap(p.x, p.y);
         }
       };
-      cv.addEventListener("click", function (ev) {
-        if (Date.now() - wTapAt < 450) return;
-        wTapAt = Date.now();
-        handleWorldTap(ev.clientX, ev.clientY);
-      });
-      // Explicit touch fallback keeps tap-to-move reliable in iOS standalone PWAs.
-      cv.addEventListener("touchstart", function (ev) {
-        var t0 = ev.changedTouches && ev.changedTouches[0];
-        wTouchStart = t0 ? { x: t0.clientX, y: t0.clientY } : null;
-      }, { passive: true });
-      cv.addEventListener("touchend", function (ev) {
-        var t0 = ev.changedTouches && ev.changedTouches[0];
-        if (!t0 || !wTouchStart) return;
-        var dx = t0.clientX - wTouchStart.x, dy = t0.clientY - wTouchStart.y;
-        wTouchStart = null;
-        if (Math.hypot(dx, dy) > 14) return; // scrolling, not a tap
-        if (Date.now() - wTapAt < 450) return;
-        wTapAt = Date.now();
-        handleWorldTap(t0.clientX, t0.clientY);
-      }, { passive: true });
+      cv.addEventListener("pointerup", wEndPtr);
+      cv.addEventListener("pointercancel", wEndPtr);
+      cv.addEventListener("pointerleave", function () { _wHover = null; });
+      cv.addEventListener("wheel", function (ev) {
+        ev.preventDefault();
+        var p = wCanvasPos(ev.clientX, ev.clientY);
+        var f = Math.exp(-ev.deltaY * (ev.deltaMode === 1 ? 0.04 : 0.0015));
+        wZoomBy(cv, Math.max(0.7, Math.min(1.4, f)), p.x, p.y);
+      }, { passive: false });
     }
+    var zIn = $("#wZoomIn"), zOut = $("#wZoomOut"), zFit = $("#wZoomFit"), bArr = $("#wArrangeBtn");
+    if (zIn) zIn.addEventListener("click", function () { var c = $("#worldCanvas"); if (c) wZoomBy(c, 1.35); });
+    if (zOut) zOut.addEventListener("click", function () { var c = $("#worldCanvas"); if (c) wZoomBy(c, 1 / 1.35); });
+    if (zFit) zFit.addEventListener("click", function () { var c = $("#worldCanvas"); if (c) { wZoomFit(c); wSyncChips(); } });
+    if (bArr) bArr.addEventListener("click", function () { wArrangeSet(!_wArrange.on, null); });
+    var roomChips = $("#worldRoomChips");
+    if (roomChips) roomChips.addEventListener("click", function (ev) {
+      var chip = ev.target && ev.target.closest ? ev.target.closest(".loft-room-chip") : null;
+      if (!chip) return;
+      var key = chip.getAttribute("data-room"), c = $("#worldCanvas");
+      if (!c || !wRooms()[key]) return;
+      // Tapping Gracie's current room chip also resumes follow mode.
+      var isGracieRoom = !!(_wData && _wData.state && key === _wData.state.room);
+      wCamFocusRoom(c, key, isGracieRoom);
+      wSyncChips();
+    });
+    var bMenu = $("#wBtnMenu"), sheetClose = $("#worldSheetClose"), sheetBox = $("#worldSheet"), popEl = $("#worldItemPop");
+    if (bMenu) bMenu.addEventListener("click", function () { wSheetSet(!_wSheet.open); });
+    if (sheetClose) sheetClose.addEventListener("click", function () { wSheetSet(false); });
+    if (sheetBox) sheetBox.addEventListener("click", function (ev) {
+      var tab = ev.target && ev.target.closest ? ev.target.closest(".world-sheet-tab") : null;
+      if (!tab) return;
+      _wSheet.pane = tab.getAttribute("data-wpane") || "loft";
+      sheetBox.querySelectorAll(".world-sheet-tab").forEach(function (t) {
+        var on = t === tab;
+        t.classList.toggle("on", on);
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+      });
+      sheetBox.querySelectorAll(".world-pane").forEach(function (p) {
+        p.classList.toggle("hidden", p.getAttribute("data-wpane") !== _wSheet.pane);
+      });
+      var sBody = sheetBox.querySelector(".world-sheet-body");
+      if (sBody) sBody.scrollTop = 0;
+    });
+    if (popEl) popEl.addEventListener("click", function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest("[data-pop]") : null;
+      if (!b) return;
+      var act = b.getAttribute("data-pop");
+      if (act === "close") { wPopClose(); return; }
+      if (act === "visit") { wPopClose(); worldInteract("visit_toggle", {}, "Walked into Gracie's loft! 💬"); return; }
+      var it = ((_wData && _wData.items) || []).filter(function (x) { return Number(x.id) === _wPop.id; })[0];
+      if (!it) { wPopClose(); return; }
+      var iid = Number(it.id), nm = it.name || "item";
+      if (act === "use") { wPopClose(); worldInteract("use_appliance", { id: iid }, (it.function_label || "Use") + ": " + nm); return; }
+      if (act === "move") { wPopClose(); wArrangeSet(true, iid); return; }
+      if (act === "store") { wPopClose(); worldInteract("store_item", { id: iid }, "Stored it in the loft inventory 📦"); return; }
+      if (act === "tidy") { wPopClose(); worldInteract("remove_item", { id: iid }, "Tidied up item"); }
+    });
     var bMore = $("#wBtnMore"), morePan = $("#worldMore");
     if (bMore && morePan) bMore.addEventListener("click", function () {
       var open = !morePan.classList.toggle("hidden");
@@ -4269,6 +4770,8 @@
     });
     var ib = $("#worldItemsBox");
     if (ib) ib.addEventListener("click", function (ev) {
+      var mvBtn = ev.target && ev.target.closest ? ev.target.closest(".w-move-item") : null;
+      if (mvBtn) { wArrangeSet(true, Number(mvBtn.getAttribute("data-id"))); return; }
       var useBtn = ev.target && ev.target.closest ? ev.target.closest(".w-use-item") : null;
       if (useBtn) {
         var iid = Number(useBtn.getAttribute("data-id"));

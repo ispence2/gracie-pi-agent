@@ -2,6 +2,8 @@
 
 Date: 2026-12-29.
 
+Chosen art direction (from Gracie's own answers): [art-overhaul.md](art-overhaul.md).
+
 This list follows the locked rules in `docs/world-design.md` §10.1 and §10.7:
 32×32 tile grid, 3/4 top-down view, one shared palette, original or properly licensed art only, and no Stardew Valley files.
 
