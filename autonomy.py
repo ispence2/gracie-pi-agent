@@ -529,7 +529,7 @@ def _local_complete(prompt, settings, ollama_url="http://127.0.0.1:11434", json_
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "stream": False, "think": thinking_model, "keep_alive": "5m",
-        "options": {"temperature": 0.65, "num_predict": predict},
+        "options": {"temperature": 0.65, "num_predict": predict, "num_ctx": int(s.get("num_ctx") or 8192)},
     }
     if json_mode:
         payload["format"] = "json"
@@ -800,7 +800,7 @@ def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.
         pass
     loft_ctx = ""
     try:
-        loft_ctx = world_sim.build_world_context(db_fn, latest_update=upd_txt)[:700]
+        loft_ctx = world_sim.build_world_context(db_fn, latest_update=upd_txt)
     except Exception:
         pass
     is_hang = str(reason or "").startswith("hangout_")
@@ -2013,12 +2013,12 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         pass
     loft_ctx = ""
     try:
-        loft_ctx = world_sim.build_world_context(db_fn, latest_update=upd_txt)[:1200]
+        loft_ctx = world_sim.build_world_context(db_fn, latest_update=upd_txt)
     except Exception:
         pass
     mind_ctx = ""
     try:
-        mind_ctx = memory_mind.build_mind_context(db_fn, "what do I want to do right now, who am I", limit_mem=4, limit_loops=3, compact=True, latest_update=upd_txt)[:900]
+        mind_ctx = memory_mind.build_mind_context(db_fn, "what do I want to do right now, who am I", limit_mem=4, limit_loops=3, compact=True, latest_update=upd_txt)
     except Exception:
         pass
     journal_ctx = ""
@@ -2407,9 +2407,12 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
             due = c.execute(
                 "SELECT id, title, due_at FROM reminders WHERE done=0 AND notified=0 AND due_at IS NOT NULL AND due_at <= datetime('now','localtime')"
             ).fetchall()
+            pushed_titles = set()
             for r in due:
-                if callable(ntfy_fn):
-                    ntfy_fn(settings, "Gracie Reminder", r["title"])
+                tkey = " ".join(str(r["title"] or "").lower().split())
+                if callable(ntfy_fn) and tkey not in pushed_titles:
+                    ntfy_fn(settings, "Gracie", f"Hey — you asked me to remind you: {r['title']}")
+                    pushed_titles.add(tkey)
                 c.execute("UPDATE reminders SET notified=1 WHERE id=?", (r["id"],))
                 fired_reminders += 1
                 fired_list.append((r["id"], r["title"]))
@@ -2609,7 +2612,7 @@ def run_heartbeat_tick(db_fn, get_settings_fn, vitals_fn, containers_fn=None, ap
     if down and st.get("last_down_alert") != ",".join(sorted(down)):
         set_state(db_fn, "last_down_alert", ",".join(sorted(down)))
         if cfg["autonomy_mode"] == "auto" and callable(ntfy_fn):
-            ntfy_fn(settings, "BlackPi2 Alert", f"Heads up — down container(s): {', '.join(down)}")
+            ntfy_fn(settings, "Gracie", f"Oye — I see these containers down: {', '.join(down)}.")
         log_autonomy(db_fn, "watchdog", "ALERT", ",".join(down))
         world_sim.push_event(db_fn, "alert", f"Container(s) down: {', '.join(sorted(down))}", 1, source="alert", batch_key="down_alert")
         actions.append("down_alert")

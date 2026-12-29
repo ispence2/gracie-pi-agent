@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Gracie v5.3.0 — 24/7 Live 2D Cyber-Cozy Apartment Sim (Interactive Appliances, Sparks Catalog, Workbench Crafting, Rearranging, Pixel-Sprite Ready)."""
 from datetime import datetime, timedelta
+import os
 import random
 
 ROOMS = {
@@ -2030,6 +2031,9 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 _log(c, actor, "use_inventory", f"Used {iicon} {iname} from {inv_lbl}")
             else:
                 return {"ok": False, "error": "That inventory item can't be used directly. Games play on the Neon Arcade Cabinet."}, 400
+            if actor == "isaac":
+                _ev_push(c, "isaac", cue or f"Isaac used {iicon} {iname} from the {inv_lbl}.", 1,
+                         source="isaac", batch_key=f"isaac_inv_use:{iid}")
 
         elif act == "store_item":
             try:
@@ -2057,6 +2061,7 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 i_item, i_pose = 0, ""
             if actor == "isaac":
                 cue = f"Isaac put {row.get('icon') or '✨'} {row['name']} away in the {inv['name']}."
+                _ev_push(c, "isaac", cue, 1, source="isaac", batch_key=f"isaac_inv_store:{str(row['name'])[:60]}")
             life_detail = f"Stored {row['name']} in {inv['name']}"
             _log(c, actor, "store_item", f"Stored {row['name']} in {inv['name']}")
 
@@ -2082,6 +2087,7 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
             c.execute("DELETE FROM world_inventory WHERE id=?", (iid,))
             if actor == "isaac":
                 cue = f"Isaac took {row['icon'] or '✨'} {row['name']} out of the {meta.get('name', 'inventory')}."
+                _ev_push(c, "isaac", cue, 1, source="isaac", batch_key=f"isaac_inv_take:{str(row['name'])[:60]}")
             life_detail = f"Took {row['name']} out of {meta.get('name', 'inventory')}"
             _log(c, actor, "take_item", f"Took {row['name']} out of {meta.get('name', 'inventory')}")
 
@@ -2107,6 +2113,7 @@ def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
                 c.execute("UPDATE world_state SET isaac_room=?, isaac_x=?, isaac_y=? WHERE id=1", (arcade["room"], ox, oy))
             if actor == "isaac":
                 cue = f"Isaac and Gracie played Neon Paddle together and reached a rally of {score}!"
+                _ev_push(c, "isaac", cue + f" High score: {high}.", 1, source="isaac", batch_key="isaac_arcade")
                 life_detail = f"Played Neon Paddle (rally {score}, +{bonus} Sparks)"
             else:
                 activity = f"Playing Neon Paddle (rally {score})"
@@ -2184,6 +2191,27 @@ def award_sparks(db_fn, amount, reason="task", cooldown_sec=600):
     except Exception:
         return None
 
+def art_packs_brief():
+    """Short note for Gracie about the checked pixel art pack library in `art-packs/`."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "art-packs")
+    local_root = os.path.join(root, "local-only")
+    try:
+        pub = [d for d in os.listdir(root) if os.path.isfile(os.path.join(root, d, "SOURCE.txt"))]
+    except OSError:
+        pub = []
+    try:
+        local = [d for d in os.listdir(local_root) if os.path.isdir(os.path.join(local_root, d))]
+    except OSError:
+        local = []
+    if not pub and not local:
+        return ""
+    return (
+        f"Art pack library (for your coming art overhaul): {len(pub)} free CC0 pixel art packs live in `art-packs/`, "
+        f"listed in `docs/pixel-packs.md`; {len(local)} private samples in `art-packs/local-only/` must never be shared or published. "
+        "None of this art is in your loft yet."
+    )
+
+
 def build_world_context(db_fn, latest_update=""):
     """Full apartment awareness injected into Gracie's chat mind context: state, Sparks, ALL placed items/furniture & recent Isaac actions."""
     upd_txt = latest_update or default_latest_update()
@@ -2192,7 +2220,7 @@ def build_world_context(db_fn, latest_update=""):
         init_world_db(db_fn)
         with db_fn() as c:
             st = dict(c.execute("SELECT room, activity, lighting, music_on, energy, vibe, cafecito, sparks, now_playing, tv_on, tv_channel, current_book, book_page, computer_app, isaac_present, isaac_room, hangout_activity, gracie_item_id, gracie_pose, isaac_item_id, isaac_pose, arcade_high_score FROM world_state WHERE id=1").fetchone())
-            items = [dict(r) for r in c.execute("SELECT id, name, room, category, icon, note, sprite_key FROM world_items ORDER BY id DESC LIMIT 16").fetchall()]
+            items = [dict(r) for r in c.execute("SELECT id, name, room, category, icon, note, sprite_key FROM world_items ORDER BY id DESC").fetchall()]
             inv_rows = [dict(r) for r in c.execute("SELECT container, kind, name, qty FROM world_inventory ORDER BY id ASC").fetchall()]
             recent = [dict(r) for r in c.execute("SELECT detail FROM world_log WHERE actor='isaac' ORDER BY id DESC LIMIT 3").fetchall()]
             _ai = c.execute("SELECT what, why, action, progress_min, duration_min FROM world_intentions WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
@@ -2213,6 +2241,7 @@ def build_world_context(db_fn, latest_update=""):
             _names = ", ".join((f"{x['name']} x{x['qty']}" if x["kind"] == "snack" else x["name"]) for x in _entries[:8])
             inv_homes.append(f"{_im['icon']}{_im['name']} ({len(_entries)} kinds: {_names}{'…' if len(_entries) > 8 else ''})")
         inv_homes_txt = "; ".join(inv_homes)
+        art_txt = art_packs_brief()
         board_txt = f"LED Update Board: {upd_txt}. " if upd_txt else ""
         isaac_here_txt = ""
         if int(st.get("isaac_present") or 0):
@@ -2254,6 +2283,7 @@ def build_world_context(db_fn, latest_update=""):
             + " Inventory actions: world_interact(action='browse_inventory', container='bookshelf'|'record_crate'|'snack_pantry'|'game_shelf'|'keepsake_trunk', query=...) to search; use_inventory(id=...) to eat a snack, read a book, or play a record; store_item(id=...) puts a loft item away; take_item(id=...) brings it back out."
             + f" Music options: {', '.join(MUSIC_TRACKS)}. Books: {', '.join(BOOK_SHELF)}. TV channels: {', '.join(TV_CHANNELS)}."
             + f" Arcade cabinet game: you and Isaac can play the real co-op game Neon Paddle together (Loft button, or world_interact(action='arcade_score', score=...) after a game). High score: {int(st.get('arcade_high_score') or 0)}."
+            + (f" {art_txt}" if art_txt else "")
             + " Always invoke world_interact directly to buy/craft/use devices/change lighting—never roleplay it."
         )
         try:
@@ -2298,6 +2328,8 @@ def build_chat_loft_context(db_fn):
             st = dict(c.execute("SELECT * FROM world_state WHERE id=1").fetchone())
             recent = [dict(r) for r in c.execute(
                 "SELECT action, detail FROM world_log WHERE actor='isaac' ORDER BY id DESC LIMIT 2").fetchall()]
+            _owned = [dict(r) for r in c.execute(
+                "SELECT name, room, icon FROM world_items ORDER BY id DESC").fetchall()]
         live, projects_txt = {}, ""
         try:
             import life as _life
@@ -2353,6 +2385,12 @@ def build_chat_loft_context(db_fn):
             lines.append(f"- Arcade cabinet: Neon Paddle Co-op is a real game you can play with Isaac in the loft. High score: {int(st.get('arcade_high_score') or 0)}.")
         except Exception:
             pass
+        if _owned:
+            lines.append("- All your owned loft items: " + ", ".join(
+                f"{x.get('icon') or '✨'} {x.get('name')} ({x.get('room') or 'loft'})" for x in _owned) + ".")
+        _art = art_packs_brief()
+        if _art:
+            lines.append("- " + _art)
         lines.append("- Keep your reply grounded in where you are and what you are doing. Never claim you are somewhere else or invent actions you are not taking.")
         return "\n".join(lines)
     except Exception:
