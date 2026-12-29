@@ -24,6 +24,29 @@ def _src(root, *parts):
         return f.read()
 
 
+_TEST_TMP = None
+_REAL_DB_PATH = server.DB_PATH
+
+
+def setUpModule():
+    """Never let a test run touch the live app database (auto-update runs this suite on the Pi)."""
+    global _TEST_TMP
+    _TEST_TMP = tempfile.mkdtemp(prefix="gracie-tests-")
+    server.DB_PATH = os.path.join(_TEST_TMP, "gracie-tests.db")
+    for name in sorted(dir(server)):
+        if name.startswith("init_") and callable(getattr(server, name)):
+            try:
+                getattr(server, name)()
+            except TypeError:
+                pass
+
+
+def tearDownModule():
+    server.DB_PATH = _REAL_DB_PATH
+    if _TEST_TMP:
+        shutil.rmtree(_TEST_TMP, ignore_errors=True)
+
+
 class TestGracieFlagship(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -57,7 +80,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.10.0")
+        self.assertEqual(server.VERSION, "6.11.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -258,6 +281,9 @@ class TestGracieV280(unittest.TestCase):
     def test_18_abilities_reminders_lists_and_audit_log(self):
         import abilities
         abilities.init_abilities_db(server.db)
+        with server.db() as c:
+            c.execute("DELETE FROM reminders WHERE lower(trim(title))=lower(?) AND due_at=?",
+                      ("Check Hot Wheels aisle", "2026-12-26 09:00"))
         add_r = abilities.manage_reminders(server.db, "add", "Check Hot Wheels aisle", "2026-12-26 09:00")
         self.assertTrue(add_r["added"])
         lst_r = abilities.manage_reminders(server.db, "list")
@@ -661,7 +687,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.10.0")
+        self.assertEqual(res["ui_version"], "6.11.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -3011,7 +3037,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 3: Standing wants and a continuous life", doc)
         self.assertIn("built in v6.7.0", doc)
-        self.assertEqual(server.VERSION, "6.10.0")
+        self.assertEqual(server.VERSION, "6.11.0")
 
     def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
         import life, world_sim, memory_mind
@@ -4096,7 +4122,7 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
             tick = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit,
                                                ntfy_fn=lambda s, t, m: pushes.append((t, m)))
         self.assertEqual(tick["fired_reminders"], 1)
-        self.assertEqual(pushes[0], ("Gracie Reminder", "Take meds"))
+        self.assertEqual(pushes[0], ("Gracie", "Hey — you asked me to remind you: Take meds"))
         self.assertEqual(len(calls), 1)
         self.assertTrue(calls[0].startswith("event:reminder:"), calls)
         self.assertIn("event_wake", tick["actions"])
@@ -4267,6 +4293,169 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
             autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, now=t)
         self.assertEqual(calls, [])
 
+    def test_awareness_all_owned_items_and_art_packs(self):
+        import world_sim
+        world_sim.init_world_db(server.db)
+        with server.db() as c:
+            for i in range(25):
+                c.execute("INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                          (f"Awareness Test Item {i:02d}", "couch", "🧸", "test", "gracie", 50, 50,
+                           "furniture", "idle", "test_item"))
+        ctx = world_sim.build_world_context(server.db)
+        for nm in ("BlackPi2 Core", "Awareness Test Item 00", "Awareness Test Item 24"):
+            self.assertIn(nm, ctx)
+        for needle in ("Loft inventories you can go through", "Inventory actions:", "Neon Paddle", "19 free CC0 pixel art packs", "docs/pixel-packs.md"):
+            self.assertIn(needle, ctx)
+        cctx = world_sim.build_chat_loft_context(server.db)
+        self.assertIn("All your owned loft items", cctx)
+        for nm in ("BlackPi2 Core", "Awareness Test Item 00", "Awareness Test Item 24"):
+            self.assertIn(nm, cctx)
+        for needle in ("Your loft inventories", "Neon Paddle", "Art pack library"):
+            self.assertIn(needle, cctx)
+
+    def test_awareness_arcade_and_inventory_touch_wake_her(self):
+        import world_sim, wake
+        world_sim.init_world_db(server.db)
+        world_sim.interact(server.db, "visit_toggle", {}, actor="isaac")
+        _, c_buy = world_sim.interact(server.db, "buy_item", {"item_key": "arcade_cab"}, actor="gracie")
+        self.assertEqual(c_buy, 200)
+        world_sim.mark_events_seen(server.db)
+        _, c1 = world_sim.interact(server.db, "arcade_score", {"score": 7}, actor="isaac")
+        self.assertEqual(c1, 200)
+        evs = [e for e in wake.pending(server.db) if e["kind"] == "isaac"]
+        self.assertTrue(any("Neon Paddle" in e["detail"] and e["source"] == "isaac" for e in evs), evs)
+        # A second rally before she sees the first stays one batched event.
+        world_sim.interact(server.db, "arcade_score", {"score": 9}, actor="isaac")
+        self.assertEqual(sum(1 for e in wake.pending(server.db) if "Neon Paddle" in e["detail"]), 1)
+        snap = world_sim.get_world_snapshot(server.db)
+        snack = next(i for i in snap["inventories"] if i["key"] == "snack_pantry")["items"][0]
+        _, c_use = world_sim.interact(server.db, "use_inventory", {"id": snack["id"]}, actor="isaac")
+        self.assertEqual(c_use, 200)
+        self.assertTrue(any(e["kind"] == "isaac" and snack["name"] in e["detail"] for e in wake.pending(server.db)))
+        floor = next(x for x in snap["items"] if x["sprite_key"] == "casio_sa2")
+        r_st, c_st = world_sim.interact(server.db, "store_item", {"id": floor["id"]}, actor="isaac")
+        self.assertEqual(c_st, 200)
+        self.assertTrue(any(e["kind"] == "isaac" and "put" in e["detail"] and floor["name"] in e["detail"]
+                            for e in wake.pending(server.db)))
+        crate = next(i for i in r_st["inventories"] if i["key"] == "record_crate")
+        stored = next(x for x in crate["items"] if x["kind"] == "item" and x["name"] == floor["name"])
+        _, c_tk = world_sim.interact(server.db, "take_item", {"id": stored["id"]}, actor="isaac")
+        self.assertEqual(c_tk, 200)
+        self.assertTrue(any(e["kind"] == "isaac" and "took" in e["detail"] and floor["name"] in e["detail"]
+                            for e in wake.pending(server.db)))
+        # Her own arcade and inventory use does not queue Isaac events.
+        world_sim.mark_events_seen(server.db)
+        world_sim.interact(server.db, "arcade_score", {"score": 4}, actor="gracie")
+        self.assertEqual([e for e in wake.pending(server.db) if e["kind"] == "isaac"], [])
+
+    def test_awareness_wake_prompt_uses_full_context(self):
+        import json as _j, world_sim, autonomy
+        from unittest import mock
+        world_sim.init_world_db(server.db)
+        with server.db() as c:
+            for i in range(25):
+                c.execute("INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                          (f"Wake Context Item {i:02d}", "couch", "🧸", "test", "gracie", 50, 50,
+                           "furniture", "idle", "test_item"))
+        prompts = []
+
+        def fake_llm(prompt, settings, **kw):
+            prompts.append(prompt)
+            return _j.dumps({"intention": {"action": "rest", "what": "Rest a little",
+                                           "why": "A quiet pause", "duration_min": 5}}), "mock"
+
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_llm):
+            out = autonomy.run_agent_turn(server.db, self.settings, trigger="heartbeat_timer")
+        self.assertTrue(out.get("ok"), out)
+        self.assertEqual(len(prompts), 1)
+        p = prompts[0]
+        self.assertIn("Items & furniture currently in your apartment", p)
+        for nm in ("BlackPi2 Core", "Wake Context Item 00", "Wake Context Item 24"):
+            self.assertIn(nm, p)
+        for needle in ("Loft inventories you can go through", "Inventory actions:", "Neon Paddle",
+                       "High score:", "Art pack library"):
+            self.assertIn(needle, p)
+
+    def test_notifications_in_her_voice_and_reminder_guards(self):
+        import abilities
+        from unittest import mock
+        r1 = abilities.manage_reminders(server.db, "add", "Check Hot Wheels aisle", "2026-12-29 11:40")
+        self.assertTrue(r1["added"])
+        r2 = abilities.manage_reminders(server.db, "add", "check hot wheels aisle", "2026-12-29 11:40")
+        self.assertFalse(r2["added"])
+        self.assertTrue(r2.get("duplicate"))
+        self.assertEqual(r2["id"], r1["id"])
+        r3 = abilities.manage_reminders(server.db, "add", "Check Hot Wheels aisle", "2026-12-29 11:47")
+        self.assertTrue(r3["added"])
+        rows = [x for x in abilities.manage_reminders(server.db, "list")["reminders"]
+                if "hot wheels" in x["title"].lower()]
+        self.assertEqual(len(rows), 2)
+        # Two duplicate rows already in the DB fire one push in her voice, and both get marked.
+        with server.db() as c:
+            c.execute("DELETE FROM reminders")
+            c.execute("INSERT INTO reminders(title, due_at) VALUES('Check Hot Wheels aisle', datetime('now','localtime','-2 minutes'))")
+            c.execute("INSERT INTO reminders(title, due_at) VALUES('Check Hot Wheels aisle', datetime('now','localtime','-3 minutes'))")
+        pushes = []
+        vit = lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+
+        def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", **kw):
+            return {"ok": True, "kind": "rest"}
+
+        with mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn), \
+             mock.patch.object(autonomy, "run_proactive_checkin", return_value={"sent": False}), \
+             mock.patch.object(autonomy, "run_dream_cycle", return_value={"ok": True}):
+            tick = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit,
+                                               ntfy_fn=lambda s, t, m: pushes.append((t, m)))
+        self.assertEqual(tick["fired_reminders"], 2)
+        self.assertEqual(pushes, [("Gracie", "Hey — you asked me to remind you: Check Hot Wheels aisle")])
+        with server.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM reminders WHERE notified=1").fetchone()[0], 2)
+        # Older duplicate rows with the same title and due time collapse to one on init.
+        with server.db() as c:
+            c.execute("DELETE FROM reminders")
+            c.execute("INSERT INTO reminders(title, due_at) VALUES('Duplicate check', '2026-12-30 09:00')")
+            c.execute("INSERT INTO reminders(title, due_at) VALUES('Duplicate check', '2026-12-30 09:00')")
+        abilities.init_abilities_db(server.db)
+        dup_rows = [x for x in abilities.manage_reminders(server.db, "list")["reminders"] if x["title"] == "Duplicate check"]
+        self.assertEqual(len(dup_rows), 1)
+        # Pushes ask ntfy to open Gracie's app when a public URL is set.
+        sent = []
+
+        class FakeResp:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            sent.append(req)
+            return FakeResp()
+
+        with mock.patch.dict(os.environ, {"GRACIE_TS_BASE": "https://gracie.example.ts.net/"}), \
+             mock.patch.object(abilities.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertTrue(abilities.send_ntfy({"ntfy_topic": "gracie", "ntfy_enabled": True}, "Gracie", "Hi"))
+        self.assertEqual(sent[0].headers.get("Click"), "https://gracie.example.ts.net")
+        # Routine pushes come from Gracie, in her voice.
+        server.init_v21()
+        r = server.routine_create({"name": "Morning Pi Health & Backup Check", "kind": "system_health",
+                                   "schedule": "daily 07:30", "notify": True, "enabled": True})
+        pushed = []
+        old_runner = server.ROUTINE_RUNNERS["system_health"]
+        server.ROUTINE_RUNNERS["system_health"] = lambda rr: ("ok", "All normal")
+        try:
+            with mock.patch.object(server, "ntfy_settings", return_value=("https://ntfy.example.com", "topic", True)), \
+                 mock.patch.object(server, "ntfy_send", side_effect=lambda t, m, p, tags, **kw: pushed.append((t, m)) or 200):
+                res = server._run_routine_now(r["id"], "test")
+        finally:
+            server.ROUTINE_RUNNERS["system_health"] = old_runner
+        self.assertTrue(res["notified"])
+        self.assertEqual(pushed[0][0], "Gracie")
+        self.assertIn("Quick note from me (Morning Pi Health & Backup Check)", pushed[0][1])
+        self.assertIn("All normal", pushed[0][1])
+
     def test_v690_status_settings_ui_and_docs(self):
         import json as _j, threading, urllib.request, world_sim
         from http.server import ThreadingHTTPServer
@@ -4302,8 +4491,8 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 4: Wake on what matters, and learn from results", doc)
         self.assertIn("built in v6.10.0", doc)
-        self.assertIn("v6.10.0", _src(ROOT, "README.md"))
-        self.assertEqual(server.VERSION, "6.10.0")
+        self.assertIn("v6.11.0", _src(ROOT, "README.md"))
+        self.assertEqual(server.VERSION, "6.11.0")
 
 
 class FakeRespStub:

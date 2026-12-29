@@ -249,6 +249,12 @@ def init_abilities_db(db_fn):
             );
             """
         )
+        # Collapse exact duplicate pending reminders (same title and due time), e.g. from old test runs.
+        c.execute(
+            "DELETE FROM reminders WHERE done=0 AND id NOT IN ("
+            "SELECT MIN(id) FROM reminders WHERE done=0 "
+            "GROUP BY lower(trim(title)), COALESCE(due_at, ''))"
+        )
 
 
 def log_audit(db_fn, tool_name, ok, summary=""):
@@ -525,8 +531,17 @@ def manage_reminders(db_fn, action, title="", due_at="", rid=None):
             t = (title or "").strip()
             if not t:
                 raise ValueError("title is required")
-            cur = c.execute("INSERT INTO reminders(title, due_at) VALUES(?, ?)", (t[:240], (due_at or "").strip() or None))
-            return {"added": True, "id": cur.lastrowid, "title": t, "due_at": (due_at or "").strip() or None}
+            due = (due_at or "").strip() or None
+            if due:
+                dup = c.execute(
+                    "SELECT id, title, due_at FROM reminders WHERE done=0 AND lower(trim(title))=lower(?) AND due_at=?",
+                    (t[:240], due),
+                ).fetchone()
+                if dup:
+                    return {"added": False, "duplicate": True, "id": dup["id"],
+                            "title": dup["title"], "due_at": dup["due_at"]}
+            cur = c.execute("INSERT INTO reminders(title, due_at) VALUES(?, ?)", (t[:240], due))
+            return {"added": True, "id": cur.lastrowid, "title": t, "due_at": due}
         if act == "complete":
             c.execute("UPDATE reminders SET done=1 WHERE id=?", (int(rid),))
             return {"completed": True, "id": int(rid)}
@@ -695,6 +710,15 @@ def jellyfin_power(action="status"):
     return {"ok": True, "container": "jellyfin", "action": act, "state": "running" if act == "wake" else "exited"}
 
 
+def public_app_url():
+    """Public HTTPS URL for the app, if configured (used to make pushes open Gracie)."""
+    for key in ("GRACIE_TS_BASE", "GABRIEL_TS_BASE"):
+        base = (os.environ.get(key) or "").strip().rstrip("/")
+        if base.startswith(("http://", "https://")) and "your-pi" not in base:
+            return base
+    return ""
+
+
 def send_ntfy(settings, title, message):
     s = settings or {}
     topic = (s.get("ntfy_topic") or os.environ.get("NTFY_TOPIC", "")).strip()
@@ -704,7 +728,11 @@ def send_ntfy(settings, title, message):
         return False
     base = (s.get("ntfy_server") or "https://ntfy.sh").rstrip("/")
     url = topic if topic.startswith("http") else f"{base}/{urllib.parse.quote(topic)}"
-    req = urllib.request.Request(url, data=(message or "").encode("utf-8"), headers={"Title": str(title or "Gracie")[:80]}, method="POST")
+    headers = {"Title": str(title or "Gracie")[:80]}
+    click = public_app_url()
+    if click:
+        headers["Click"] = click
+    req = urllib.request.Request(url, data=(message or "").encode("utf-8"), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=8):
             return True

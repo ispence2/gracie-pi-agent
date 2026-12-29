@@ -78,7 +78,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.10.0"
+VERSION = "6.11.0"
 LATEST_UPDATE = _readme_release(VERSION)
 
 def _env(key, default=""):
@@ -4428,14 +4428,25 @@ def ntfy_settings():
     return (s.get("ntfy_server") or "https://ntfy.sh").rstrip("/"), s.get("ntfy_topic") or "", bool(s.get("ntfy_enabled"))
 
 
+def _ntfy_click():
+    base = (TS_BASE or "").strip().rstrip("/")
+    if base.startswith(("http://", "https://")) and "your-pi" not in base:
+        return base
+    return ""
+
+
 def ntfy_send(title, message, priority=3, tags=None, force=False):
     server, topic, enabled = ntfy_settings()
     if not topic:
         raise ValueError("no ntfy topic is set")
     if not enabled and not force:
         raise ValueError("push alerts are turned off in Settings")
-    body = json.dumps({"topic": topic, "title": str(title)[:200], "message": str(message)[:3800],
-                       "priority": int(priority), "tags": list(tags or [])}).encode()
+    info = {"topic": topic, "title": str(title)[:200], "message": str(message)[:3800],
+            "priority": int(priority), "tags": list(tags or [])}
+    click = _ntfy_click()
+    if click:
+        info["click"] = click
+    body = json.dumps(info).encode()
     req = urllib.request.Request(server + "/", data=body, method="POST",
                                  headers={"Content-Type": "application/json", "User-Agent": "Gracie/" + VERSION})
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -4459,7 +4470,11 @@ def _run_routine_now(rid, trigger):
             _, _, enabled = ntfy_settings()
             if enabled:
                 icon = {"ok": "white_check_mark", "warn": "warning", "error": "x"}.get(status, "bell")
-                ntfy_send("Gracie · " + r["name"], summary, 4 if status != "ok" else 3, [icon])
+                if status == "ok":
+                    note = f"Quick note from me ({r['name']}):\n{summary}"
+                else:
+                    note = f"Oye — my {r['name']} needs a look:\n{summary}"
+                ntfy_send("Gracie", note, 4 if status != "ok" else 3, [icon])
                 notified = True
         except Exception as e:  # noqa: BLE001
             push_err = str(e)[:120]
@@ -7521,7 +7536,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"run": submit_routine(m.group(1), "manual").result(timeout=1500)})
                 if p == "/api/ntfy/test":
                     srv, topic, _ = ntfy_settings()
-                    st = ntfy_send("Gracie test push", "Push alerts from %s are working. 🙌" % DEVICE, 3, ["white_check_mark"], force=True)
+                    st = ntfy_send("Gracie", "Push check from %s: I can reach you here. 💜" % DEVICE, 3, ["white_check_mark"], force=True)
                     return self._json({"ok": 200 <= st < 300, "status": st, "topic": topic, "server": srv})
                 return self._json({"error": "not found"}, 404)
 
