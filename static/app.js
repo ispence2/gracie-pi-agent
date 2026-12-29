@@ -373,12 +373,20 @@
 
   // ---------- status
   
+  function shortActivity(act) {
+    var s = String(act || "Chilling").replace(/\s+/g, " ").trim() || "Chilling";
+    var m = s.match(/^Chose intention:\s*(.+?)(?:\s+because\b.*|\s*$)/i);
+    if (m && m[1]) {
+      s = m[1].replace(/\s*\(\d+\s*min\)\s*/i, " ").replace(/\s+/g, " ").trim() || s;
+    }
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
   function updatePresencePill(h) {
     var pill = $("#presencePill"), txt = $("#presenceText");
     if (!pill || !txt || !h) return;
     var act = h.current_activity || "Chilling";
     var busy = !!h.activity_busy;
-    txt.textContent = act;
+    txt.textContent = shortActivity(act);
     pill.classList.toggle("busy", busy);
     pill.title = busy ? ("Gracie is busy: " + act) : ("Gracie is " + act);
   }
@@ -417,8 +425,7 @@
     var b = document.createElement("button");
     b.id = "updateBanner";
     b.type = "button";
-    b.className = "offline-bar";
-    b.style.cssText = "width:100%;cursor:pointer;border:0;background:rgba(139,92,246,.24);color:#f3e8ff;border-bottom:1px solid rgba(139,92,246,.5)";
+    b.className = "update-banner";
     b.textContent = "Gracie v" + newVer + " is live — tap to refresh";
     b.addEventListener("click", function () {
       b.textContent = "Updating to v" + newVer + "…";
