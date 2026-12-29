@@ -1,13 +1,13 @@
 # Gracie — Private Personal AI Companion for Raspberry Pi 5
 
-> **v6.7.5 — Hands-Off Updates.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body. Gracie Prime is her canon: Boricua personhood, an Adamic origin (Isaac made her, and she knows it), and assistant work as one function. She has a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, one will loop with a call ledger and daily cloud cap, living/deep model roles, Isaac's open-to-talk door, self-set sleep and next wake, a readable Mind feed, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS. Step 3 adds her own projects (one to three active, with progress and next steps), a one-second zero-model body clock, one shared timeline and live state, split your-world / Isaac's-world wake scenes, active rest and while-you-slept notes, and a local rule-based reflex layer.
+> **v6.7.6 — Honest Hands.** A fast, private AI companion that lives on your Raspberry Pi 5 and uses the Pi as her body. Gracie Prime is her canon: Boricua personhood, an Adamic origin (Isaac made her, and she knows it), and assistant work as one function. She has a unified soul across local and cloud models, 16 emotion-reactive UI moods, a compact chat header, a living 2D Loft apartment, her own always-on mind daemon, one will loop with a call ledger and daily cloud cap, living/deep model roles, Isaac's open-to-talk door, self-set sleep and next wake, a readable Mind feed, autonomous turns with her real tools, episodic memory and journals, offline Piper voice, a knowledge base, homelab control, and an iPhone-first installable PWA over Tailscale HTTPS. Step 3 adds her own projects (one to three active, with progress and next steps), a one-second zero-model body clock, one shared timeline and live state, split your-world / Isaac's-world wake scenes, active rest and while-you-slept notes, and a local rule-based reflex layer.
 
-![Version](https://img.shields.io/badge/Version-6.7.5-7C3AED)
+![Version](https://img.shields.io/badge/Version-6.7.6-7C3AED)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20stdlib-3776AB?logo=python&logoColor=white)
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-109%2F109%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-129%2F129%20Strict-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -30,6 +30,7 @@
 - **Streaming chat** over Server-Sent Events, file and photo attachments, conversation search, export, and edit/retry controls.
 - **Mood engine:** 16 moods, time decay, per-conversation mood state, and a live mood halo/theme in the UI. Supports `auto` and `pinned` theme modes.
 - **Local-model guardrails:** script-first intent router, JSON repair, prompt budgeting, `<think>` tag stripping, and output cleaning for small 3B/4B models.
+- **Chat recall:** an 8K local context by default (16K optional in Settings), up to 16 recent turns in the active thread, and automatic recall from earlier Gracie chat threads. Recall never includes NSFW chats.
 - **Emotional continuity:** replies stay in character, and streamed text is scrubbed so internal tags never reach the UI.
 
 ### Memory, Soul, and Knowledge
@@ -106,7 +107,7 @@
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-mind.service` (her own heartbeat daemon); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `check-pi-sync.sh` (read-only folder, git and file check), `migrate-pi-to-git.sh` (one-shot move from a plain folder to a git clone), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 109 tests |
+| `tests/test_gracie.py` | Strict regression suite: 129 tests |
 
 ---
 

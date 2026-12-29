@@ -10,6 +10,7 @@ optional "Turbo Brain" (any OpenAI-compatible cloud API) that always falls back 
 v2.2.0: skills/playbooks with a fast intent router + save_skill, automatic context pre-fetch (Auto-RAG) from the
 knowledge base and memories before the model thinks, and Gemini (free tier) as the default Turbo Brain preset.
 """
+import ast
 import gzip
 import html
 import http.client
@@ -77,7 +78,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.7.5"
+VERSION = "6.7.6"
 LATEST_UPDATE = _readme_release(VERSION)
 
 def _env(key, default=""):
@@ -146,7 +147,7 @@ NSFW_MIN_PREDICT = 640
 DEFAULT_SETTINGS = {
     "model": "qwen2.5:3b",
     "temperature": 0.6,
-    "num_ctx": 4096,
+    "num_ctx": 8192,
     "num_predict": 1024,
     "persona_addendum": "",          # legacy (<= v2.3.6); kept in sync with persona_default
     "persona_default": "",           # v2.3.7: per-mode custom personality instructions
@@ -208,16 +209,21 @@ AGENT_PERSONA = (
     GRACIE_CORE + "\n"
     "HOME: You live on __DEVICE__, an 8 GB Raspberry Pi 5 with a 512 GB USB drive at /mnt/usbdata. Speak to __OWNER__ as 'you'. "
     "Keep answers natural, concise, and honest—even when reporting Pi vitals or schedules, stay in your real Gracie voice.\n"
-    "TOOLS: call a tool only when you need live Pi data, a web lookup, or __OWNER__'s saved knowledge. If a question needs "
-    "several kinds of live data, call every tool needed (you may call more than one at once). Answer advice, opinion "
-    "and general-knowledge questions directly WITHOUT tools. For current events, versions, prices or facts you are not sure "
-    "of, use web_search (then fetch_page if needed); search each part of a two-part question separately and cite source URLs. "
-    "When __OWNER__ asks about something discussed in an earlier chat, use search_past_chats. "
+    "TOOLS: call a tool when you need live Pi data, a web lookup, __OWNER__'s saved knowledge, a real Loft action, or to save "
+    "a lasting memory or journal entry. If a question needs several kinds of live data, call every tool needed (you may call more "
+    "than one at once). Answer advice, opinion and general-knowledge questions directly WITHOUT tools. For current events, versions, "
+    "prices or facts you are not sure of, use web_search (then fetch_page if needed); search each part of a two-part question separately "
+    "and cite source URLs. When __OWNER__ asks about something discussed in an earlier chat, use search_past_chats. "
     "When __OWNER__ asks about his work schedule, shifts, days off, weekly hours, or who he is working with, use get_work_schedule. "
     "When __OWNER__ mentions his notes, studies, lore or knowledge base, use kb_search (not web_search). Only restart a container "
     "when __OWNER__ explicitly asks. Live values in earlier messages are stale: call tools again for current status. If fetch_page "
     "is blocked, say private, local and Tailnet addresses are blocked on purpose for safety; suggest no workaround. Never invent live numbers; "
     "only state values and statuses a tool returned in this turn.\n"
+    "TOOLS ARE REAL ACTIONS: use the native tool channel. Never type JSON, a tool name, or fake tool output in chat. Never say you "
+    "checked, saw, used, saved, wrote, made, or changed something unless a tool result in this turn proves it. Save a lasting personal "
+    "fact or preference about __OWNER__ with memory_save as soon as he shares it, even if he does not say 'remember'. Use "
+    "write_journal_entry when a moment genuinely moves you to journal. If live status or a real Loft action matters, call the "
+    "right tool first and speak from its result.\n"
     "You CANNOT run shell commands, install or remove apps, create or edit schedules (__OWNER__ does that in System > Routines), "
     "send messages, or change settings. The routines tool can list routines or run one now when he asks. "
     "If asked, say so plainly and suggest what __OWNER__ can do.\n"
@@ -371,8 +377,8 @@ def save_settings(data):
             clean[k] = round(min(1.5, max(0.0, float(v))), 2)
         elif k == "num_ctx":
             v = int(v)
-            if v not in (2048, 4096, 8192):
-                raise ValueError("num_ctx must be 2048, 4096 or 8192")
+            if v not in (2048, 4096, 8192, 16384):
+                raise ValueError("num_ctx must be 2048, 4096, 8192 or 16384")
             clean[k] = v
         elif k == "num_predict":
             clean[k] = int(min(2048, max(64, int(v))))
@@ -851,7 +857,7 @@ def browse_usb_files(path=""):
 
 
 def remember_fact(content):
-    return add_memory(content)
+    return memory_mind.add_episodic_memory(db, (content or "").strip()[:1000], importance=4, api_key="")
 
 
 def forget_fact(query):
@@ -2423,8 +2429,8 @@ AGENT_TOOLS = [
         {"job_id": {"type": "integer", "description": "optional download job id; omit for recent downloads"}}),
     _fn("kb_save", "Save a verified fact or study note to the knowledge base so you remember it later. Use when __OWNER__ asks you to save/learn something.",
         {"title": {"type": "string"}, "content": {"type": "string"}, "tags": {"type": "string", "description": "comma separated"}}, ["title", "content"]),
-    _fn("memory_save", "Save a lasting personal fact or preference about __OWNER__ (only when he shares one or asks you to remember it).",
-        {"content": {"type": "string"}}, ["content"]),
+    _fn("memory_save", "Save a lasting personal fact, preference, promise, or important detail about __OWNER__ or your shared life. Call this whenever he shares something worth keeping or asks you to remember it; never type tool JSON in chat.",
+        {"content": {"type": "string", "description": "one clear standalone sentence with the lasting fact"}}, ["content"]),
     _fn("search_past_chats", "Search __OWNER__'s earlier Gracie chat messages (never NSFW chats) to recall something discussed previously.",
         {"query": {"type": "string", "description": "keywords or phrase to look for in past chats"}}, ["query"]),
     _fn("get_work_schedule", "Read __OWNER__'s saved work schedule (shifts, days off, coworkers on shift, store number, weekly hours). "
@@ -2472,8 +2478,8 @@ AGENT_PERM = {"search_media": "web_access", "download_media": "web_access", "dow
               "docker_stats": "docker_inspect", "net_diag": "pi_vitals",
               "home_assistant": None, "jellyfin_search": None, "adguard_control": None, "system_updates": None, "jellyfin_power": "docker_restart"}
 MAX_TOOL_ROUNDS = 3
-AGENT_HISTORY_TURNS = 4
-TURBO_HISTORY_MESSAGES = 28
+AGENT_HISTORY_TURNS = 16
+TURBO_HISTORY_MESSAGES = 40
 RESTART_ASK_RE = re.compile(r"\b(restart|reboot|bounce|relaunch)\b", re.I)
 
 
@@ -2487,6 +2493,7 @@ def _arg(a, *names, default=""):
 
 def run_agent_tool(name, args, settings, user_text, conversation_id=None, autonomous=False):
     args = args if isinstance(args, dict) else {}
+    name = local_guard.normalize_tool_name(name)
     if name not in AGENT_NAMES:
         return {"name": name, "args": args, "ok": False, "error": "unknown tool"}
     perm = AGENT_PERM.get(name)
@@ -2532,7 +2539,8 @@ def run_agent_tool(name, args, settings, user_text, conversation_id=None, autono
         elif name == "kb_save":
             data = kb_save(_arg(args, "title"), _arg(args, "content", "text"), _arg(args, "tags"), "learned")
         elif name == "memory_save":
-            data = add_memory(str(_arg(args, "content", "fact")))
+            content = str(_arg(args, "content", "fact", "text", "memory", "value")).strip()
+            data = memory_mind.add_episodic_memory(db, content, importance=4, api_key="")
         elif name == "search_past_chats":
             if brain_mode(settings) == "nsfw":
                 raise PermissionError("search_past_chats is disabled in NSFW mode")
@@ -2747,47 +2755,450 @@ def build_agent_system(settings, mode=None):
     return "\n\n".join(parts)
 
 
-def _tool_calls_from_text(txt):
-    """Small models sometimes print a tool call as JSON instead of using the native channel."""
-    t = (txt or "").strip()
-    t = re.sub(r"^~~~\w*|^```\w*|~~~$|```$", "", t).strip()
-    if not t.startswith(("{", "[")):
-        return None
+def _collect_tool_calls(obj, depth=0):
+    if depth > 4:
+        return []
+    if isinstance(obj, list):
+        out = []
+        for item in obj:
+            out.extend(_collect_tool_calls(item, depth + 1))
+        return out
+    if not isinstance(obj, dict):
+        return []
+    for key in ("tool_calls", "tools", "tool_call"):
+        if key in obj and isinstance(obj[key], (list, dict)):
+            got = _collect_tool_calls(obj[key], depth + 1)
+            if got:
+                return got
+    if not any(k in obj for k in ("name", "function", "tool")):
+        for key, val in obj.items():
+            nm = local_guard.normalize_tool_name(key)
+            if nm in AGENT_NAMES and isinstance(val, dict):
+                return [{"function": {"name": nm, "arguments": val}}]
+        return []
+    fn = obj.get("function") if isinstance(obj.get("function"), dict) else obj
+    raw_name = fn.get("name") or obj.get("tool") or obj.get("name")
+    if not raw_name and isinstance(obj.get("function"), str):
+        raw_name = obj.get("function")
+    name = local_guard.normalize_tool_name(raw_name)
+    if name not in AGENT_NAMES:
+        return []
+    arg_keys = ("arguments", "args", "parameters", "input")
+    args = None
+    for src in (fn, obj):
+        for k in arg_keys:
+            if k in src and src[k] is not None:
+                args = src[k]
+                break
+        if args is not None:
+            break
+    if args is None:
+        args = {k: v for k, v in obj.items() if k not in ("name", "function", "tool", "type")}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = {}
+    return [{"function": {"name": name, "arguments": args if isinstance(args, dict) else {}}}]
+
+
+_TOOL_CALL_TOKENS = sorted(
+    {n.lower() for n in AGENT_NAMES} | set(local_guard.TOOL_ALIASES),
+    key=len, reverse=True)
+_TOOL_TOKEN_ALT = "|".join(re.escape(n) for n in _TOOL_CALL_TOKENS)
+_KW_ARG_RE = re.compile(
+    r"""([A-Za-z_]\w*)\s*=\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|(-?\d+(?:\.\d+)?|true|false|null))""",
+    re.I | re.S)
+_TOOL_LABEL_RE = re.compile(
+    r"(?i)\[\s*(?:" + _TOOL_TOKEN_ALT + r")\s*"
+    r"(?::[^\]\n]{0,500}|\(\s*\)|\([^\]\n]{0,4000}=[^\]\n]{0,4000})\s*\]\s*")
+_STALE_TOOLS_LABEL_RE = re.compile(r"(?is)\[\s*that reply used live tools\b[^\]]*\]\s*")
+
+
+def _json_blob_spans(text):
+    """Balanced JSON objects/arrays inside prose as (start, end, blob), ignoring braces inside strings."""
+    text = text or ""
+    blobs, i, n = [], 0, len(text)
+    while i < n:
+        if text[i] not in "{[":
+            i += 1
+            continue
+        start, depth, in_str, esc, j = i, 0, False, False, i
+        found = None
+        while j < n:
+            c = text[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+            else:
+                if c == '"':
+                    in_str = True
+                elif c in "{[":
+                    depth += 1
+                elif c in "}]":
+                    depth -= 1
+                    if depth == 0:
+                        found = j + 1
+                        break
+            j += 1
+        if found:
+            blobs.append((start, found, text[start:found]))
+            i = found
+        else:
+            i = start + 1
+    return blobs
+
+
+def _json_blobs(text):
+    return [blob for _, _, blob in _json_blob_spans(text)]
+
+
+def _remove_spans(text, spans):
+    if not spans:
+        return text
+    out, last = [], 0
+    for a, b in sorted(spans):
+        if a < last:
+            continue
+        out.append(text[last:a])
+        last = b
+    out.append(text[last:])
+    return "".join(out)
+
+
+def _unescape_kw_value(s):
+    out, esc = [], False
+    for c in s:
+        if esc:
+            out.append({"n": "\n", "t": "\t", "r": "\r"}.get(c, c))
+            esc = False
+        elif c == "\\":
+            esc = True
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def _parse_python_kwargs(inner):
+    """Parse name(...) keyword arguments safely (Python literals, JSON dict, or key='value' fallback)."""
+    s = (inner or "").strip()
+    if not s:
+        return {}, True
     try:
-        obj = json.loads(t)
-    except ValueError:
-        return None
-    objs = obj if isinstance(obj, list) else [obj]
-    calls = []
-    for o in objs:
-        if not isinstance(o, dict):
-            return None
-        fn = o.get("function") if isinstance(o.get("function"), dict) else o
-        name = fn.get("name")
-        args = fn.get("arguments", fn.get("parameters", {}))
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except ValueError:
-                args = {}
-        if name not in AGENT_NAMES:
-            return None
-        calls.append({"function": {"name": name, "arguments": args if isinstance(args, dict) else {}}})
+        tree = ast.parse("f(" + s + ")", mode="eval")
+        call = tree.body
+        if isinstance(call, ast.Call):
+            args, ok = {}, True
+            for a in call.args:
+                try:
+                    val = ast.literal_eval(a)
+                except Exception:
+                    ok = False
+                    break
+                if isinstance(val, dict):
+                    args.update(val)
+                else:
+                    ok = False
+                    break
+            if ok:
+                for kw in call.keywords:
+                    if kw.arg is None:
+                        ok = False
+                        break
+                    try:
+                        args[kw.arg] = ast.literal_eval(kw.value)
+                    except Exception:
+                        ok = False
+                        break
+            if ok:
+                return args, True
+    except Exception:
+        pass
+    if s.startswith("{"):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                return obj, True
+        except Exception:
+            pass
+    args = {}
+    for m in _KW_ARG_RE.finditer(s):
+        if m.group(2) is not None:
+            args[m.group(1)] = _unescape_kw_value(m.group(2))
+        elif m.group(3) is not None:
+            args[m.group(1)] = _unescape_kw_value(m.group(3))
+        else:
+            raw = (m.group(4) or "").lower()
+            if raw == "true":
+                args[m.group(1)] = True
+            elif raw == "false":
+                args[m.group(1)] = False
+            elif raw == "null":
+                args[m.group(1)] = None
+            else:
+                try:
+                    args[m.group(1)] = float(raw) if "." in raw else int(raw)
+                except ValueError:
+                    args[m.group(1)] = raw
+    return (args, True) if args else ({}, False)
+
+
+def _find_python_tool_calls(text, allow_inline=False):
+    """Find write_journal_entry(about='life', ...) style calls, with or without [brackets]."""
+    calls, spans = [], []
+    if not text:
+        return calls, spans
+    pat = re.compile(r"(?<![A-Za-z0-9_])(" + _TOOL_TOKEN_ALT + r")\s*\(", re.I)
+    covered_until = -1
+    for m in pat.finditer(text):
+        if m.start() < covered_until:
+            continue
+        nm = local_guard.normalize_tool_name(m.group(1).lower())
+        if nm not in AGENT_NAMES:
+            continue
+        open_idx = m.end() - 1
+        depth, quote, esc, close = 0, None, False, None
+        for j in range(open_idx, len(text)):
+            c = text[j]
+            if quote:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == quote:
+                    quote = None
+            else:
+                if c in ("'", '"'):
+                    quote = c
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close = j
+                        break
+        if close is None:
+            continue
+        s0 = m.start(1)
+        b0 = s0
+        while b0 > 0 and text[b0 - 1] in " \t":
+            b0 -= 1
+        bracketed = b0 > 0 and text[b0 - 1] == "["
+        span_start = b0 - 1 if bracketed else s0
+        span_end = close + 1
+        if bracketed:
+            b1 = close + 1
+            while b1 < len(text) and text[b1] in " \t":
+                b1 += 1
+            if b1 < len(text) and text[b1] == "]":
+                span_end = b1 + 1
+        line_start = text.rfind("\n", 0, s0) + 1
+        at_line_start = not text[line_start:s0].strip()
+        if not bracketed and not at_line_start and not allow_inline:
+            continue
+        inner = text[open_idx + 1:close]
+        args, ok = _parse_python_kwargs(inner)
+        if ok:
+            calls.append({"function": {"name": nm, "arguments": args}})
+            spans.append((span_start, span_end))
+            covered_until = span_end
+        elif bracketed:
+            spans.append((span_start, span_end))
+            covered_until = span_end
+    return calls, spans
+
+
+def _find_colon_tool_calls(text):
+    """Recover [memory_save: content='...'] style calls; plain [tool:action] labels stay strip-only."""
+    calls, spans = [], []
+    if not text:
+        return calls, spans
+    pat = re.compile(r"\[\s*(" + _TOOL_TOKEN_ALT + r")\s*:\s*([^\]\n]{1,2000})\]", re.I)
+    for m in pat.finditer(text):
+        inner = m.group(2).strip()
+        if "=" not in inner:
+            continue
+        nm = local_guard.normalize_tool_name(m.group(1).lower())
+        if nm not in AGENT_NAMES:
+            continue
+        args, ok = _parse_python_kwargs(inner)
+        if ok and args:
+            calls.append({"function": {"name": nm, "arguments": args}})
+            spans.append(m.span())
+    return calls, spans
+
+
+def _strip_tool_labels(text):
+    if not text:
+        return text
+    t = _STALE_TOOLS_LABEL_RE.sub("", text)
+    t = _TOOL_LABEL_RE.sub("", t)
+    # Unclosed bracket call leak like "[write_journal_entry(about='life'": drop to end of line.
+    t = re.sub(r"(?i)\[\s*(?:" + _TOOL_TOKEN_ALT + r")\s*:\s*[^\]\n]{0,400}$", "", t, flags=re.M)
+    return t
+
+
+def _tidy_tool_text(text):
+    t = _strip_tool_labels(text or "")
+    t = re.sub(r"```[A-Za-z0-9_-]*[ \t]*\r?\n?[ \t]*```", "", t)
+    t = re.sub(r"(?m)^[ \t]*(?:```|~~~)[A-Za-z0-9_-]*[ \t]*$", "", t)
+    t = re.sub(r"[ \t]+\n", "\n", t)
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
+
+
+def _extract_tool_calls_and_clean(txt):
+    """Return (calls, visible_text) for JSON, Python-style, bracketed, or tagged tool text."""
+    raw = local_guard.strip_think_tags(txt or "")
+    calls, seen, spans = [], set(), []
+
+    def add(call):
+        fn = call.get("function") or {}
+        key = (fn.get("name"), json.dumps(fn.get("arguments") or {}, sort_keys=True, default=str))
+        if fn.get("name") and key not in seen:
+            seen.add(key)
+            calls.append(call)
+
+    for m in re.finditer(r"<tool_call>(.*?)</tool_call>", raw, re.S | re.I):
+        spans.append(m.span())
+        inner = m.group(1).strip()
+        parsed = []
+        try:
+            parsed = _collect_tool_calls(json.loads(inner))
+        except (ValueError, TypeError):
+            parsed = []
+        if not parsed:
+            parsed, _ = _find_python_tool_calls(inner, allow_inline=True)
+        for c in parsed:
+            add(c)
+    cleaned = _remove_spans(raw, spans)
+
+    json_spans = []
+    for a, b, blob in _json_blob_spans(cleaned):
+        try:
+            obj = json.loads(blob)
+        except (ValueError, TypeError):
+            continue
+        got = _collect_tool_calls(obj)
+        if got:
+            json_spans.append((a, b))
+            for c in got:
+                add(c)
+    cleaned = _remove_spans(cleaned, json_spans)
+
+    py_calls, py_spans = _find_python_tool_calls(cleaned)
+    for c in py_calls:
+        add(c)
+    cleaned = _remove_spans(cleaned, py_spans)
+
+    colon_calls, colon_spans = _find_colon_tool_calls(cleaned)
+    for c in colon_calls:
+        add(c)
+    cleaned = _remove_spans(cleaned, colon_spans)
+
+    return calls, _tidy_tool_text(cleaned)
+
+
+def _tool_calls_from_text(txt):
+    """Recover tool calls typed as JSON, Python-style calls, bracketed labels, or XML tags."""
+    calls, _ = _extract_tool_calls_and_clean(txt)
     return calls or None
+
+
+class _ToolTextGate:
+    """Stream prose normally, but hold suspected tool-call text so it never leaks into chat."""
+    _MARKERS = ('<tool_call', '{"name"', '{ "name"', '{"function"', '{ "function"',
+                '{"tool_calls"', '{ "tool_calls"', '{"tools"', '{ "tools"', '"tool_calls"')
+
+    def __init__(self, use_tools=True, keep=64):
+        self.use_tools = bool(use_tools)
+        self.keep = keep
+        self.pending = ""
+        self.started = False
+        self.holding = False
+        markers = list(self._MARKERS)
+        for n in _TOOL_CALL_TOKENS:
+            markers.extend([n + "(", "[" + n, "\n" + n + "("])
+        self._markers = tuple(dict.fromkeys(m.lower() for m in markers))
+
+    def _marker_index(self):
+        low = self.pending.lower()
+        hits = [low.find(m) for m in self._markers]
+        hits = [i for i in hits if i >= 0]
+        return min(hits) if hits else -1
+
+    def feed(self, txt):
+        if not txt:
+            return []
+        if not self.use_tools:
+            return [txt]
+        self.pending += txt
+        if self.holding:
+            return []
+        if not self.started:
+            s = self.pending.lstrip()
+            if not s:
+                return []
+            if s[0] in "{[~`":
+                self.holding = True
+                self.started = True
+                return []
+            self.started = True
+        idx = self._marker_index()
+        if idx >= 0:
+            out = self.pending[:idx]
+            self.pending = self.pending[idx:]
+            self.holding = True
+            return [out] if out else []
+        if len(self.pending) > self.keep:
+            out = self.pending[:-self.keep]
+            self.pending = self.pending[-self.keep:]
+            return [out]
+        return []
+
+    def finish(self):
+        txt = self.pending
+        self.pending = ""
+        if not txt:
+            return "", []
+        if self.use_tools:
+            calls, cleaned = _extract_tool_calls_and_clean(txt)
+            if calls:
+                return cleaned, calls
+            if cleaned != txt:
+                return cleaned, []
+        return txt, []
 
 
 def agent_round(messages, settings, use_tools=True, num_predict=None, tools=None):
     """One streamed /api/chat call. Yields ('delta', text) | ('calls', [..]) | ('stats', {...}) | ('held', text)."""
-    guarded_msgs = local_guard.prepare_local_messages(messages, max_turns=10, max_system_chars=3200)
-    payload = {"model": settings["model"], "messages": guarded_msgs, "stream": True, "keep_alive": "5m", "think": False,
+    num_ctx = int(settings.get("num_ctx") or DEFAULT_SETTINGS["num_ctx"])
+    if num_ctx <= 4096:
+        max_turns, sys_cap, chat_cap = 16, 3200, 4500
+    elif num_ctx <= 8192:
+        max_turns, sys_cap, chat_cap = 56, 6000, 10000
+    else:
+        max_turns, sys_cap, chat_cap = 64, 8500, 20000
+    guarded_msgs = local_guard.prepare_local_messages(messages, max_turns=max_turns,
+                                                      max_system_chars=sys_cap, max_chat_chars=chat_cap)
+    thinking_model = local_guard.model_uses_thinking(settings.get("model"))
+    payload = {"model": settings["model"], "messages": guarded_msgs, "stream": True, "keep_alive": "5m", "think": thinking_model,
                "options": local_guard.tuned_local_options(llm_options(settings, num_predict))}
     if use_tools:
-        _last_u = next((m.get("content") or "" for m in reversed(guarded_msgs) if m.get("role") == "user"), "")
-        _pruned = local_guard.prune_tools_for_local(_last_u, tools or AGENT_TOOLS, max_tools=4)
+        _users = [m.get("content") or "" for m in guarded_msgs if m.get("role") == "user"]
+        _plain = [u for u in _users if not u.lstrip().startswith("[SYSTEM GUARDRAIL]")]
+        _guards = [u for u in _users if u.lstrip().startswith("[SYSTEM GUARDRAIL]")]
+        _last_u = ((_plain[-1] if _plain else "") + "\n" + "\n".join(_guards)).strip()
+        _pruned = local_guard.prune_tools_for_local(_last_u, tools or AGENT_TOOLS, max_tools=6)
         if _pruned:
             payload["tools"] = _pruned
     req = urllib.request.Request(OLLAMA + "/api/chat", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
-    held, holding, started, calls = "", None, False, []
+    gate = _ToolTextGate(use_tools=use_tools)
+    calls = []
     with LLM_LOCK:
         with urllib.request.urlopen(req, timeout=600) as resp:
             for raw in resp:
@@ -2801,19 +3212,9 @@ def agent_round(messages, settings, use_tools=True, num_predict=None, tools=None
                     calls.extend(msg["tool_calls"])
                 txt = msg.get("content", "")
                 if txt:
-                    if holding is None:
-                        held += txt
-                        s = held.lstrip()
-                        if not s:
-                            continue
-                        holding = use_tools and s[0] in "{[~`"
-                        if not holding:
-                            yield ("delta", held)
-                            held = ""
-                    elif holding:
-                        held += txt
-                    else:
-                        yield ("delta", txt)
+                    for part in gate.feed(txt):
+                        if part:
+                            yield ("delta", part)
                 if chunk.get("done"):
                     ed = chunk.get("eval_duration") or 0
                     pd = chunk.get("prompt_eval_duration") or 0
@@ -2822,15 +3223,13 @@ def agent_round(messages, settings, use_tools=True, num_predict=None, tools=None
                                      "prompt_tokens": chunk.get("prompt_eval_count"),
                                      "prompt_s": round(pd / 1e9, 1), "total_s": round((chunk.get("total_duration") or 0) / 1e9, 1),
                                      "load_s": round((chunk.get("load_duration") or 0) / 1e9, 1)})
-    if not calls and held:
-        parsed = _tool_calls_from_text(held)
-        if parsed:
-            calls = parsed
-            held = ""
+    tail, text_calls = gate.finish()
+    if text_calls:
+        calls.extend(text_calls)
     if calls:
         yield ("calls", calls)
-    if held:
-        yield ("held", held)
+    if tail:
+        yield ("held", tail)
 
 
 QUICK = {
@@ -2852,7 +3251,10 @@ def quick_intent(text):
 
 
 def memory_shortcut(text):
-    m = re.match(r"^\s*(?:please\s+|hey\s+)?(?:(?:gracie|gabriel)[,:]?\s+)?(?:please\s+)?remember(?:\s+that)?[:,]?\s+(.+)$", text, re.I | re.S)
+    m = re.match(
+        r"^\s*(?:please\s+|hey\s+)?(?:(?:gracie|gabriel)[,:]?\s+)?(?:please\s+)?"
+        r"(?:remember(?:\s+that)?|don'?t forget(?:\s+that)?|do not forget(?:\s+that)?|make a note(?:\s+that)?|note that|keep in mind(?:\s+that)?)[:,]?\s+(.+)$",
+        text, re.I | re.S)
     if m and not re.match(r"^(what|when|if|how|why|who|me)\b", m.group(1).strip(), re.I):
         return ("remember_fact", {"content": m.group(1).strip().rstrip(".!")})
     m = re.match(r"^\s*(?:please\s+|hey\s+)?(?:(?:gracie|gabriel)[,:]?\s+)?(?:please\s+)?forget(?:\s+that|\s+about)?[:,]?\s+(.+)$", text, re.I | re.S)
@@ -2888,6 +3290,9 @@ def agent_hints(text):
     if APP_IDEA_RE.search(text):
         h.append(OWNER + " ALREADY HAS Immich, Jellyfin, Vaultwarden, Home Assistant, AdGuard Home, Maid Bot, Tailscale, Docker "
                  "and Ollama: do not list any of those. Suggest 3-5 NEW lightweight self-hosted apps with a one-line reason each.")
+    if local_guard.is_memory_worthy(text):
+        h.append("This includes a lasting personal fact or preference: call memory_save with one clear standalone sentence "
+                 "for it before replying. Do not type tool JSON in chat.")
     return ("\n\n(" + " ".join(h) + ")") if h else ""
 
 
@@ -2900,12 +3305,19 @@ def _hist_user_text(m):
     return txt
 
 
-def agent_context(exclude_id, conversation_id=None, turbo=False):
-    max_msgs = TURBO_HISTORY_MESSAGES if turbo else AGENT_HISTORY_TURNS * 2
-    u_cap = 2000 if turbo else 600
-    a_cap = 2400 if turbo else 500
-    tool_cap = 1400 if turbo else 280
-    total_cap = 24000 if turbo else 3800
+def agent_context(exclude_id, conversation_id=None, turbo=False, num_ctx=None):
+    """Recent turns for this thread, sized to the active context window (local) or cloud budget (Turbo)."""
+    if turbo:
+        max_msgs = TURBO_HISTORY_MESSAGES
+        u_cap, a_cap, tool_cap, total_cap = 3000, 4000, 1800, 48000
+    else:
+        ctx = int(num_ctx or DEFAULT_SETTINGS["num_ctx"])
+        if ctx <= 4096:
+            max_msgs, u_cap, a_cap, tool_cap, total_cap = AGENT_HISTORY_TURNS, 700, 750, 400, 6000
+        elif ctx <= 8192:
+            max_msgs, u_cap, a_cap, tool_cap, total_cap = AGENT_HISTORY_TURNS * 2, 1000, 1100, 650, 12000
+        else:
+            max_msgs, u_cap, a_cap, tool_cap, total_cap = 40, 1400, 1600, 800, 22000
     rows = [m for m in history(max_msgs + 8, conversation_id) if m["id"] != exclude_id]
     pairs = []
     for i, m in enumerate(rows):
@@ -3088,11 +3500,17 @@ def respond(text, conversation_id=None, attachments=None):
                         local_blk = "\n\n" + _lb
                 except Exception:
                     pass
-            sysmsg = build_agent_system(settings, mode) + "\n\n" + mood_state_prompt(cur_mood_state) + somatic_blk + mind_blk + local_blk + ("\n\n" + nov_guard if nov_guard else "")
+            recall_blk = ""
+            if mode != "nsfw":
+                try:
+                    recall_blk = recall_past_chats_block(text or model_text, exclude_cid=cid, turbo=(engine == "turbo"))
+                except Exception:
+                    pass
+            sysmsg = build_agent_system(settings, mode) + "\n\n" + mood_state_prompt(cur_mood_state) + somatic_blk + mind_blk + recall_blk + local_blk + ("\n\n" + nov_guard if nov_guard else "")
             if engine == "turbo":
                 sysmsg += ("\n\nRight now you are thinking with a cloud model (%s) through the optional Turbo Brain; "
                            "your tools still run live on %s." % (settings["turbo_model"], DEVICE))
-            msgs = [{"role": "system", "content": sysmsg}] + agent_context(user_id, cid, turbo=(engine == "turbo"))
+            msgs = [{"role": "system", "content": sysmsg}] + agent_context(user_id, cid, turbo=(engine == "turbo"), num_ctx=settings.get("num_ctx"))
             # NSFW: tools only when the owner asks about their notes/lore (small models otherwise "search" instead of writing)
             turn_tools, extra, ctx = ((nsfw_tools() if KB_HINT_RE.search(text) else []) if mode == "nsfw" else turn_toolset(text, turbo=engine == "turbo")), [], None
             skill = match_skill(text) if mode != "nsfw" else None
@@ -3135,6 +3553,7 @@ def respond(text, conversation_id=None, attachments=None):
                 user_msg["content"] = user_content
             msgs.append(user_msg)
             rounds = 0
+            guard_attempts = 0
             if imgs and engine != "turbo":
                 note = ("Photos need Turbo Brain (Gemini can see images; the local %s model can't). "
                         "Switch to Turbo mode to have photos looked at." % settings["model"])
@@ -3154,7 +3573,9 @@ def respond(text, conversation_id=None, attachments=None):
                 calls, round_text = [], ""
                 if engine == "turbo":
                     try:
-                        force_ft = (rounds == 0 and use_tools and local_guard.wants_forced_loft_tool(text))
+                        guard_turn = any(m.get("role") == "user" and str(m.get("content") or "").startswith("[SYSTEM GUARDRAIL]")
+                                         for m in msgs[-2:])
+                        force_ft = use_tools and (guard_turn or (rounds == 0 and local_guard.wants_forced_loft_tool(text)))
                         for kind, val in turbo_round(msgs, settings, use_tools, tools=turn_tools, force_tool=force_ft):
                             if kind == "delta":
                                 if not answer and not round_text and not mood_filter._emitted_any_text:
@@ -3232,10 +3653,14 @@ def respond(text, conversation_id=None, attachments=None):
                     if fb and isinstance(stats, dict):
                         stats["turbo_fallback"] = fb
                 if not calls:
-                    if rounds == 0 and use_tools and local_guard.detect_loft_roleplay(round_text, [r.get("name") for r in results]):
+                    guard_msg = ""
+                    if mode != "nsfw" and use_tools and rounds < MAX_TOOL_ROUNDS - 1 and guard_attempts < 2:
+                        guard_msg = local_guard.tool_claim_guard(round_text, [r.get("name") for r in results], text)
+                    if guard_msg:
+                        guard_attempts += 1
                         rounds += 1
                         msgs.append({"role": "assistant", "content": round_text})
-                        msgs.append({"role": "user", "content": "[SYSTEM GUARDRAIL] You claimed you performed a 2D loft action (bought/crafted/changed lights/mounted an item) WITHOUT invoking world_interact! Call world_interact right now (use browse_catalog or browse_workshop first if you need the exact key) so it actually happens in SQLite, then confirm briefly."})
+                        msgs.append({"role": "user", "content": "[SYSTEM GUARDRAIL] " + guard_msg})
                         continue
                     break
                 rounds += 1
@@ -3243,14 +3668,22 @@ def respond(text, conversation_id=None, attachments=None):
                 if round_text.strip():
                     answer += "\n\n"
                     yield {"type": "delta", "text": "\n\n"}
-                for call in calls[:4]:
+                seen_calls = set()
+                for call in calls:
                     fn = call.get("function") or {}
-                    name, args = fn.get("name", ""), fn.get("arguments") or {}
+                    name = local_guard.normalize_tool_name(fn.get("name", ""))
+                    args = fn.get("arguments") or {}
                     if isinstance(args, str):
                         try:
                             args = json.loads(args)
                         except ValueError:
                             args = {}
+                    ckey = (name, json.dumps(args, sort_keys=True, default=str))
+                    if ckey in seen_calls:
+                        continue
+                    seen_calls.add(ckey)
+                    if len(seen_calls) > 4:
+                        break
                     yield {"type": "tool_start", "name": name, "args": args, "round": rounds}
                     if mode == "nsfw" and name != "kb_search":
                         r = {"name": name, "args": args, "ok": False, "error": "NSFW mode can only search the knowledge base"}
@@ -3558,6 +3991,7 @@ def turbo_round(messages, settings, use_tools=True, num_predict=None, tools=None
         else:
             raise
     calls, first, n_chunks = {}, None, 0
+    gate = _ToolTextGate(use_tools=use_tools)
     try:
         with resp:
             for raw in resp:
@@ -3582,7 +4016,9 @@ def turbo_round(messages, settings, use_tools=True, num_predict=None, tools=None
                     if d.get("content"):
                         first = first or time.time()
                         n_chunks += 1
-                        yield ("delta", d["content"])
+                        for part in gate.feed(d["content"]):
+                            if part:
+                                yield ("delta", part)
                     for tc in d.get("tool_calls") or []:
                         if isinstance(tc, dict):
                             _merge_tool_delta(calls, tc)
@@ -3590,6 +4026,9 @@ def turbo_round(messages, settings, use_tools=True, num_predict=None, tools=None
         raise
     except Exception as e:  # noqa: BLE001
         raise _turbo_error(e) from None
+    tail, text_calls = gate.finish()
+    if tail:
+        yield ("delta", tail)
     out = []
     for i in sorted(calls):
         c = calls[i]
@@ -3603,6 +4042,11 @@ def turbo_round(messages, settings, use_tools=True, num_predict=None, tools=None
             if c.get("extra"):
                 call["extra_content"] = c["extra"]
             out.append(call)
+    for tc in text_calls or []:
+        fn = tc.get("function") or {}
+        if fn.get("name"):
+            out.append({"id": "call_text_%s" % uuid.uuid4().hex[:8],
+                        "function": {"name": fn["name"], "arguments": fn.get("arguments") or {}}})
     yield ("stats", {"engine": "turbo", "model": used_model, "total_s": round(time.time() - t0, 1),
                      "first_token_s": round(first - t0, 1) if first else None, "chunks": n_chunks})
     if out:
@@ -4173,6 +4617,10 @@ def init_v22():
         c.execute("UPDATE settings SET value=? WHERE key='turbo_model' AND value IN (?, ?) AND EXISTS "
                   "(SELECT 1 FROM settings WHERE key='turbo_base_url' AND value LIKE '%generativelanguage.googleapis.com%')",
                   (json.dumps(GEMINI_DEFAULT_MODEL), json.dumps("gemini-2.5-flash"), json.dumps("gemini-2.0-flash")))
+        # one-time: older builds defaulted to a 4K context; move stock 4K to the new 8K default for stronger recall
+        if not c.execute("SELECT 1 FROM settings WHERE key='_v676_ctx8k'").fetchone():
+            c.execute("UPDATE settings SET value=? WHERE key='num_ctx' AND value=?", (json.dumps(8192), json.dumps(4096)))
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('_v676_ctx8k', 'true')")
 
 
 def _csv(v, limit=30, item_max=40):
@@ -4574,10 +5022,18 @@ def _is_gemini(settings):
 
 
 def _gemini_tune(payload, settings):
-    """Gemini 2.5 counts thinking tokens inside max_tokens: keep thinking low and leave room for the answer."""
+    """Give reasoning models room to think; thinking tokens count inside max_tokens."""
     if _is_gemini(settings):
-        payload["reasoning_effort"] = "low"
-        payload["max_tokens"] = max(int(payload.get("max_tokens") or 0) + 1024, 2048)
+        model = str(payload.get("model") or settings.get("turbo_model") or "").lower()
+        if any(k in model for k in ("3.5", "pro", "thinking", "deep")):
+            payload["reasoning_effort"] = "high"
+            payload["max_tokens"] = max(int(payload.get("max_tokens") or 0) + 2048, 3072)
+        elif any(k in model for k in ("3-flash", "2.5-flash")):
+            payload["reasoning_effort"] = "medium"
+            payload["max_tokens"] = max(int(payload.get("max_tokens") or 0) + 1024, 2048)
+        else:
+            payload["reasoning_effort"] = "low"
+            payload["max_tokens"] = max(int(payload.get("max_tokens") or 0) + 1024, 2048)
 
 
 def turbo_tools(tools):
@@ -5876,6 +6332,24 @@ def conversation_delete(cid):
     return {"deleted": cid, "messages_deleted": n, "current": conversation_get(new_id or latest_conversation_id())}
 
 
+def truncate_from_message(conversation_id, message_id):
+    """Edit: delete one user message and every message after it, then the caller sends the edited text as a new turn."""
+    cid = resolve_conversation(conversation_id)
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        raise ValueError("message_id is required")
+    with db() as c:
+        m = c.execute("SELECT id, role, content FROM messages WHERE id=? AND conversation_id=?", (mid, cid)).fetchone()
+        if not m:
+            raise KeyError("message not found")
+        if m["role"] != "user":
+            raise ValueError("only your messages can be edited")
+        n = c.execute("DELETE FROM messages WHERE conversation_id=? AND id>=?", (cid, mid)).rowcount
+        c.execute("UPDATE conversations SET updated_at=datetime('now','localtime') WHERE id=?", (cid,))
+    return {"dropped": n, "message_id": mid, "conversation_id": cid, "content": m["content"] or ""}
+
+
 def maybe_autotitle(cid, text, attachments=None):
     with db() as c:
         r = c.execute("SELECT title FROM conversations WHERE id=?", (cid,)).fetchone()
@@ -5995,6 +6469,80 @@ def search_past_chats(query, mode_kind="gabriel", exclude_cid=None, limit=4, sni
         if len(results) >= limit:
             break
     return {"query": q, "mode": mode_kind, "results": results, "chars": used}
+
+
+def recall_past_chats_block(text, exclude_cid=None, turbo=False):
+    """Compact cross-thread recall for the system prompt: keyword hits + latest other chats (never NSFW)."""
+    try:
+        excl = int(exclude_cid) if exclude_cid is not None and str(exclude_cid).strip() != "" else None
+    except (ValueError, TypeError):
+        excl = None
+    max_chars = 3600 if turbo else 1700
+    lines, seen = [], set()
+
+    def add_line(line, key):
+        if key in seen:
+            return
+        if sum(len(x) for x in lines) + len(line) > max_chars and lines:
+            return
+        seen.add(key)
+        lines.append(line)
+
+    terms = []
+    for w in re.findall(r"[a-z0-9]{3,}", (text or "").lower()):
+        if w not in STOPWORDS and w not in terms:
+            terms.append(w)
+    if terms:
+        try:
+            res = search_past_chats(" ".join(terms[:8]), mode_kind="gabriel", exclude_cid=excl,
+                                    limit=6 if turbo else 3, snippet_chars=520 if turbo else 220,
+                                    total_cap=2200 if turbo else 750)
+            for r in res.get("results") or []:
+                snip = re.sub(r"\s+", " ", r.get("snippet") or "").strip()
+                if not snip:
+                    continue
+                who = "You" if r.get("role") == "user" else "Gracie"
+                key = (r.get("conversation_id"), re.sub(r"[^a-z0-9]+", "", snip.lower())[:70])
+                title = (r.get("title") or "Chat")[:60]
+                date = (r.get("created_at") or "")[:10]
+                add_line("Related earlier chat (%s · %s) %s: %s" % (date, title, who, snip), key)
+        except Exception:
+            pass
+
+    try:
+        with db() as c:
+            convs = c.execute(
+                "SELECT id, title, updated_at FROM conversations WHERE COALESCE(mode,'gabriel')='gabriel' "
+                "AND id != ? ORDER BY updated_at DESC, id DESC LIMIT ?",
+                (excl if excl is not None else -1, 4 if turbo else 2)).fetchall()
+            for conv in convs:
+                rows = c.execute(
+                    "SELECT role, content, created_at FROM (SELECT id, role, content, created_at FROM messages "
+                    "WHERE conversation_id=? ORDER BY id DESC LIMIT ?) ORDER BY id",
+                    (conv["id"], 6 if turbo else 4)).fetchall()
+                parts = []
+                for r in rows:
+                    txt = re.sub(r"\s+", " ", r["content"] or "").strip()
+                    if not txt:
+                        continue
+                    cap = 300 if turbo else 170
+                    if len(txt) > cap:
+                        txt = txt[:cap - 1].rstrip() + "…"
+                    who = "You" if r["role"] == "user" else "Gracie"
+                    parts.append("%s: %s" % (who, txt))
+                    key = (conv["id"], re.sub(r"[^a-z0-9]+", "", txt.lower())[:70])
+                    seen.add(key)
+                if parts:
+                    title = (conv["title"] or "Chat")[:60]
+                    date = (conv["updated_at"] or "")[:10]
+                    add_line("[%s · %s] %s" % (date, title, " | ".join(parts)), ("thread", conv["id"]))
+    except Exception:
+        pass
+
+    if not lines:
+        return ""
+    return ("\n\nRecent chat recall from Isaac's earlier Gracie chats (older context, not live data; "
+            "use it naturally only when relevant, never invent past chats):\n" + "\n".join(lines))
 
 
 # ---- uploads & text extraction
@@ -6915,6 +7463,14 @@ class Handler(BaseHTTPRequestHandler):
                     with db() as c:
                         n = c.execute("DELETE FROM messages WHERE conversation_id=?", (cid,)).rowcount
                     return self._json({"cleared": n, "conversation_id": cid})
+                if p == "/api/history/truncate-from":
+                    b = self._body()
+                    try:
+                        return self._json(truncate_from_message(b.get("conversation_id"), b.get("message_id")))
+                    except KeyError as e:
+                        return self._json({"error": str(e).strip("'")}, 404)
+                    except Exception as e:  # noqa: BLE001
+                        return self._json({"error": str(e)}, 400)
                 if p == "/api/history/drop-last-turn":
                     # v2.2.1: Retry/Regenerate — remove the latest user turn and its reply, return the prompt to resend
                     b = self._body()

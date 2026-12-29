@@ -517,18 +517,24 @@ def _local_complete(prompt, settings, ollama_url="http://127.0.0.1:11434", json_
     """One local Ollama completion with 5m auto-unload. Returns (text, backend, usage)."""
     s = settings or {}
     model = (model or s.get("model") or "qwen2.5:3b").strip()
+    thinking_model = local_guard.model_uses_thinking(model)
+    predict = int(max_tokens or 320)
+    if thinking_model:
+        predict = min(1400, max(predict * 2, 640))
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "stream": False, "think": False, "keep_alive": "5m",
-        "options": {"temperature": 0.65, "num_predict": int(max_tokens or 320)},
+        "stream": False, "think": thinking_model, "keep_alive": "5m",
+        "options": {"temperature": 0.65, "num_predict": predict},
     }
+    if json_mode:
+        payload["format"] = "json"
     req = urllib.request.Request(
         ollama_url.rstrip("/") + "/api/chat",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST",
     )
-    with urllib.request.urlopen(req, timeout=45) as resp:
+    with urllib.request.urlopen(req, timeout=240 if thinking_model else 45) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     txt = ((data.get("message") or {}).get("content") or "").strip()
     if not txt:
@@ -1889,9 +1895,15 @@ def _tool_result_text(result, tool_text_fn=None, settings=None, limit=700):
 
 
 def _normalize_wake_tool_calls(decision, limit=MAX_WAKE_TOOL_CALLS):
-    raw = decision.get("tools") if isinstance(decision, dict) else None
-    if raw is None and isinstance(decision, dict):
+    if not isinstance(decision, dict):
+        return [], 0
+    raw = decision.get("tools")
+    if raw is None:
         raw = decision.get("tool_calls")
+    if raw is None:
+        raw = decision.get("tool_call")
+    if raw is None and decision.get("name") and any(k in decision for k in ("args", "arguments", "parameters", "input")):
+        raw = decision   # model returned the call object directly instead of wrapping it in "tools"
     if isinstance(raw, dict):
         raw = [raw]
     if not isinstance(raw, list):
@@ -1901,10 +1913,10 @@ def _normalize_wake_tool_calls(decision, limit=MAX_WAKE_TOOL_CALLS):
         if not isinstance(item, dict):
             continue
         fn = item.get("function") if isinstance(item.get("function"), dict) else item
-        name = str(fn.get("name") or "").strip()
+        name = local_guard.normalize_tool_name(str(fn.get("name") or "").strip())
         if not name:
             continue
-        args = fn.get("args", fn.get("arguments", fn.get("parameters", {})))
+        args = fn.get("args", fn.get("arguments", fn.get("parameters", fn.get("input", {}))))
         if isinstance(args, str):
             try:
                 args = json.loads(args)
@@ -2038,6 +2050,8 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
         hands_txt = (
             f"Your hands are yours. You may use up to {MAX_WAKE_TOOL_CALLS} tools this wake. "
             "Add them under \"tools\" as [{\"name\": \"exact tool name\", \"args\": {...}}]. "
+            "Put every tool call only under \"tools\"; never place a call at the top level or write tool JSON in prose. "
+            "If you want to keep a lasting memory, make it a real memory_save call under \"tools\". "
             "Tools run on your Pi right now. Their results or errors are saved and shown to you at your next wake. "
             "Use only the exact names below; arg names with * are required. You can also choose an intention, or let the tools be your action.\n"
             f"Tools:\n{catalog}\n"
