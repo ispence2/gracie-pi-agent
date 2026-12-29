@@ -474,7 +474,7 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
         "day_str": now.strftime("%A, %b %-d"),
         "mood": mood or "content",
         "current_activity": current_activity or "Chilling",
-        "latest_update": latest_update or "v6.2.0 — True Agent OS! Autonomous 30m Agent Turns, Hangout Auto-Initiate & Co-Op Loft!",
+        "latest_update": latest_update or "",
     }
 
 
@@ -645,7 +645,7 @@ def sim_tick(db_fn, mind_state="IDLE", mood="content", quiet=False, now=None):
     return {"ok": True, "room": room, "activity": activity, "sparks": sparks}
 
 
-def interact(db_fn, action, payload=None, actor="isaac"):
+def interact(db_fn, action, payload=None, actor="isaac", latest_update=""):
     """Direct live 2D sim interaction (zero chat required) with strict 400 validation."""
     init_world_db(db_fn)
     p = payload if isinstance(payload, dict) else {}
@@ -1025,7 +1025,7 @@ def interact(db_fn, action, payload=None, actor="isaac"):
             sparks=?, now_playing=?, updated_at=datetime('now','localtime') WHERE id=1""",
             (room, tx, ty, activity, thought, lighting, music_on, energy, vibe, curiosity, cafecito, sparks, now_playing),
         )
-    return get_world_snapshot(db_fn), 200
+    return get_world_snapshot(db_fn, latest_update=latest_update), 200
 
 
 def award_sparks(db_fn, amount, reason="task", cooldown_sec=600):
@@ -1048,7 +1048,7 @@ def award_sparks(db_fn, amount, reason="task", cooldown_sec=600):
     except Exception:
         return None
 
-def build_world_context(db_fn):
+def build_world_context(db_fn, latest_update=""):
     """Full apartment awareness injected into Gracie's chat mind context: state, Sparks, ALL placed items/furniture & recent Isaac actions."""
     _ai = None
     try:
@@ -1087,12 +1087,13 @@ def build_world_context(db_fn):
         recs = [k for k, v in CRAFT_RECIPES.items() if v["name"] not in owned_names][:6]
         dream_goal = next(((k, v) for k, v in LOFT_CATALOG.items() if v["name"] not in owned_names and v["price"] > spk), None)
         goal_txt = f" Dream Goal: {dream_goal[1]['icon']}{dream_goal[1]['name']} ({dream_goal[0]}, {dream_goal[1]['price']} Sparks — need {dream_goal[1]['price'] - spk} more!)." if dream_goal else ""
+        board_txt = f" LED Update Board: {latest_update}." if latest_update else ""
         line += (
             f" Affordable catalog picks ({len(LOFT_CATALOG)} total): {', '.join(afford) or 'none right now'}."
             + goal_txt
             + " HOW TO EARN SPARKS: craft_item (+15), web explore (+15), write_journal_entry (+12), PDT self_diagnose (+10), evolve_my_traits (+8)—kick off any of these tasks whenever you want more Sparks!"
             + f" Sample workbench recipes ({len(CRAFT_RECIPES)} total): {', '.join(recs) or 'custom'}."
-            + " LED Update Board: v6.2.0 — True Agent OS! Autonomous 30m Agent Turns, Hangout Auto-Initiate & Co-Op Loft!"
+            + board_txt
             + " Working Devices: call world_interact(action='use_device', device='tv'|'music'|'book'|'computer'|'clock', value=...) to actually watch TV channels, switch songs, read books (+6 Sparks), use computer apps, or check your Nixie Wall Clock."
             + " Freeform Inventing: call world_interact(action='craft_item', name='...', icon='🔧', room='...', note='...') to build ANYTHING you imagine even if it is not in the catalog or workshop (+15 Sparks)."
             + " Always invoke world_interact directly to buy/craft/use devices/change lighting—never roleplay it."

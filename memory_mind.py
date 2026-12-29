@@ -339,7 +339,7 @@ def mind_summary(db_fn):
     }
 
 
-def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, api_key=""):
+def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, api_key="", latest_update=""):
     """Build a crisp, token-budgeted continuity block for system prompts."""
     mems = recall_relevant_memories(db_fn, query, limit=limit_mem, api_key=api_key, bump_recall=True)
     loops = list_open_loops(db_fn, status="open", limit=limit_loops)
@@ -373,7 +373,7 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
     if not compact:
         try:
             import world_sim as _ws
-            wctx = _ws.build_world_context(db_fn)
+            wctx = _ws.build_world_context(db_fn, latest_update=latest_update)
             if wctx:
                 parts.append(wctx)
         except Exception:

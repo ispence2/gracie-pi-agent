@@ -10,6 +10,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 SERVICE="${GRACIE_SERVICE:-}"
 MIND_SERVICE="${GRACIE_MIND_SERVICE:-gracie-mind}"
 TIMER="gracie-update.timer"
@@ -17,6 +18,17 @@ UNIT_DIR="/etc/systemd/system"
 
 say() { echo "[setup] $*"; }
 die() { echo "[setup] ERROR: $*" >&2; exit 1; }
+
+script_hash() {
+  python3 - "$1" <<'PY'
+import hashlib, sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    data = b""
+print(hashlib.sha256(data).hexdigest())
+PY
+}
 
 if [ "$(id -u)" -eq 0 ] && [ -z "${SUDO_USER:-}" ]; then
   die "run this as the repo owner (for example: bash scripts/setup-gracie-update.sh), not with sudo"
@@ -73,66 +85,72 @@ PY
 }
 
 # Keep the existing app service name if one was installed before (for example gabriel on BlackPi2).
-if [ -z "$SERVICE" ]; then
-  PRIOR_UNIT="$("$SYSTEMCTL" show -p FragmentPath --value gracie-update.service 2>/dev/null || true)"
-  [ -n "$PRIOR_UNIT" ] || PRIOR_UNIT="$UNIT_DIR/gracie-update.service"
-  PRIOR_SERVICE="$(service_from_update_unit "$PRIOR_UNIT")"
-  if [ -n "$PRIOR_SERVICE" ]; then
-    if [ "$(unit_load_state "$PRIOR_SERVICE")" = "loaded" ]; then
-      SERVICE="$PRIOR_SERVICE"
-      say "found app service '$SERVICE' in $PRIOR_UNIT"
+detect_app_service() {
+  local prior_unit prior_service candidates running_units u cand
+  if [ -n "${SERVICE:-}" ]; then
+    SERVICE="${SERVICE%.service}"
+    return 0
+  fi
+  prior_unit="$("$SYSTEMCTL" show -p FragmentPath --value gracie-update.service 2>/dev/null || true)"
+  [ -n "$prior_unit" ] || prior_unit="$UNIT_DIR/gracie-update.service"
+  prior_service="$(service_from_update_unit "$prior_unit")"
+  if [ -n "$prior_service" ]; then
+    if [ "$(unit_load_state "$prior_service")" = "loaded" ]; then
+      SERVICE="$prior_service"
+      say "found app service '$SERVICE' in $prior_unit"
     else
-      say "note: $PRIOR_UNIT names '$PRIOR_SERVICE', but that unit is not loaded; looking for the app service"
+      say "note: $prior_unit names '$prior_service', but that unit is not loaded; looking for the app service"
     fi
   fi
-fi
-if [ -z "$SERVICE" ]; then
-  CANDIDATES="gracie gabriel"
-  RUNNING_UNITS="$("$SYSTEMCTL" list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}' | grep -Ei 'gracie|gabriel' || true)"
-  for u in $RUNNING_UNITS; do
-    u="${u%.service}"
-    case "$u" in gracie-update|gracie-mind) continue ;; esac
-    case " $CANDIDATES " in *" $u "*) ;; *) CANDIDATES="$CANDIDATES $u" ;; esac
-  done
-  # Prefer an active unit that runs this repo, then any loaded unit from this repo,
-  # then any active gracie/gabriel unit, then any loaded gracie/gabriel unit.
-  for cand in $CANDIDATES; do
-    if unit_is_active "$cand" && [ "$(unit_load_state "$cand")" = "loaded" ] && unit_matches_repo "$cand"; then
-      SERVICE="$cand"
-      say "using active app service '$SERVICE' (runs from $REPO_DIR)"
-      break
+  if [ -z "$SERVICE" ]; then
+    candidates="gracie gabriel"
+    running_units="$("$SYSTEMCTL" list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}' | grep -Ei 'gracie|gabriel' || true)"
+    for u in $running_units; do
+      u="${u%.service}"
+      case "$u" in gracie-update|gracie-mind) continue ;; esac
+      case " $candidates " in *" $u "*) ;; *) candidates="$candidates $u" ;; esac
+    done
+    # Prefer an active unit that runs this repo, then any loaded unit from this repo,
+    # then any active gracie/gabriel unit, then any loaded gracie/gabriel unit.
+    for cand in $candidates; do
+      if unit_is_active "$cand" && [ "$(unit_load_state "$cand")" = "loaded" ] && unit_matches_repo "$cand"; then
+        SERVICE="$cand"
+        say "using active app service '$SERVICE' (runs from $REPO_DIR)"
+        break
+      fi
+    done
+    if [ -z "$SERVICE" ]; then
+      for cand in $candidates; do
+        if [ "$(unit_load_state "$cand")" = "loaded" ] && unit_matches_repo "$cand"; then
+          SERVICE="$cand"
+          say "using app service '$SERVICE' (runs from $REPO_DIR)"
+          break
+        fi
+      done
     fi
-  done
-  if [ -z "$SERVICE" ]; then
-    for cand in $CANDIDATES; do
-      if [ "$(unit_load_state "$cand")" = "loaded" ] && unit_matches_repo "$cand"; then
-        SERVICE="$cand"
-        say "using app service '$SERVICE' (runs from $REPO_DIR)"
-        break
-      fi
-    done
+    if [ -z "$SERVICE" ]; then
+      for cand in $candidates; do
+        if unit_is_active "$cand"; then
+          SERVICE="$cand"
+          say "using active app service '$SERVICE'"
+          break
+        fi
+      done
+    fi
+    if [ -z "$SERVICE" ]; then
+      for cand in $candidates; do
+        if [ "$(unit_load_state "$cand")" = "loaded" ]; then
+          SERVICE="$cand"
+          say "using installed app service '$SERVICE'"
+          break
+        fi
+      done
+    fi
   fi
-  if [ -z "$SERVICE" ]; then
-    for cand in $CANDIDATES; do
-      if unit_is_active "$cand"; then
-        SERVICE="$cand"
-        say "using active app service '$SERVICE'"
-        break
-      fi
-    done
-  fi
-  if [ -z "$SERVICE" ]; then
-    for cand in $CANDIDATES; do
-      if [ "$(unit_load_state "$cand")" = "loaded" ]; then
-        SERVICE="$cand"
-        say "using installed app service '$SERVICE'"
-        break
-      fi
-    done
-  fi
-fi
-SERVICE="${SERVICE:-gracie}"
-SERVICE="${SERVICE%.service}"
+  SERVICE="${SERVICE:-gracie}"
+  SERVICE="${SERVICE%.service}"
+}
+detect_app_service
 
 [ -d "$REPO_DIR/.git" ] || die "$REPO_DIR is not a git clone"
 [ "$(stat -c %U "$REPO_DIR")" = "$RUN_USER" ] || die "$REPO_DIR is owned by $(stat -c %U "$REPO_DIR"), not $RUN_USER"
@@ -142,8 +160,14 @@ BRANCH="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD)"
 if [ -n "$(git -C "$REPO_DIR" status --porcelain --untracked-files=no)" ]; then
   die "the repo has uncommitted changes; commit or discard them first"
 fi
+SELF_HASH_BEFORE="$(script_hash "$SELF")"
 git -C "$REPO_DIR" fetch --quiet origin main || die "cannot fetch origin main (check network and remote)"
 git -C "$REPO_DIR" merge --ff-only --quiet origin/main || die "main is not in sync with origin/main; run: git -C \"$REPO_DIR\" pull --ff-only"
+SELF_HASH_AFTER="$(script_hash "$SELF")"
+if [ "$SELF_HASH_BEFORE" != "$SELF_HASH_AFTER" ] && [ -z "${GRACIE_SETUP_REEXEC:-}" ]; then
+  say "setup script changed after the merge; restarting with the new version"
+  GRACIE_SETUP_REEXEC=1 exec bash "$SELF"
+fi
 
 [ -f "$REPO_DIR/deploy/gracie-update.service" ] || die "deploy/gracie-update.service is missing; pull main first"
 [ -f "$REPO_DIR/deploy/gracie-mind.service" ] || die "deploy/gracie-mind.service is missing; pull main first"
@@ -214,8 +238,9 @@ sudo install -m 0440 "$SUDO_TMP" /etc/sudoers.d/gracie-update
 
 sudo "$SYSTEMCTL" daemon-reload
 sudo "$SYSTEMCTL" enable --now "$TIMER"
-sudo "$SYSTEMCTL" enable --now "$MIND_SERVICE"
-# Her daemon waits for the shared heartbeat lock. Restart the app so it loads the new code and lets go.
+sudo "$SYSTEMCTL" enable "$MIND_SERVICE"
+# Restart her daemon so it runs the new code, then restart the app so the daemon takes the heartbeat lock.
+sudo "$SYSTEMCTL" restart "$MIND_SERVICE" || die "could not restart $MIND_SERVICE; check: journalctl -u $MIND_SERVICE -n 50"
 say "restarting $SERVICE so it loads the new code and $MIND_SERVICE takes over the heartbeat lock"
 sudo "$SYSTEMCTL" restart "$SERVICE" || die "could not restart $SERVICE; check: journalctl -u $SERVICE -n 50"
 
