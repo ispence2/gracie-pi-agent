@@ -442,6 +442,15 @@ def start_intention(db_fn, what, why="", action="rest", room="", duration_min=No
         return dict(c.execute("SELECT * FROM world_intentions WHERE id=?", (iid,)).fetchone())
 
 
+def default_latest_update():
+    """Live release line of the running app, shared by the Loft board, chat and autonomous wakes."""
+    try:
+        import server as _srv
+        return getattr(_srv, "LATEST_UPDATE", "") or (("v" + _srv.VERSION) if getattr(_srv, "VERSION", "") else "")
+    except Exception:
+        return ""
+
+
 def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", latest_update=""):
     init_world_db(db_fn)
     with db_fn() as c:
@@ -474,7 +483,7 @@ def get_world_snapshot(db_fn, mood="content", current_activity="Chilling", lates
         "day_str": now.strftime("%A, %b %-d"),
         "mood": mood or "content",
         "current_activity": current_activity or "Chilling",
-        "latest_update": latest_update or "",
+        "latest_update": latest_update or default_latest_update(),
     }
 
 
@@ -1050,6 +1059,7 @@ def award_sparks(db_fn, amount, reason="task", cooldown_sec=600):
 
 def build_world_context(db_fn, latest_update=""):
     """Full apartment awareness injected into Gracie's chat mind context: state, Sparks, ALL placed items/furniture & recent Isaac actions."""
+    upd_txt = latest_update or default_latest_update()
     _ai = None
     try:
         init_world_db(db_fn)
@@ -1063,8 +1073,10 @@ def build_world_context(db_fn, latest_update=""):
         has_clock = any(it.get("name") == "Amber Nixie Tube Clock" or "clock" in (it.get("name") or "").lower() for it in items)
         clock_txt = f" Live Nixie Wall Clock: {now_et.strftime('%-I:%M %p ET')} ({now_et.strftime('%A, %b %-d')})." if has_clock else f" Local time: {now_et.strftime('%-I:%M %p ET')}."
         inv = ", ".join(f"{it['icon']}{it['name']} ({it['room']})" for it in items) or "none"
+        board_txt = f"LED Update Board: {upd_txt}. " if upd_txt else ""
         line = (
-            f"Your 2D Loft Apartment right now: in {rm} ({st['activity']}; lighting={st['lighting']}, "
+            board_txt
+            + f"Your 2D Loft Apartment right now: in {rm} ({st['activity']}; lighting={st['lighting']}, "
             f"turntable={'ON - ' + (st.get('now_playing') or 'Dark Synth Vinyl') if st['music_on'] else 'OFF'}, "
             f"TV={st.get('tv_channel') if st.get('tv_on') else 'OFF'}, book='{st.get('current_book')}' (p.{st.get('book_page') or 1}), computer='{st.get('computer_app')}', "
             f"energy={st['energy']}%, cafecito={st['cafecito']}%, Sparks={st.get('sparks', 0)}). "
@@ -1087,13 +1099,11 @@ def build_world_context(db_fn, latest_update=""):
         recs = [k for k, v in CRAFT_RECIPES.items() if v["name"] not in owned_names][:6]
         dream_goal = next(((k, v) for k, v in LOFT_CATALOG.items() if v["name"] not in owned_names and v["price"] > spk), None)
         goal_txt = f" Dream Goal: {dream_goal[1]['icon']}{dream_goal[1]['name']} ({dream_goal[0]}, {dream_goal[1]['price']} Sparks — need {dream_goal[1]['price'] - spk} more!)." if dream_goal else ""
-        board_txt = f" LED Update Board: {latest_update}." if latest_update else ""
         line += (
             f" Affordable catalog picks ({len(LOFT_CATALOG)} total): {', '.join(afford) or 'none right now'}."
             + goal_txt
             + " HOW TO EARN SPARKS: craft_item (+15), web explore (+15), write_journal_entry (+12), PDT self_diagnose (+10), evolve_my_traits (+8)—kick off any of these tasks whenever you want more Sparks!"
             + f" Sample workbench recipes ({len(CRAFT_RECIPES)} total): {', '.join(recs) or 'custom'}."
-            + board_txt
             + " Working Devices: call world_interact(action='use_device', device='tv'|'music'|'book'|'computer'|'clock', value=...) to actually watch TV channels, switch songs, read books (+6 Sparks), use computer apps, or check your Nixie Wall Clock."
             + " Freeform Inventing: call world_interact(action='craft_item', name='...', icon='🔧', room='...', note='...') to build ANYTHING you imagine even if it is not in the catalog or workshop (+15 Sparks)."
             + " Always invoke world_interact directly to buy/craft/use devices/change lighting—never roleplay it."

@@ -6,8 +6,9 @@ Usage:
   python3 scripts/bump_version.py 6.3.0      # write the new version everywhere
 
 The PWA only fetches new JavaScript and CSS when the ?v= value changes, so all
-of these places must carry the same version: server.py, static/app.js,
-static/sw.js, and static/index.html.
+of these places must carry the same version: server.py, README.md, static/app.js,
+static/sw.js, and static/index.html. README.md's top release line is also the
+one source for the update text on Gracie's Loft board and in her prompt.
 """
 import os
 import re
@@ -19,7 +20,8 @@ VERSION_RE = r"^\d+\.\d+\.\d+$"
 # (relative path, regex with a named group "v" for the version digits)
 TARGETS = [
     ("server.py", re.compile(r'^VERSION = "(?P<v>\d+\.\d+\.\d+)"', re.M)),
-    ("server.py", re.compile(r'^LATEST_UPDATE = "v(?P<v>\d+\.\d+\.\d+)', re.M)),
+    ("README.md", re.compile(r'^> \*\*v(?P<v>\d+\.\d+\.\d+) — ', re.M)),
+    ("README.md", re.compile(r'badge/Version-(?P<v>\d+\.\d+\.\d+)-7C3AED')),
     ("static/app.js", re.compile(r'var APP_VERSION = "(?P<v>\d+\.\d+\.\d+)";')),
     ("static/sw.js", re.compile(r'const CACHE = "gracie-shell-v(?P<v>\d+\.\d+\.\d+)";')),
     ("static/index.html", re.compile(r'\?v=(?P<v>\d+\.\d+\.\d+)')),
