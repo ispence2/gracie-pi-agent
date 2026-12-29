@@ -415,9 +415,14 @@ def run_proactive_checkin(db_fn, settings, api_key="", ollama_url="http://127.0.
             return {"sent": False, "reason": why}
 
     brief = somatic_briefing(db_fn)
+    upd_txt = ""
+    try:
+        upd_txt = world_sim.default_latest_update()
+    except Exception:
+        pass
     loft_ctx = ""
     try:
-        loft_ctx = world_sim.build_world_context(db_fn)[:700]
+        loft_ctx = world_sim.build_world_context(db_fn, latest_update=upd_txt)[:700]
     except Exception:
         pass
     is_hang = str(reason or "").startswith("hangout_")
@@ -1149,14 +1154,19 @@ def _run_agent_turn(db_fn, settings, api_key="", ollama_url="http://127.0.0.1:11
     set_state(db_fn, "current_activity", "Deciding what I want to do")
     brief = somatic_briefing(db_fn)
     needs_line = needs_briefing(db_fn, now)
+    upd_txt = ""
+    try:
+        upd_txt = world_sim.default_latest_update()
+    except Exception:
+        pass
     loft_ctx = ""
     try:
-        loft_ctx = world_sim.build_world_context(db_fn)[:1200]
+        loft_ctx = world_sim.build_world_context(db_fn, latest_update=upd_txt)[:1200]
     except Exception:
         pass
     mind_ctx = ""
     try:
-        mind_ctx = memory_mind.build_mind_context(db_fn, "what do I want to do right now, who am I", limit_mem=4, limit_loops=3, compact=True)[:900]
+        mind_ctx = memory_mind.build_mind_context(db_fn, "what do I want to do right now, who am I", limit_mem=4, limit_loops=3, compact=True, latest_update=upd_txt)[:900]
     except Exception:
         pass
     events = []

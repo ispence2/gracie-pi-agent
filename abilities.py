@@ -755,7 +755,7 @@ def inspect_my_github(repo="ispence2/gracie-pi-agent", section="overview"):
     if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo):
         raise ValueError("invalid repo format")
     sec = (section or "overview").strip().lower()
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Gracie-Pi-Agent/4.5.1"}
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Gracie-Pi-Agent"}
     tok = os.environ.get("GITHUB_TOKEN", "").strip()
     if tok:
         headers["Authorization"] = f"Bearer {tok}"
@@ -793,10 +793,16 @@ def inspect_my_github(repo="ispence2/gracie-pi-agent", section="overview"):
     return out
 
 
-def abilities_status(db_fn, settings, google_key_set=False):
+def abilities_status(db_fn, settings, google_key_set=False, version=""):
     s = settings or {}
+    if not version:
+        try:
+            import server as _srv
+            version = _srv.VERSION
+        except Exception:
+            version = ""
     return {
-        "version": "3.0.0",
+        "version": version,
         "abilities": [
             {"name": t["function"]["name"], "tier": ABILITY_TIERS.get(t["function"]["name"], "read"), "description": t["function"]["description"]}
             for t in ABILITY_SCHEMAS

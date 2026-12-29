@@ -52,8 +52,32 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import media_dl   # v2.3.8: official-source media downloader (yt-dlp + MusicBrainz + mutagen)
 
-VERSION = "6.5.2"
-LATEST_UPDATE = "v6.5.2 — Compact Chat Header, Fresh Version Readout & Safer Setup!"
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _readme_release(version, readme_path=None):
+    """Release line for this running version, taken from README.md's top heading.
+
+    The Loft LED news board, chat prompt and autonomous wakes all use this one
+    string. If README.md is missing or names another version, return vVERSION so
+    the board can never show an older release.
+    """
+    if not version:
+        return ""
+    path = readme_path or os.path.join(APP_DIR, "README.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            m = re.search(r"^>\s*\*\*v(\d+\.\d+\.\d+)\s*[—–-]\s*(.+?)\*\*", f.read(), re.M)
+        if m and m.group(1) == str(version) and m.group(2).strip():
+            return "v%s — %s" % (version, m.group(2).strip().rstrip("."))
+    except Exception:
+        pass
+    return "v%s" % version
+
+
+VERSION = "6.5.3"
+LATEST_UPDATE = _readme_release(VERSION)
+
 def _env(key, default=""):
     v = os.environ.get("GRACIE_" + key)
     if v not in (None, ""):
@@ -61,7 +85,7 @@ def _env(key, default=""):
     v = os.environ.get("GABRIEL_" + key)
     return v if v not in (None, "") else default
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = APP_DIR
 STATIC = os.path.join(BASE, "static")
 DB_PATH = _env("DB_PATH") or (os.path.join(BASE, "gabriel.db") if os.path.exists(os.path.join(BASE, "gabriel.db")) else os.path.join(BASE, "gracie.db"))
 OLLAMA = _env("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -6339,7 +6363,7 @@ class Handler(BaseHTTPRequestHandler):
                 if p == "/api/autonomy":
                     return self._json(autonomy.autonomy_status(db, get_settings(), version=VERSION))
                 if p == "/api/abilities":
-                    return self._json(abilities.abilities_status(db, get_settings(), google_key_set=bool(turbo_key())))
+                    return self._json(abilities.abilities_status(db, get_settings(), google_key_set=bool(turbo_key()), version=VERSION))
                 if p == "/api/reminders":
                     return self._json(abilities.manage_reminders(db, "list"))
                 if p == "/api/lists":

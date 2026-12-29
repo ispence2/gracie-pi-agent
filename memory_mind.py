@@ -345,6 +345,8 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
     loops = list_open_loops(db_fn, status="open", limit=limit_loops)
     refs = list_reflections(db_fn, limit=5 if not compact else 2)
     parts = []
+    if latest_update:
+        parts.append("Your running app version right now: " + str(latest_update).rstrip(".") + " (also shown on your Loft LED update board).")
     if mems:
         lines = []
         for m in mems:

@@ -53,7 +53,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.5.2")
+        self.assertEqual(server.VERSION, "6.5.3")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -657,7 +657,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.5.2")
+        self.assertEqual(res["ui_version"], "6.5.3")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -1049,8 +1049,13 @@ class TestGracieV280(unittest.TestCase):
             ctx = world_sim.build_world_context(_db)
             self.assertIn("Affordable catalog picks", ctx)
             self.assertIn("dembow_box", ctx)
-            self.assertNotIn("LED Update Board", ctx)
+            self.assertTrue(ctx.startswith("LED Update Board: " + server.LATEST_UPDATE + "."), ctx[:120])
             self.assertNotIn("v6.2.0", ctx)
+            snap_default = world_sim.get_world_snapshot(_db)
+            self.assertEqual(snap_default["latest_update"], server.LATEST_UPDATE)
+            res_default, code_default = world_sim.interact(_db, "drop_gift", {"name": "Default Marquee", "icon": "🧪"}, actor="isaac")
+            self.assertEqual(code_default, 200)
+            self.assertEqual(res_default["latest_update"], server.LATEST_UPDATE)
             ctx_live = world_sim.build_world_context(_db, latest_update="v6.0.0 — Test Marquee")
             self.assertIn("LED Update Board: v6.0.0 — Test Marquee.", ctx_live)
             self.assertNotIn("v6.2.0", ctx_live)
@@ -1059,6 +1064,13 @@ class TestGracieV280(unittest.TestCase):
             res_live, code_live = world_sim.interact(_db, "drop_gift", {"name": "Marquee Test", "icon": "🧪"}, actor="isaac", latest_update="v6.0.0 — Test Marquee")
             self.assertEqual(code_live, 200)
             self.assertEqual(res_live["latest_update"], "v6.0.0 — Test Marquee")
+            import memory_mind
+            with _db() as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))")
+            memory_mind.init_mind_db(_db)
+            mctx = memory_mind.build_mind_context(_db, "what version am I on", compact=True, latest_update=server.LATEST_UPDATE)
+            self.assertIn("Your running app version right now: " + server.LATEST_UPDATE, mctx)
+            self.assertIn("Loft LED update board", mctx)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "server.py")) as f:
             self.assertIn('path.startswith("/sprites/")', f.read())
@@ -1496,7 +1508,21 @@ class TestGracieBugfixes(unittest.TestCase):
         html = _src(ROOT, "static", "index.html")
         self.assertIn('var APP_VERSION = "%s";' % v, app)
         self.assertIn('const CACHE = "gracie-shell-v%s";' % v, sw)
-        self.assertIn('LATEST_UPDATE = "v%s' % v, _src(ROOT, "server.py"))
+        srv_src = _src(ROOT, "server.py")
+        self.assertIn('VERSION = "%s"' % v, srv_src)
+        self.assertIn("LATEST_UPDATE = _readme_release(VERSION)", srv_src)
+        readme = _src(ROOT, "README.md")
+        self.assertIn("> **v%s — " % v, readme)
+        self.assertIn("badge/Version-%s-7C3AED" % v, readme)
+        self.assertEqual(server.LATEST_UPDATE, "v%s — Her own mind" % v)
+        with tempfile.TemporaryDirectory() as td:
+            rp = os.path.join(td, "README.md")
+            with open(rp, "w", encoding="utf-8") as f:
+                f.write("> **v6.2.0 — True Agent OS!** old text\n")
+            self.assertEqual(server._readme_release(v, rp), "v" + v)
+            with open(rp, "w", encoding="utf-8") as f:
+                f.write("> **v%s — A Fresh Start.** new text\n" % v)
+            self.assertEqual(server._readme_release(v, rp), "v%s — A Fresh Start" % v)
         queried = re.findall(r"\?v=([0-9]+\.[0-9]+\.[0-9]+)", html)
         self.assertTrue(queried)
         for q in queried:
@@ -1624,6 +1650,8 @@ class TestGracieBugfixes(unittest.TestCase):
             self.assertTrue(out["ok"], out)
             self.assertEqual(out["kind"], "rest")
             self.assertIn("Isaac left you a note", seen[0])
+            self.assertIn("Your running app version right now: " + server.LATEST_UPDATE, seen[0])
+            self.assertIn("LED Update Board: " + server.LATEST_UPDATE + ".", seen[0])
             self.assertIn("Your needs right now", seen[0])
             it = world_sim.active_intention(dbf)
             self.assertEqual(it["action"], "rest")
@@ -1917,10 +1945,17 @@ class TestGracieBugfixes(unittest.TestCase):
         # The old v6.2.0 LED board text must not leak into her prompt; the live update text is dynamic.
         self.assertNotIn("v6.2.0", ws)
         self.assertIn('def build_world_context(db_fn, latest_update="")', ws)
-        self.assertIn('"latest_update": latest_update or ""', ws)
+        self.assertIn("def default_latest_update()", ws)
+        self.assertIn('"latest_update": latest_update or default_latest_update()', ws)
         self.assertIn("latest_update=latest_update", mm)
+        self.assertIn("Your running app version right now:", mm)
         self.assertGreaterEqual(srv.count("latest_update=LATEST_UPDATE"), 2)
         self.assertIn('def interact(db_fn, action, payload=None, actor="isaac", latest_update="")', ws)
+        au = _src(ROOT, "autonomy.py")
+        self.assertIn("default_latest_update", au)
+        self.assertGreaterEqual(au.count("latest_update=upd_txt"), 2)
+        self.assertIn("version=VERSION", srv)
+        self.assertIn('"version": version', _src(ROOT, "abilities.py"))
         self.assertIn('var ub = $("#updateBanner"); if (ub) ub.remove();', js)
         if shutil.which("node"):
             m = re.search(r"function isNewerVersion\(a, b\) \{.*?\n  \}", js, re.S)
