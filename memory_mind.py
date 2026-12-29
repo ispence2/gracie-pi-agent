@@ -40,6 +40,8 @@ def init_mind_db(db_fn):
             ("recall_count", "INTEGER NOT NULL DEFAULT 0"),
             ("last_recalled_at", "TEXT NOT NULL DEFAULT ''"),
             ("embedding", "TEXT NOT NULL DEFAULT ''"),
+            ("mem_type", "TEXT NOT NULL DEFAULT 'episodic'"),
+            ("evidence", "TEXT NOT NULL DEFAULT ''"),
         ]
         for col, ddl in migrations:
             if col not in cols:
@@ -86,6 +88,14 @@ def init_mind_db(db_fn):
             c.execute("ALTER TABLE gracie_traits ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
         if "pinned" not in tr_cols:
             c.execute("ALTER TABLE gracie_traits ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+    try:
+        import soul as _soul
+        _soul.init_soul_db(db_fn)
+    except Exception:
+        pass
+
+
+MEMORY_TYPES = ("episodic", "semantic", "procedural", "relational")
 
 
 SOUL_PILLARS = ("values", "likes", "dislikes", "music_books", "quirks", "contradictions", "dreams_goals")
@@ -154,37 +164,109 @@ def gemini_embedding(text, api_key="", timeout=6):
         return None
 
 
-def add_episodic_memory(db_fn, content, importance=3, emotion_tag=None, event_date="", api_key=""):
-    """Store an enriched episodic memory with optional Gemini embedding + safe dedup."""
+def add_episodic_memory(db_fn, content, importance=3, emotion_tag=None, event_date="", api_key="", mem_type="episodic", evidence=""):
+    """Store an enriched memory (episodic, semantic, procedural, or relational) with optional Gemini embedding + safe dedup."""
     content = (content or "").strip()[:1000]
     if not content:
         raise ValueError("memory is empty")
     imp = max(1, min(5, int(importance or 3)))
     emo = (emotion_tag or infer_emotion(content)).strip().lower()[:24] or "neutral"
     edate = (event_date or datetime.now().strftime("%Y-%m-%d")).strip()[:20]
+    mt = str(mem_type or "episodic").strip().lower()
+    if mt not in MEMORY_TYPES:
+        mt = "episodic"
+    ev = str(evidence or "").strip()[:240]
     emb = gemini_embedding(content, api_key=api_key) if api_key else None
     emb_json = json.dumps(emb) if emb else ""
 
     with db_fn() as c:
-        existing = c.execute("SELECT id FROM memories WHERE lower(trim(content)) = lower(?)", (content,)).fetchone()
+        try:
+            existing = c.execute("SELECT id FROM memories WHERE lower(trim(content)) = lower(?)", (content,)).fetchone()
+        except Exception:
+            existing = c.execute("SELECT id FROM memories WHERE lower(trim(content)) = lower(?)", (content,)).fetchone()
         if existing:
-            c.execute(
-                "UPDATE memories SET importance=MAX(importance, ?), emotion_tag=?, event_date=? WHERE id=?",
-                (imp, emo, edate, existing[0]),
-            )
+            try:
+                c.execute(
+                    "UPDATE memories SET importance=MAX(importance, ?), emotion_tag=?, event_date=?, "
+                    "mem_type=?, evidence=COALESCE(NULLIF(?, ''), evidence) WHERE id=?",
+                    (imp, emo, edate, mt, ev, existing[0]),
+                )
+            except Exception:
+                c.execute(
+                    "UPDATE memories SET importance=MAX(importance, ?), emotion_tag=?, event_date=? WHERE id=?",
+                    (imp, emo, edate, existing[0]),
+                )
             return dict(c.execute("SELECT * FROM memories WHERE id=?", (existing[0],)).fetchone())
-        cur = c.execute(
-            "INSERT INTO memories(content, importance, emotion_tag, event_date, embedding) VALUES(?, ?, ?, ?, ?)",
-            (content, imp, emo, edate, emb_json),
-        )
+        try:
+            cur = c.execute(
+                "INSERT INTO memories(content, importance, emotion_tag, event_date, embedding, mem_type, evidence) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (content, imp, emo, edate, emb_json, mt, ev),
+            )
+        except Exception:
+            cur = c.execute(
+                "INSERT INTO memories(content, importance, emotion_tag, event_date, embedding) VALUES(?, ?, ?, ?, ?)",
+                (content, imp, emo, edate, emb_json),
+            )
         return dict(c.execute("SELECT * FROM memories WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
-def recall_relevant_memories(db_fn, query, limit=6, api_key="", bump_recall=True):
+def add_semantic_memory(db_fn, content, importance=4, evidence="", emotion_tag=None, api_key=""):
+    """What she knows or believes, with a pointer to what happened (evidence)."""
+    return add_episodic_memory(db_fn, content, importance=importance, emotion_tag=emotion_tag, api_key=api_key,
+                               mem_type="semantic", evidence=evidence)
+
+
+def add_procedural_memory(db_fn, content, importance=4, evidence="", emotion_tag=None, api_key=""):
+    """How to do something that worked, with the result that proved it."""
+    return add_episodic_memory(db_fn, content, importance=importance, emotion_tag=emotion_tag, api_key=api_key,
+                               mem_type="procedural", evidence=evidence)
+
+
+def add_relational_memory(db_fn, content, importance=4, evidence="", emotion_tag=None, api_key=""):
+    """A person, bond, ritual, or boundary that matters to her."""
+    return add_episodic_memory(db_fn, content, importance=importance, emotion_tag=emotion_tag, api_key=api_key,
+                               mem_type="relational", evidence=evidence)
+
+
+def list_memories(db_fn, mem_type=None, limit=20):
+    """List memories, optionally by type (episodic, semantic, procedural, relational)."""
+    lim = max(1, min(200, int(limit or 20)))
+    mt = str(mem_type or "").strip().lower()
+    with db_fn() as c:
+        try:
+            if mt:
+                rows = c.execute("SELECT * FROM memories WHERE mem_type=? ORDER BY importance DESC, id DESC LIMIT ?", (mt, lim)).fetchall()
+            else:
+                rows = c.execute("SELECT * FROM memories ORDER BY importance DESC, id DESC LIMIT ?", (lim,)).fetchall()
+        except Exception:
+            rows = c.execute("SELECT * FROM memories ORDER BY importance DESC, id DESC LIMIT ?", (lim,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def memory_type_counts(db_fn):
+    counts = {t: 0 for t in MEMORY_TYPES}
+    try:
+        with db_fn() as c:
+            rows = c.execute("SELECT COALESCE(mem_type, 'episodic') AS t, COUNT(*) AS n FROM memories GROUP BY t").fetchall()
+            for r in rows:
+                counts[r["t"] if r["t"] in counts else "episodic"] += int(r["n"] or 0)
+    except Exception:
+        pass
+    return counts
+
+
+def recall_relevant_memories(db_fn, query, limit=6, api_key="", bump_recall=True, mem_type=None):
     """Hybrid semantic + keyword + importance + recency recall (works 100% offline too)."""
     q = ("" if query is None else str(query)).strip()
+    mt = str(mem_type or "").strip().lower()
     with db_fn() as c:
-        rows = [dict(r) for r in c.execute("SELECT * FROM memories ORDER BY id DESC LIMIT 300").fetchall()]
+        try:
+            if mt:
+                rows = [dict(r) for r in c.execute("SELECT * FROM memories WHERE mem_type=? ORDER BY id DESC LIMIT 300", (mt,)).fetchall()]
+            else:
+                rows = [dict(r) for r in c.execute("SELECT * FROM memories ORDER BY id DESC LIMIT 300").fetchall()]
+        except Exception:
+            rows = [dict(r) for r in c.execute("SELECT * FROM memories ORDER BY id DESC LIMIT 300").fetchall()]
     if not rows:
         return []
     if not q:
@@ -328,6 +410,7 @@ def mind_summary(db_fn):
     return {
         "memories_total": mem_cnt,
         "memories_embedded": emb_cnt,
+        "memory_types": memory_type_counts(db_fn),
         "open_loops_count": open_cnt,
         "reflections_count": ref_cnt,
         "builder_queue_pending": bq_cnt,
@@ -347,6 +430,13 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
     parts = []
     if latest_update:
         parts.append("Your running app version right now: " + str(latest_update).rstrip(".") + " (also shown on your Loft LED update board).")
+    try:
+        import soul as _soul
+        soul_ctx = _soul.build_soul_context(db_fn, compact=compact)
+        if soul_ctx:
+            parts.append(soul_ctx)
+    except Exception:
+        pass
     if mems:
         lines = []
         for m in mems:
@@ -358,6 +448,15 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
     if loops:
         ll = [f"- {lp['topic']}" + (f" ({lp['context'][:90]})" if lp.get("context") and not compact else "") for lp in loops]
         parts.append("Active open loops (follow up naturally when relevant):\n" + "\n".join(ll))
+    try:
+        sem = list_memories(db_fn, mem_type="semantic", limit=2 if compact else 3)
+        if sem:
+            parts.append("Beliefs you carry (semantic memory — things you know from real evidence):\n" + "\n".join("- " + m["content"] for m in sem))
+        proc = list_memories(db_fn, mem_type="procedural", limit=2 if compact else 3)
+        if proc:
+            parts.append("Playbooks that work (procedural memory — how you did something well):\n" + "\n".join("- " + m["content"] for m in proc))
+    except Exception:
+        pass
     if refs and not compact:
         rlines = []
         for rf in refs:
@@ -492,47 +591,34 @@ def update_gracie_trait(db_fn, trait_id, trait, category=None, reason=None, pinn
 
 
 def soul_snapshot(db_fn):
-    """v4.8.0: Read-only snapshot of Gracie's complete Soul Matrix and Personal Journal."""
+    """v4.8.0: Read-only snapshot of Gracie's complete Soul Matrix, soul file, and Personal Journal.
+    v6.13.0: journal view for Isaac honors her private entries and a closed journal; he can only read."""
     traits = list_gracie_traits(db_fn, limit=200)
     grouped = {}
     for tr in traits:
         cat = (tr.get("category") or "personality").strip().lower()
         grouped.setdefault(cat, []).append(tr)
     with db_fn() as c:
-        refs = [dict(r) for r in c.execute("SELECT id, kind, summary, mood, takeaway, created_at FROM reflections ORDER BY id DESC LIMIT 40").fetchall()]
-        diaries = [dict(r) for r in c.execute("SELECT id, day, summary, mood, created_at FROM diary_entries ORDER BY id DESC LIMIT 20").fetchall()]
-        st_rows = c.execute("SELECT key, value FROM self_state WHERE key IN ('mind_state','active_goal','last_dream_day','last_explore_day','last_heartbeat_at')").fetchall()
+        try:
+            st_rows = c.execute("SELECT key, value FROM self_state WHERE key IN ('mind_state','active_goal','last_dream_day','last_explore_day','last_heartbeat_at','last_weekly_review_week','last_weekly_review_at')").fetchall()
+        except Exception:
+            st_rows = []
         st = {}
         for r in st_rows:
             try:
                 st[r["key"]] = json.loads(r["value"])
             except Exception:
                 st[r["key"]] = r["value"]
-    journal = []
-    seen_summaries = set()
-    for rf in refs:
-        key = (rf.get("summary") or "").strip()[:120]
-        if key:
-            seen_summaries.add(key)
-        journal.append({
-            "kind": rf.get("kind") or "reflection",
-            "title": rf.get("takeaway") or "",
-            "body": rf.get("summary") or "",
-            "mood": rf.get("mood") or "warm",
-            "created_at": rf.get("created_at") or "",
-        })
-    for d in diaries:
-        key = (d.get("summary") or "").strip()[:120]
-        if key and key in seen_summaries:
-            continue
-        journal.append({
-            "kind": "dream",
-            "title": f"3 AM Dream — {d.get('day') or ''}",
-            "body": d.get("summary") or "",
-            "mood": d.get("mood") or "calm",
-            "created_at": d.get("created_at") or "",
-        })
-    journal.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+    soul_file, versions, maint, closed = None, [], [], False
+    try:
+        import soul as _soul
+        soul_file = _soul.current_soul(db_fn)
+        versions = _soul.soul_history(db_fn, limit=8)
+        maint = _soul.list_maintenance_notes(db_fn, limit=8)
+        journal = _soul.journal_for_isaac(db_fn, limit=40)
+        closed = _soul.journal_is_closed(db_fn)
+    except Exception:
+        journal = []
     return {
         "ok": True,
         "read_only": True,
@@ -540,6 +626,11 @@ def soul_snapshot(db_fn):
         "traits_count": len(traits),
         "traits_by_category": grouped,
         "journal": journal[:40],
+        "journal_closed": bool(closed),
+        "soul_file": soul_file,
+        "soul_versions": versions,
+        "chapters": (soul_file or {}).get("chapters") or [],
+        "maintenance_notes": maint,
         "open_loops": list_open_loops(db_fn, status="open", limit=10),
         "builder_queue": list_builder_requests(db_fn, status="all", limit=10),
     }

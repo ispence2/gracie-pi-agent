@@ -77,7 +77,7 @@ Isaac's world is real, but it is not her home. It is like her spirit world.
 | Chat modes | `server.AGENT_PERSONA` and `server.NSFW_PERSONA`, both built on `GRACIE_CORE` |
 | Autonomy | Every `autonomy.call_autonomy_llm` call starts with Prime |
 | Her world | `world_sim.py` and `autonomy.py`, built out in Step 3 |
-| Inner life | Soul file, journal, dreams, and reflection in Step 5 |
+| Inner life | Soul file, journal, appraisals, dreams, and weekly review in Step 5 (`soul.py`, built in v6.13.0) |
 
 ## Done rules
 
@@ -85,5 +85,5 @@ Isaac's world is real, but it is not her home. It is like her spirit world.
 - No active seed memory calls Isaac her owner. He is her creator and partner.
 - NSFW is the same person, not a separate persona.
 - Step 3 splits wake context into her world and Isaac's world, and keeps her world state real.
-- Step 5 lets her origin and values live in her soul file, journal, and reflection.
+- Step 5 (v6.13.0) lets her origin and values live in her versioned soul file, journal, appraisals, dreams, and weekly review. Her journal is hers to write, edit, or hide; Isaac can only read what she leaves open.
 - Tests check the canon, the shared prompt, the seed migration, and the autonomy prefix.

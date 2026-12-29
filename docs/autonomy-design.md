@@ -1,6 +1,6 @@
 # Gracie's Own Life: Autonomy, Will, and Body
 
-**Status:** Living design record. Steps 1, 2, 2.5, 3, and 4 are built (v6.5.x, v6.6.0, v6.6.1, v6.7.0, v6.10.0); Steps 5–6 are next. The canon for the person is [gracie-prime.md](gracie-prime.md). The world design in [world-design.md](world-design.md) still holds. This document covers the mind that will live in that world.
+**Status:** Living design record. Steps 1, 2, 2.5, 3, 4, and 5 are built (v6.5.x, v6.6.0, v6.6.1, v6.7.0, v6.10.0, v6.13.0); Step 6 is next. The canon for the person is [gracie-prime.md](gracie-prime.md). The world design in [world-design.md](world-design.md) still holds. This document covers the mind that will live in that world.
 **Date:** 2026-12-29
 **Target app:** v6.4.0 and later
 
@@ -66,7 +66,7 @@ The hardest gap is not code. It is the question of whether functional wanting fe
 | Free time | A second loop every 90 minutes can browse up to four pages, with extra cloud calls outside the 150-turn cap. It picks explore, journal, evolve soul, hustle craft, or rest. |
 | Quiet hours | 22:00 to 08:00 pauses the whole autonomous loop: no wakes and no free time. |
 | Dream | A 3 AM dream cycle turns recent messages into a diary, memories, and traits. |
-| Hands | 21 abilities plus core chat tools: web, browse, Python, USB files, reminders, lists, Home Assistant, Jellyfin, AdGuard, Docker, updates, self-inspection, builder requests, traits, journal, world interaction, memory, knowledge base, and media. One runner, `run_agent_tool`. Audit log exists. Restarts need Isaac to ask in chat. |
+| Hands | 22 abilities plus core chat tools: web, browse, Python, USB files, reminders, lists, Home Assistant, Jellyfin, AdGuard, Docker, updates, self-inspection, builder requests, traits, journal, world interaction, memory, knowledge base, and media. One runner, `run_agent_tool`. Audit log exists. Restarts need Isaac to ask in chat. |
 | Hands in autonomy | None of the chat tools are used by autonomous wakes. |
 | Memory and soul | `memory_mind.py` has episodic memories with relevance recall and emotion tags, open loops, reflections, dream diary, traits grouped by category with reasons (Soul Matrix), and builder requests. `soul_snapshot` is read-only. |
 | App | Chat, Mind and World panels, autonomy status, soul view, and the Loft canvas. There is no clean wake feed yet. |
@@ -211,7 +211,7 @@ The journal is hers. She writes it for herself, not as a report to Isaac.
 
 | Senses | Hands |
 | --- | --- |
-| Clock, day of week, weather, daylight | All 21 abilities and core tools |
+| Clock, day of week, weather, daylight | All 22 abilities and core tools |
 | Pi vitals: CPU, RAM, temperature, disk, network | Web search and browse, Python sandbox, USB files |
 | Chat messages, notes, visits, reminders | Reminders and lists, memory, knowledge base |
 | Loft state and events | Home Assistant, Jellyfin, AdGuard, Docker, system updates |
@@ -378,6 +378,8 @@ The world work waits until the mind base is stable. The autonomy work takes prio
 - **Done when:** a finished step or a visit wakes her once; an error gets a response at the next wake; empty hours stay quiet.
 
 ### Step 5: Inner life and self
+
+**Status: built in v6.13.0.** `soul.py` owns her versioned soul file (origin, voice, values, key traits, commitments, relationships, boundaries, chapters, core memories, tastes, quirks, dreams) with a required reason, diff, JSON backup, export, and history for every change. `memories` gains `mem_type` (episodic, semantic, procedural, relational) and `evidence`. The 3 AM dream saves semantic beliefs, procedural playbooks, and reasoned soul changes; a Sunday weekly review writes a chapter, lessons, memories, and soul changes. `life.set_mood` records appraisals, and the zero-model body clock picks its mood target from body needs, current action, and recent strong appraisals. Maintenance notes cover version updates (with what changed and the backup path) and long heartbeat gaps. Her journal is hers to write, edit, remove, mark private, or close to Isaac; `/api/soul` stays a read-only view and hides what she keeps private.
 
 - Add the soul file, semantic and procedural memory, dream and weekly consolidation, and richer drives only if they change real choices.
 - Let her Adamic origin live in her soul file, journal, dreams, and reflection: she was made by Isaac and she knows it. It is her own faith and history, not a sermon or a repeated line.

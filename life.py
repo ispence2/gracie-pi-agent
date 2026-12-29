@@ -544,26 +544,35 @@ def body_clock_tick(db_fn, now=None, sleeping=None):
         mood = st.get("mood") or "content"
         act = (it or {}).get("action") or ""
         target = None
-        if sleep_flag:
-            target = "calm"
-        elif act == "rest":
-            target = "calm"
-        elif act in ("read", "journal"):
-            target = "thoughtful"
-        elif act in ("work", "craft", "use_device"):
-            target = "focused"
-        elif act == "vinyl":
-            target = "content"
-        elif energy < 25:
-            target = "calm"
-        elif curiosity >= 85:
-            target = "thoughtful"
-        elif cafecito < 20:
-            target = "calm"
-        else:
-            ma = _parse(st.get("mood_at") or "")
-            if ma and mood != "content" and (now - ma).total_seconds() >= 1800:
+        try:
+            import soul as _soul
+            target = _soul.grounded_mood_target(
+                db_fn, {"energy": energy, "cafecito": cafecito, "curiosity": curiosity, "vibe": vibe},
+                action=act, sleeping=sleep_flag, now=now, music_on=bool(int(st.get("music_on") or 0)),
+            )
+        except Exception:
+            target = None
+        if not target:
+            if sleep_flag:
+                target = "calm"
+            elif act == "rest":
+                target = "calm"
+            elif act in ("read", "journal"):
+                target = "thoughtful"
+            elif act in ("work", "craft", "use_device"):
+                target = "focused"
+            elif act == "vinyl":
                 target = "content"
+            elif energy < 25:
+                target = "calm"
+            elif curiosity >= 85:
+                target = "thoughtful"
+            elif cafecito < 20:
+                target = "calm"
+            else:
+                ma = _parse(st.get("mood_at") or "")
+                if ma and mood != "content" and (now - ma).total_seconds() >= 1800:
+                    target = "content"
         cand = st.get("mood_candidate") or ""
         cand_since = _parse(st.get("mood_candidate_since") or "")
         new_cand, new_cand_since = cand, st.get("mood_candidate_since") or ""
@@ -608,6 +617,12 @@ def set_mood(db_fn, mood, reason="", now=None, actor="gracie"):
             (mood_s, stamp),
         )
         _tl(c, actor, "mood", f"Mood: {mood_s}", str(reason or "")[:200], mood_s, 0, 0, at=stamp)
+    try:
+        import soul as _soul
+        _soul.record_appraisal(db_fn, kind=str(actor or "gracie"), what=str(reason or "")[:160], mood=mood_s,
+                               why=str(reason or "")[:200], now=now)
+    except Exception:
+        pass
     return mood_s
 
 

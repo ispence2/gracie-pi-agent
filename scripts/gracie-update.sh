@@ -73,6 +73,7 @@ if [ "$HOST" = "0.0.0.0" ] || [ "$HOST" = "::" ] || [ "$HOST" = "localhost" ]; t
   HOST="127.0.0.1"
 fi
 HEALTH_URL="http://${HOST}:${PORT}/api/health"
+VERSION_URL="${HEALTH_URL%/api/health}/api/version"
 
 as_root() {
   if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi
@@ -97,10 +98,11 @@ PY
 }
 
 live_version() {
-  python3 - "$HEALTH_URL" <<'PY'
+  local url="${VERSION_URL:-${HEALTH_URL%/api/health}/api/version}"
+  python3 - "$url" <<'PY'
 import json, sys, urllib.request
 try:
-    with urllib.request.urlopen(sys.argv[1], timeout=2) as r:
+    with urllib.request.urlopen(sys.argv[1], timeout=5) as r:
         print((json.loads(r.read().decode() or "{}") or {}).get("version") or "")
 except Exception:
     pass
@@ -109,12 +111,13 @@ PY
 
 # Wait until the service is active and /api/health answers with the repo's version (not an old process).
 healthy() {
-  local tries="${1:-15}" want="${2:-$EXPECTED_VERSION}" i=0
+  local tries="${1:-20}" want="${2:-$EXPECTED_VERSION}" i=0
+  local url="${VERSION_URL:-${HEALTH_URL%/api/health}/api/version}"
   while [ "$i" -lt "$tries" ]; do
-    if service_active && python3 - "$HEALTH_URL" "$want" <<'PY'
+    if service_active && python3 - "$url" "$want" <<'PY'
 import json, sys, urllib.request
 try:
-    with urllib.request.urlopen(sys.argv[1], timeout=2) as r:
+    with urllib.request.urlopen(sys.argv[1], timeout=5) as r:
         if r.status != 200:
             sys.exit(1)
         body = json.loads(r.read().decode() or "{}")
@@ -196,7 +199,7 @@ if [ "$BEFORE" = "$REMOTE" ]; then
       restart_mind || fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
     fi
     restart_service || fail "could not restart $SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
-    if ! healthy 15 "$EXPECTED_VERSION"; then
+    if ! healthy 20 "$EXPECTED_VERSION"; then
       report_error "stale running app did not restart cleanly: expected v$EXPECTED_VERSION at $HEALTH_URL"
       fail "running app still does not report v$EXPECTED_VERSION"
     fi
@@ -266,8 +269,8 @@ if ! restart_service; then
   if [ "$MIND_INSTALLED" = "1" ]; then restart_mind || true; fi
   fail "could not restart $SERVICE (is the sudo rule installed?)"
 fi
-if ! healthy 15; then
-  log "$SERVICE is not healthy after restart (expected version ${EXPECTED_VERSION:-unknown} at $HEALTH_URL)"
+if ! healthy 20; then
+  log "$SERVICE is not healthy after restart (expected version ${EXPECTED_VERSION:-unknown} at $VERSION_URL)"
   report_error "new version did not start: $SERVICE not healthy after restart (expected v${EXPECTED_VERSION:-unknown})"
   rollback "$BEFORE"
   EXPECTED_VERSION="$(expected_version)"

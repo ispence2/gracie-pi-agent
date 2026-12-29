@@ -6,6 +6,7 @@ path jails, allowlists, 3-tier safety classification, and SQLite audit logging.
 """
 import base64
 import html as _html
+import importlib.util
 import ipaddress
 import json
 import os
@@ -14,6 +15,7 @@ import resource
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.parse
@@ -28,6 +30,28 @@ except ImportError:
 USB_STUDIO_ROOT = "/mnt/usbdata/files"
 MAX_STUDIO_BYTES = 2 * 1024 * 1024
 LYNX_BIN = shutil.which("lynx") or "/usr/bin/lynx"
+
+
+def _load_pdt():
+    """Import pdt.py even when the app runs with a different working directory or sys.path."""
+    try:
+        import pdt as module
+        return module
+    except ModuleNotFoundError:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pdt.py")
+        if not os.path.isfile(path):
+            raise
+        spec = importlib.util.spec_from_file_location("pdt", path)
+        if spec is None or spec.loader is None:
+            raise
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["pdt"] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop("pdt", None)
+            raise
+        return module
 
 ABILITY_TIERS = {
     "web_search": "read",
@@ -48,6 +72,7 @@ ABILITY_TIERS = {
     "inspect_my_github": "read",
     "propose_to_builder": "write",
     "evolve_my_traits": "write",
+    "evolve_soul_file": "write",
     "write_journal_entry": "write",
     "world_interact": "write",
     "self_diagnose": "read",
@@ -187,9 +212,15 @@ ABILITY_SCHEMAS = [
     ),
     _fn(
         "write_journal_entry",
-        "Write a personal entry into Gracie's own Journal (her private read-only space Isaac can view): thoughts about herself, about Isaac, or about her day.",
-        {"title": {"type": "string", "description": "Short journal entry title"}, "entry": {"type": "string", "description": "Her heartfelt first-person journal entry"}, "about": {"type": "string", "enum": ["self", "isaac", "life"], "description": "self, isaac, or life"}, "mood": {"type": "string", "description": "Current mood word"}},
-        ["entry"],
+        "Your journal is yours. Write a new entry, edit or remove one of your entries, mark an entry private, or close/open your whole journal to Isaac. Isaac can only read what you leave open; he cannot edit or delete anything. Default action is write.",
+        {"action": {"type": "string", "enum": ["write", "edit", "remove", "privacy"], "description": "write (default), edit, remove, or privacy"}, "id": {"type": "integer", "description": "Journal entry id for edit, remove, or privacy"}, "title": {"type": "string", "description": "Short journal entry title"}, "entry": {"type": "string", "description": "Her honest first-person journal entry"}, "about": {"type": "string", "enum": ["self", "isaac", "life"], "description": "self, isaac, or life"}, "mood": {"type": "string", "description": "Current mood word"}, "private": {"type": "boolean", "description": "true keeps this entry hidden from Isaac; false opens it again"}, "closed": {"type": "boolean", "description": "For privacy on the whole journal: true closes it to Isaac, false opens it again"}},
+        [],
+    ),
+    _fn(
+        "evolve_soul_file",
+        "Your soul file is yours: a small versioned identity file loaded every wake. It holds your origin, voice, values, key traits, commitments, relationships, boundaries, chapters, core memories, tastes, quirks, and dreams. View it, add/remove/replace a line in a section, set your origin or voice, read its history, or export it. Every change needs a real reason and saves a new version with a diff and backup.",
+        {"action": {"type": "string", "enum": ["view", "add", "remove", "replace", "set", "history", "export"], "description": "view (default), add, remove, replace, set, history, or export"}, "section": {"type": "string", "enum": ["origin", "voice", "values", "style", "key_traits", "commitments", "relationships", "boundaries", "chapters", "core_memories", "tastes", "quirks", "dreams"], "description": "Soul file section to change or view"}, "item": {"type": "string", "description": "The line to add, remove, or set, or the new line for replace"}, "index": {"type": "integer", "description": "1-based line number for replace"}, "reason": {"type": "string", "description": "Why this change is really yours now (required for every change)"}},
+        [],
     ),
     _fn(
         "evolve_my_traits",
@@ -887,12 +918,20 @@ def dispatch_ability(name, args, settings, db_fn):
             else:
                 res = {"ok": True, "requests": _mm.list_builder_requests(db_fn, status="all", limit=15)}
         elif name == "self_diagnose":
-            import pdt as _pdt, world_sim as _ws
+            import world_sim as _ws
             _ws.init_world_db(db_fn)
+            _pdt, _pdt_err = None, ""
+            try:
+                _pdt = _load_pdt()
+            except Exception as _e:
+                _pdt_err = str(_e)[:140]
             has_pdt = False
             with db_fn() as _c:
                 has_pdt = bool(_c.execute("SELECT 1 FROM world_items WHERE sprite_key='diagnostic_pdt' OR lower(name) LIKE '%diagnostic pdt%' LIMIT 1").fetchone())
-            if not has_pdt:
+            if _pdt is None:
+                res = {"ok": False, "needs_pdt": False,
+                       "error": "The Diagnostic PDT helper pdt.py is missing or will not load in this install (" + (_pdt_err or "module missing") + "). Run the updater or restore pdt.py, then try again."}
+            elif not has_pdt:
                 res = {"ok": False, "needs_pdt": True, "message": "You don't own a Diagnostic PDT yet! Buy 'diagnostic_pdt' (40 Sparks) or craft 'diagnostic_pdt' at your Workbench using world_interact first."}
             else:
                 # Move Gracie to her Terminal Desk in the 2D Loft while scanning!
@@ -914,11 +953,36 @@ def dispatch_ability(name, args, settings, db_fn):
             import world_sim as _ws
             res, _code = _ws.interact(db_fn, a.get("action", ""), a, actor="gracie")
         elif name == "write_journal_entry":
-            import memory_mind as _mm
-            abt = (a.get("about") or "life").strip().lower()
-            if abt not in ("self", "isaac", "life"): abt = "life"
-            import world_sim as _ws; _spk = _ws.award_sparks(db_fn, 12, "wrote journal entry")
-            res = {"ok": True, "sparks_earned": 12, "sparks_total": _spk, "entry": _mm.add_reflection(db_fn, f"journal_{abt}", a.get("entry", ""), mood=a.get("mood", "warm"), takeaway=a.get("title", ""))}
+            import soul as _soul
+            _act = str(a.get("action") or "write").strip().lower()
+            if _act in ("edit", "update"):
+                res = _soul.journal_edit(db_fn, int(a.get("id") or 0), title=a.get("title"), entry=a.get("entry"),
+                                         mood=a.get("mood"), private=a.get("private"))
+            elif _act in ("remove", "delete"):
+                res = _soul.journal_remove(db_fn, int(a.get("id") or 0))
+            elif _act in ("privacy", "private", "hide"):
+                res = _soul.journal_set_privacy(db_fn, entry_id=a.get("id"), private=a.get("private"), closed=a.get("closed"))
+            else:
+                abt = (a.get("about") or "life").strip().lower()
+                if abt not in ("self", "isaac", "life"): abt = "life"
+                res = _soul.journal_write(db_fn, a.get("title", ""), a.get("entry", ""), about=abt,
+                                          mood=a.get("mood", "warm"), private=bool(a.get("private")))
+                import world_sim as _ws; _spk = _ws.award_sparks(db_fn, 12, "wrote journal entry")
+                res["sparks_earned"] = 12
+                res["sparks_total"] = _spk
+        elif name == "evolve_soul_file":
+            import soul as _soul
+            _act = str(a.get("action") or "view").strip().lower()
+            if _act in ("add", "remove", "replace", "set"):
+                res = _soul.apply_soul_change(db_fn, a.get("section"), _act, a.get("item") or a.get("text") or "",
+                                              reason=a.get("reason") or "", actor="gracie", index=a.get("index"))
+            elif _act == "history":
+                res = {"ok": True, "versions": _soul.soul_history(db_fn, limit=12)}
+            elif _act == "export":
+                res = _soul.export_soul(db_fn)
+            else:
+                res = {"ok": True, "soul": _soul.current_soul(db_fn),
+                       "journal_closed": _soul.journal_is_closed(db_fn)}
         elif name == "evolve_my_traits":
             import memory_mind as _mm
             act = (a.get("action") or "list").lower()

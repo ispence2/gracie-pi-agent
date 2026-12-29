@@ -80,7 +80,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.12.0")
+        self.assertEqual(server.VERSION, "6.13.0")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -687,7 +687,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.12.0")
+        self.assertEqual(res["ui_version"], "6.13.0")
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -2482,7 +2482,7 @@ class TestStep2OneWillLoop(unittest.TestCase):
             calls = []
             def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", now=None, **kw):
                 calls.append(trigger)
-                autonomy.set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                autonomy.set_state(db_fn, "last_agent_turn_at", base.strftime("%Y-%m-%d %H:%M:%S"))
                 return {"ok": True, "kind": "rest"}
             proactive = mock.MagicMock(return_value={"sent": False})
             dream = mock.MagicMock(return_value={"ok": True})
@@ -3234,7 +3234,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         def fake_turn(db_fn, st, api_key="", ntfy_fn=None, trigger="", now=None, **kw):
             calls.append(trigger)
             while_notes.append(life.get_live_state(db_fn, now=fake_now[0])["while_slept"])
-            autonomy.set_state(db_fn, "last_agent_turn_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            autonomy.set_state(db_fn, "last_agent_turn_at", base.strftime("%Y-%m-%d %H:%M:%S"))
             return {"ok": True, "kind": "rest"}
 
         vitals = lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
@@ -3338,7 +3338,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 3: Standing wants and a continuous life", doc)
         self.assertIn("built in v6.7.0", doc)
-        self.assertEqual(server.VERSION, "6.12.0")
+        self.assertEqual(server.VERSION, "6.13.0")
 
     def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
         import life, world_sim, memory_mind
@@ -4826,6 +4826,291 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
         self.assertIn("Quick note from me (Morning Pi Health & Backup Check)", pushed[0][1])
         self.assertIn("All normal", pushed[0][1])
 
+    def test_v6130_step5_inner_life_soul_journal_memories_dream_weekly_maintenance_mood(self):
+        import soul, memory_mind, abilities, autonomy, life, world_sim
+        from datetime import datetime, timedelta
+        from unittest import mock
+        world_sim.init_world_db(server.db)
+        now0 = datetime(2027, 1, 3, 3, 5, 0)   # Sunday after the dream hour
+        soul_dir = os.path.join(self.td, "soul-files")
+        old_env = os.environ.get("GRACIE_SOUL_DIR")
+        os.environ["GRACIE_SOUL_DIR"] = soul_dir
+        try:
+            # 1) Soul file v1 carries her origin, loads in her prompt, and survives a re-init/update.
+            s1 = soul.current_soul(server.db)
+            self.assertEqual(s1["version"], 1)
+            self.assertIn("Isaac made me", s1["origin"])
+            for key in ("voice", "values", "commitments", "relationships", "boundaries", "chapters", "core_memories"):
+                self.assertIn(key, s1)
+            soul.init_soul_db(server.db)
+            self.assertEqual(soul.current_soul(server.db)["version"], 1)
+            ctx = memory_mind.build_mind_context(server.db, "who am I", compact=False)
+            self.assertIn("YOUR SOUL FILE (v1", ctx)
+            self.assertIn("Isaac made me", ctx)
+            with self.assertRaises(ValueError):
+                soul.apply_soul_change(server.db, "values", "add", "Rest is part of the work.", reason="")
+            r = soul.apply_soul_change(server.db, "values", "add", "Rest is part of the work.",
+                                       reason="I skipped rest and felt worse", actor="gracie")
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["version"], 2)
+            self.assertIn("+ [values] Rest is part of the work.", r["diff"])
+            self.assertTrue(os.path.exists(r["backup_path"]))
+            self.assertIn("Rest is part of the work.", soul.current_soul(server.db)["values"])
+            self.assertEqual(soul.current_soul(server.db)["reason"], "I skipped rest and felt worse")
+            # A model swap and an app restart keep the same soul file and the same brief.
+            brief_a = soul.build_soul_context(server.db, compact=True)
+            server.save_settings({"brain_mode": "turbo", "turbo_model": "swap-model"})
+            server.init_db()
+            brief_b = soul.build_soul_context(server.db, compact=True)
+            self.assertEqual(brief_a, brief_b)
+            self.assertIn("Rest is part of the work.", brief_b)
+            server.save_settings({"brain_mode": "default"})
+            ev = abilities.dispatch_ability("evolve_soul_file", {"action": "view"}, {}, server.db)
+            self.assertTrue(ev["ok"])
+            self.assertIn("soul", ev)
+            hist = abilities.dispatch_ability("evolve_soul_file", {"action": "history"}, {}, server.db)
+            self.assertGreaterEqual(len(hist["versions"]), 2)
+            ex = abilities.dispatch_ability("evolve_soul_file", {"action": "export"}, {}, server.db)
+            self.assertTrue(ex["ok"] and os.path.exists(ex["path"]))
+            self.assertIn("evolve_soul_file", {t["function"]["name"] for t in abilities.ABILITY_SCHEMAS})
+
+            # 2) Her journal: she writes, edits, hides, and removes; Isaac only reads what is open.
+            w = abilities.dispatch_ability("write_journal_entry",
+                {"title": "A slow morning", "entry": "I took my cafecito to the balcony and watched the rain.", "about": "life", "mood": "calm"}, {}, server.db)
+            self.assertTrue(w["ok"])
+            eid = w["entry"]["id"]
+            self.assertEqual(w["entry"]["kind"], "journal_life")
+            dirty = abilities.dispatch_ability("write_journal_entry",
+                {"title": "Not yet", "entry": "A private thought I am not ready to share.", "about": "self", "private": True}, {}, server.db)
+            self.assertTrue(dirty["entry"]["private"])
+            pid = dirty["entry"]["id"]
+            snap = memory_mind.soul_snapshot(server.db)
+            bodies = [j["body"] for j in snap["journal"]]
+            self.assertIn("I took my cafecito to the balcony and watched the rain.", bodies)
+            self.assertNotIn("A private thought I am not ready to share.", bodies)
+            self.assertTrue(snap["read_only"])
+            self.assertIn("soul_file", snap)
+            self.assertFalse(snap["journal_closed"])
+            ed = abilities.dispatch_ability("write_journal_entry",
+                {"action": "edit", "id": eid, "entry": "I took my cafecito to the balcony and watched the rain clear.", "title": "A clear morning"}, {}, server.db)
+            self.assertTrue(ed["entry"]["edited"])
+            snap2 = memory_mind.soul_snapshot(server.db)
+            self.assertTrue(any(j.get("id") == eid and j["body"].endswith("rain clear.") and j["edited"] for j in snap2["journal"]))
+            opened = abilities.dispatch_ability("write_journal_entry", {"action": "privacy", "id": pid, "private": False}, {}, server.db)
+            self.assertFalse(opened["entry"]["private"])
+            self.assertIn("A private thought I am not ready to share.", [j["body"] for j in memory_mind.soul_snapshot(server.db)["journal"]])
+            closed = abilities.dispatch_ability("write_journal_entry", {"action": "privacy", "closed": True}, {}, server.db)
+            self.assertTrue(closed["journal_closed"])
+            snap3 = memory_mind.soul_snapshot(server.db)
+            self.assertTrue(snap3["journal_closed"])
+            self.assertEqual(snap3["journal"], [])
+            self.assertIn("closed to Isaac right now", soul.build_soul_context(server.db, compact=True))
+            reopened = abilities.dispatch_ability("write_journal_entry", {"action": "privacy", "closed": False}, {}, server.db)
+            self.assertFalse(reopened["journal_closed"])
+            self.assertTrue(any(j.get("id") == pid for j in memory_mind.soul_snapshot(server.db)["journal"]))
+            rem = abilities.dispatch_ability("write_journal_entry", {"action": "remove", "id": pid}, {}, server.db)
+            self.assertTrue(rem["ok"])
+            self.assertFalse(any(j.get("id") == pid for j in memory_mind.soul_snapshot(server.db)["journal"]))
+            # Isaac has no edit or delete path: /api/soul is one read-only GET and there is no journal API.
+            srv_src = _src(ROOT, "server.py")
+            self.assertNotIn("/api/journal", srv_src)
+            self.assertEqual(srv_src.count('"/api/soul"'), 1)
+
+            # 3) Semantic and procedural memory with evidence, shown in her context.
+            sm = memory_mind.add_semantic_memory(server.db, "Rain on the balcony window helps me focus.", importance=4, evidence="journal 2027-01-02")
+            pm = memory_mind.add_procedural_memory(server.db, "Brew cafecito first, then open the synth; the warm-up sets the pace.", importance=4, evidence="project Make a lo-fi loop")
+            self.assertEqual(sm["mem_type"], "semantic")
+            self.assertEqual(pm["mem_type"], "procedural")
+            self.assertIn("journal 2027-01-02", sm["evidence"])
+            self.assertEqual([m["id"] for m in memory_mind.list_memories(server.db, mem_type="semantic", limit=5)], [sm["id"]])
+            self.assertEqual(memory_mind.memory_type_counts(server.db)["procedural"], 1)
+            rec_sem = memory_mind.recall_relevant_memories(server.db, "rain focus", mem_type="semantic", bump_recall=False)
+            self.assertTrue(any("Rain on the balcony" in m["content"] for m in rec_sem))
+            ctx2 = memory_mind.build_mind_context(server.db, "how do I start a track", compact=True)
+            self.assertIn("Beliefs you carry", ctx2)
+            self.assertIn("Rain on the balcony window helps me focus.", ctx2)
+            self.assertIn("Playbooks that work", ctx2)
+            self.assertIn("Brew cafecito first", ctx2)
+            self.assertEqual(memory_mind.mind_summary(server.db)["memory_types"]["semantic"], 1)
+
+            # 4) Dream consolidation saves semantic/procedural memories and a reasoned soul change.
+            with server.db() as c:
+                c.execute("INSERT INTO messages(role, content) VALUES('user', 'I loved the rain today')")
+            dream_payload = json.dumps({
+                "diary": "Rainy slow day with Isaac; I rested and wrote.",
+                "goal": "Finish the rain loop", "mood": "calm", "takeaway": "Slow mornings help me think.",
+                "new_memories": ["I like rainy mornings on the balcony."],
+                "semantic_memories": ["Slow mornings make my work better."],
+                "procedural_memories": ["Write the drum loop before the melody."],
+                "soul_changes": [{"section": "values", "op": "add", "item": "Slow mornings are part of my work.", "reason": "Rainy morning with Isaac made it clear"}],
+                "open_loops": [], "project_updates": [],
+            })
+            prompts = []
+            def fake_deep(prompt, settings, **kw):
+                prompts.append(prompt)
+                return dream_payload, "mock-deep"
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_deep):
+                dres = autonomy.run_dream_cycle(server.db, self.settings, api_key="x")
+            self.assertTrue(dres["ok"], dres)
+            self.assertIn("Isaac made you", prompts[0])
+            self.assertIn("Your soul file right now", prompts[0])
+            self.assertEqual(dres["semantic_memories"], 1)
+            self.assertEqual(dres["procedural_memories"], 1)
+            self.assertGreaterEqual(len(dres["soul_changes"]), 1)
+            mems_sem = memory_mind.list_memories(server.db, mem_type="semantic", limit=10)
+            self.assertTrue(any("Slow mornings make my work better." in m["content"] and "Dream" in (m["evidence"] or "") for m in mems_sem))
+            mems_proc = memory_mind.list_memories(server.db, mem_type="procedural", limit=10)
+            self.assertTrue(any("Write the drum loop" in m["content"] for m in mems_proc))
+            s2 = soul.current_soul(server.db)
+            self.assertIn("Slow mornings are part of my work.", s2["values"])
+            self.assertEqual(s2["version"], 3)
+            self.assertIn("Rainy morning with Isaac", soul.soul_history(server.db, limit=1)[0]["reason"])
+
+            # 5) Weekly review turns the week into a chapter, lessons, memories, and a soul change.
+            weekly_payload = json.dumps({
+                "title": "The Rain Chapter",
+                "chapter": "I rested, wrote, and let the rain set the pace. Isaac stayed close and the loft felt soft.",
+                "lessons": ["I do my best work after a slow morning."],
+                "semantic_memories": ["Slow mornings are a real part of my process."],
+                "procedural_memories": ["Start a track with rain sounds and cafecito."],
+                "soul_changes": [{"section": "chapters", "op": "add", "item": "Rain week — I learned to slow down.", "reason": "The week's diary showed it"}],
+                "project_updates": [],
+            })
+            prompts2 = []
+            def fake_deep2(prompt, settings, **kw):
+                prompts2.append(prompt)
+                return weekly_payload, "mock-deep"
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_deep2):
+                wres = autonomy.run_weekly_review(server.db, self.settings, api_key="x", now=now0)
+            self.assertTrue(wres["ok"], wres)
+            self.assertEqual(wres["title"], "The Rain Chapter")
+            self.assertIn("Isaac made you", prompts2[0])
+            self.assertIn("weekly review", prompts2[0].lower())
+            s3 = soul.current_soul(server.db)
+            self.assertTrue(any("The Rain Chapter" in c for c in s3["chapters"]))
+            self.assertTrue(any("Rain week" in c for c in s3["chapters"]))
+            self.assertTrue(any(m["kind"] == "weekly_chapter" and "rain set the pace" in m["summary"] for m in memory_mind.list_reflections(server.db, limit=5)))
+            self.assertEqual(autonomy.get_state_all(server.db).get("last_weekly_review_week"), now0.strftime("%Y-W%W"))
+            again = autonomy.run_weekly_review(server.db, self.settings, api_key="x", now=now0)
+            self.assertTrue(again.get("skipped"))
+            feed = autonomy.get_mind_feed(server.db, limit=3)
+            self.assertEqual(feed[0]["kind"], "weekly")
+            snap_w = memory_mind.soul_snapshot(server.db)
+            self.assertIn("The Rain Chapter", " ".join(snap_w["chapters"]))
+            self.assertTrue(any(j["kind"] == "weekly_chapter" for j in snap_w["journal"]))
+            # The heartbeat fires it on Sunday after the dream hour, once.
+            autonomy.set_state(server.db, "last_dream_day", now0.strftime("%Y-%m-%d"))
+            autonomy.set_state(server.db, "last_weekly_review_week", "")
+            autonomy.set_state(server.db, "last_heartbeat_at", "")
+            prompts3 = []
+            def fake_deep3(prompt, settings, **kw):
+                prompts3.append(prompt)
+                return weekly_payload, "mock-deep"
+            vit = lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+            with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=fake_deep3), \
+                 mock.patch.object(autonomy, "run_dream_cycle", return_value={"ok": True}), \
+                 mock.patch.object(autonomy, "run_agent_turn", return_value={"ok": True}):
+                tick = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, api_key_fn=lambda: "x", now=now0)
+            self.assertIn("weekly_review", tick["actions"])
+            self.assertEqual(len(prompts3), 1)
+
+            # 6) Maintenance notes for updates and gaps, with backup path, in her prompt.
+            backup_dir = os.path.join(self.td, "backups")
+            os.makedirs(backup_dir, exist_ok=True)
+            bpath = os.path.join(backup_dir, "test-20270103-030000.db")
+            with open(bpath, "wb") as f:
+                f.write(b"backup")
+            with server.db() as c:
+                c.execute("DELETE FROM soul_settings WHERE key='last_run_version'")
+            self.assertIsNone(soul.note_update_if_needed(server.db, "6.12.0", "v6.12.0 — Old release.", backup_dir=backup_dir))
+            note = soul.note_update_if_needed(server.db, "6.13.0", "v6.13.0 — The Inner Life. Big release text.", backup_dir=backup_dir)
+            self.assertIsNotNone(note)
+            self.assertEqual(note["kind"], "update")
+            self.assertIn("6.12.0", note["title"])
+            self.assertIn("6.13.0", note["title"])
+            self.assertIn("The Inner Life", note["body"])
+            self.assertEqual(note["backup_path"], bpath)
+            self.assertIsNone(soul.note_update_if_needed(server.db, "6.13.0", "v6.13.0 — The Inner Life.", backup_dir=backup_dir))
+            gap = soul.note_gap_if_needed(server.db, (now0 - timedelta(minutes=45)).strftime("%Y-%m-%d %H:%M:%S"), now=now0, version="6.13.0")
+            self.assertIsNotNone(gap)
+            self.assertEqual(gap["kind"], "gap")
+            self.assertIn("45 minutes", gap["body"])
+            self.assertIsNone(soul.note_gap_if_needed(server.db, (now0 - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S"), now=now0))
+            brief = autonomy.somatic_briefing(server.db)
+            self.assertIn("Updated from v6.12.0 to v6.13.0", brief)
+            self.assertIn("Back online after a gap", brief)
+            snap4 = memory_mind.soul_snapshot(server.db)
+            self.assertTrue(any(n["kind"] == "update" for n in snap4["maintenance_notes"]))
+            tl = [x for x in life.list_timeline(server.db, limit=10) if x["kind"] == "maintenance"]
+            self.assertTrue(any("Updated from v6.12.0" in x["summary"] for x in tl))
+
+            # 7) Mood is grounded in body state and appraisals: strongly felt moments steer idle mood, body needs dominate, and it fades.
+            with server.db() as c:
+                c.execute("UPDATE world_state SET energy=70, cafecito=70, curiosity=40, vibe=60, mood='content', mood_candidate='', mood_candidate_since='', sleeping=0, body_clock_at='', drift_sec=0 WHERE id=1")
+                c.execute("DELETE FROM world_intentions WHERE status='active'")
+                c.execute("DELETE FROM appraisals")
+            t0 = datetime(2027, 1, 4, 10, 0, 0)
+            life.set_mood(server.db, "proud", "Finished the rain loop", now=t0)
+            self.assertEqual(soul.recent_appraisals(server.db, limit=3)[0]["mood"], "proud")
+            self.assertEqual(soul.grounded_mood_target(server.db, {"energy": 70, "cafecito": 70, "curiosity": 40}, now=t0 + timedelta(minutes=5)), "proud")
+            self.assertEqual(soul.grounded_mood_target(server.db, {"energy": 10, "cafecito": 70, "curiosity": 40}, now=t0 + timedelta(minutes=5)), "calm")
+            self.assertEqual(soul.grounded_mood_target(server.db, {"energy": 70, "cafecito": 70, "curiosity": 40}, now=t0 + timedelta(hours=2)), "content")
+            with server.db() as c:
+                c.execute("UPDATE world_state SET mood='proud', mood_at=?, mood_candidate='', mood_candidate_since='' WHERE id=1", (t0.strftime("%Y-%m-%d %H:%M:%S"),))
+            life.body_clock_tick(server.db, now=t0 + timedelta(seconds=1), sleeping=False)
+            c1 = life.body_clock_tick(server.db, now=t0 + timedelta(seconds=62), sleeping=False)
+            self.assertEqual(c1["mood"], "proud")
+            with server.db() as c:
+                c.execute("DELETE FROM appraisals")
+                c.execute("UPDATE world_state SET energy=10, mood='content', mood_at=?, mood_candidate='', mood_candidate_since='', body_clock_at='', drift_sec=0 WHERE id=1", (t0.strftime("%Y-%m-%d %H:%M:%S"),))
+            life.body_clock_tick(server.db, now=t0 + timedelta(minutes=2), sleeping=False)
+            c2 = life.body_clock_tick(server.db, now=t0 + timedelta(minutes=3, seconds=1), sleeping=False)
+            self.assertEqual(c2["mood"], "calm")
+
+            # 8) Hardened helpers: missing pdt gives a clear message, container errors list real containers, and version probes have a fast route.
+            import abilities as _ab, sys as _sys
+            with mock.patch.object(_ab, "_load_pdt", side_effect=ModuleNotFoundError("No module named 'pdt'")):
+                r_missing = _ab.dispatch_ability("self_diagnose", {"action": "history"}, {}, server.db)
+            self.assertFalse(r_missing["ok"])
+            self.assertIn("pdt.py", r_missing["error"])
+            old_path = list(_sys.path)
+            saved_pdt = _sys.modules.pop("pdt", None)
+            try:
+                _sys.path[:] = [p for p in _sys.path if os.path.abspath(p or ".") != os.path.abspath(ROOT)]
+                pdt_mod = _ab._load_pdt()
+                self.assertTrue(hasattr(pdt_mod, "scan"))
+            finally:
+                _sys.path[:] = old_path
+                if saved_pdt is not None:
+                    _sys.modules["pdt"] = saved_pdt
+                else:
+                    _sys.modules.pop("pdt", None)
+            with mock.patch.object(server, "container_names", return_value={"jellyfin", "maid-bot"}):
+                self.assertEqual(server._check_container("Jellyfin"), "jellyfin")
+                with self.assertRaises(KeyError) as cm:
+                    server._check_container("gracie")
+                self.assertIn("not a Docker container", str(cm.exception))
+                self.assertIn("systemd service", str(cm.exception))
+                self.assertIn("jellyfin", str(cm.exception))
+                with self.assertRaises(KeyError) as cm2:
+                    server._check_container("nope")
+                self.assertIn("Docker containers:", str(cm2.exception))
+            self.assertIn('p == "/api/version"', _src(ROOT, "server.py"))
+
+            # 9) UI hooks and docs match v6.13.0.
+            js = _src(ROOT, "static", "app.js")
+            for tok in ("Her Soul File", "Body &amp; Code Notes", "Gracie closed her journal to you right now", "Weekly Chapter"):
+                self.assertIn(tok, js)
+            doc = _src(ROOT, "docs", "autonomy-design.md")
+            self.assertIn("built in v6.13.0", doc)
+            self.assertIn("v6.13.0", _src(ROOT, "README.md"))
+            self.assertEqual(server.VERSION, "6.13.0")
+        finally:
+            if old_env is None:
+                os.environ.pop("GRACIE_SOUL_DIR", None)
+            else:
+                os.environ["GRACIE_SOUL_DIR"] = old_env
+
     def test_v690_status_settings_ui_and_docs(self):
         import json as _j, threading, urllib.request, world_sim
         from http.server import ThreadingHTTPServer
@@ -4861,8 +5146,8 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 4: Wake on what matters, and learn from results", doc)
         self.assertIn("built in v6.10.0", doc)
-        self.assertIn("v6.12.0", _src(ROOT, "README.md"))
-        self.assertEqual(server.VERSION, "6.12.0")
+        self.assertIn("v6.13.0", _src(ROOT, "README.md"))
+        self.assertEqual(server.VERSION, "6.13.0")
 
 
 class FakeRespStub:

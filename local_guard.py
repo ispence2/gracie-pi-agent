@@ -228,6 +228,7 @@ _TOOL_HINTS = {
     "self_diagnose": ("debug", "diagnose", "pdt", "logs", "bug", "bugs", "errors", "broken", "self check", "check logs"),
     "world_interact": ("loft", "world", "room", "cafecito", "balcony", "synth", "gift", "sticky note", "lighting", "decorate", "buy", "shop", "catalog", "catalogue", "sparks", "spend", "craft", "build", "rearrange", "crazy", "features", "clock", "wall", "get", "make", "put", "place", "hang", "search", "browse", "workshop", "workbench", "item", "furniture", "tv", "channel", "book", "read", "song", "track", "music", "computer", "watch", "inventory", "inventories", "shelf", "crate", "pantry", "snack", "keepsake", "store", "stash", "arcade", "game", "paddle", "cartridge", "cabinet", "play together", "high score"),
     "evolve_my_traits": ("trait", "personality", "evolve", "style", "who you are"),
+    "evolve_soul_file": ("soul file", "soul", "my values", "my origin", "my voice", "chapter", "commitment"),
     "inspect_my_github": ("github", "repo", "commit", "commits", "source code", "changelog"),
     "inspect_my_ui": ("ui", "interface", "colors", "theme", "oled", "violet", "amber", "how do you look"),
     "get_vitals": ("pi", "cpu", "ram", "temp", "temperature", "disk", "uptime", "vitals"),
