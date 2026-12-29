@@ -1,10 +1,10 @@
 # Gracie World Overhaul and Custom Object Pipeline
 
-**Status:** Draft design document. No app code is written yet. Direction: real-time life sim.
-**Date:** 2026-12-28
+**Status:** Draft design document. Phase 0 rules are locked (section 10). No app code is written yet. Direction: real-time life sim.
+**Date:** 2026-12-29
 **Target app:** v6.4.0 and later
 
-This document records the design discussion for the 2D world overhaul. It covers the vision, the architecture, the live link between chat, world, and soul, the custom object pipeline, the waffle example, and the build order.
+This document records the design discussion for the 2D world overhaul. It covers the vision, the architecture, the live link between chat, world, and soul, the custom object pipeline, the waffle example, the locked Phase 0 rules, and the build order.
 
 ---
 
@@ -183,7 +183,7 @@ The mind stays one system: chat brain, autonomy planner, memory, soul, and mood.
 
 - Keep the current PWA and tabs. World shows the live game, Chat stays the conversation, Mind shows soul and journal. Add a creator screen for custom objects and places.
 - The server sends snapshots and small event updates. The client keeps one store and redraws from it.
-- Rendering: 16x16 or 32x32 pixel tiles, four-direction walk sprites, depth sorting, a camera that follows Gracie, a lighting overlay, and weather particles.
+- Rendering: 32x32 pixel tiles (locked in section 10), four-direction walk sprites, depth sorting, a camera that follows Gracie, a lighting overlay, and weather particles.
 - Cache the static floor layer off-screen. Cap at 30 fps. Smooth movement between server updates.
 - Maps come from a free editor such as Tiled, exported as JSON. Sprites are PNG sheets.
 - The phone is a live view first. Tap controls are optional later.
@@ -211,7 +211,7 @@ The sim gets a small, chosen set of inputs from Isaac's real world:
 | Real time and time zone | The world clock, day and night, meals, sleep, and quiet hours. |
 | Date and location at city level | Sunrise, sunset, season, and local weather. |
 | Local weather | Rain, heat, cold, and clouds shape light, sound, and her mood. |
-| Day of week and usual rhythm | Slow mornings, work hours, late nights, slow Sundays. |
+| Day of week | Slow mornings, work hours, late nights, slow Sundays. The rhythm comes from the weekday and coarse presence (section 10.5). |
 | Presence signal | Active, away, or asleep. She uses it to pick good times for contact, not to watch him. |
 
 Limits on the mirror:
@@ -223,7 +223,7 @@ Limits on the mirror:
 - Outbound contact respects quiet hours and a daily cap. Catch-up never sends a pile of old messages.
 - Isaac can visit the world, leave a note, drop an object, or call her into chat. These are events she can find.
 
-Catch-up after downtime is part of the time model. See section 5.
+Catch-up after downtime is part of the time model. See section 5. The locked rules for inputs, presence, and contact are in section 10.5.
 
 ---
 
@@ -236,7 +236,7 @@ Catch-up after downtime is part of the time model. See section 5.
 - The day of the week shapes the rhythm. Mornings start slower. Late nights are quiet. Sundays are slow. Rain turns the lights warm.
 - Needs are soft. They drift with real time and gently pull her choices. They never cause failure or death.
 
-### Fast tick (every 1 to 2 seconds, no AI)
+### Fast tick (every 1 second, no AI)
 
 - Move entities along paths.
 - Drift needs: energy, cafecito, curiosity, vibe.
@@ -267,8 +267,8 @@ Catch-up after downtime is part of the time model. See section 5.
 ### Offline and catch-up
 
 - The sim stores the last tick time.
-- When the app starts, a short gap (for example, under two hours) steps forward in coarse steps.
-- A long gap (hours or days) fast-forwards into one summary. Plants grew. Food went cold. Sleep adjusted to the real night. The event log gets a "while I was away" note. A long gap can become a memory note. It does not replay every missed second.
+- When the app starts, a short gap under two hours steps forward in coarse steps.
+- A longer gap (hours or days) fast-forwards into one summary and one memory note. Plants grew. Food went cold. Sleep adjusted to the real night. The event log gets a "while I was away" note. It does not replay every missed second. The locked rule is in section 10.5.
 - Catch-up never punishes Gracie or Isaac for downtime. It also never sends a pile of old messages.
 
 ---
@@ -435,14 +435,14 @@ Limits: start with one new zone per request, fixed template sizes, and no genera
 
 ### Functions and tools
 
-- `world_interact` becomes the single door for world actions: move, use, cook, eat, share, place, sit, take, open, and so on.
+- `world_interact` becomes the single door for world actions. Core verbs: move, use, take, put, sit, sleep, cook, eat, share, inspect. Object verbs: see section 10.3.
 - The chat brain and the autonomy planner call the same tool. Results stay in the existing tool audit log.
 - Other abilities, voice, memory, and homelab tools are unaffected.
 
 ### Hardware (Raspberry Pi 5, 8 GB)
 
-- The engine state is small: a few zones, dozens to hundreds of objects, a handful of entities. SQLite with WAL handles it easily.
-- The 1 to 2 second tick is light CPU work. The 60-second behavior stays as it is inside the loop.
+- The engine state is small: a few zones, 10 to 100 objects, 2 to 3 entities. SQLite with WAL handles it easily.
+- The 1-second tick is light CPU work. The 60-second behavior stays as it is inside the loop.
 - Catch-up after downtime is a few calculations, not a replay of every missed tick.
 - The phone does the drawing. The Pi sends small snapshots and updates over SSE.
 - Model calls happen only on world creation requests and normal wake times. Item creation is one short call, not a loop.
@@ -451,15 +451,97 @@ Limits: start with one new zone per request, fixed template sizes, and no genera
 
 ---
 
-## 10. Build order
+## 10. Phase 0 rules (locked)
+
+Approved by Isaac on 2026-12-29. These are the rules for Phase 1 and later. Change them only on purpose. Keep all rates, limits, and budgets in one constants table so they are easy to tune.
+
+### 10.1 Map, tiles, and movement
+
+| Rule | Value |
+| --- | --- |
+| First map | The current five-room Loft, one floor: desk, cafecito, synth, couch, balcony. |
+| Map size | 48×32 tiles (1,536 cells; 1,536×1,024 world pixels). |
+| Tile size | 32×32 pixels. |
+| Phone zoom | 1.5× default (48 px per tile). Pinch from 1× to 2×. |
+| Movement | Four directions, 3 tiles per second. |
+| Server tick | 1 second. The phone smooths walking between updates. |
+
+### 10.2 Soft needs
+
+Keep the four needs she already has: energy, cafecito, curiosity, and vibe. Each runs from 0 to 100.
+
+| Need | Drifts | Restores | Pull when low |
+| --- | --- | --- | --- |
+| Energy | −4 per hour while awake | Sleep +12 per hour; nap +6 per hour | Bed or couch |
+| Cafecito | −5 per hour | One cup +25 | Espresso machine, mostly morning and afternoon |
+| Curiosity | +4 per hour while idle | Reading, exploring, or tinkering −20 to −30 | Book, terminal, synth, or balcony |
+| Vibe | ±8 per hour toward the room's base mood | Music, cozy light, Isaac present, good weather: +10 to +20 | Music, balcony, or chat |
+
+- Bands: low 0–29, steady 30–69, full 70–100.
+- A low need gives matching actions a weight of 1.5×. It never forces an action.
+- One action moves a need by 15 to 30 points.
+- After a long gap, needs settle at 40 to 80, based on the local time of day. No sad return.
+- No failure, no death, and no guilt messages.
+
+### 10.3 First objects and verbs
+
+Ten objects cover every room and each base loop:
+
+| Object | Area | State and loop |
+| --- | --- | --- |
+| BlackPi2 terminal | desk | work, journal, browse |
+| Espresso machine | cafecito | brew → cup ready → drink; the cup cools |
+| Kitchen stove | cafecito | cook → meal ready → eat; later used for waffles |
+| Synth and vinyl deck | synth | turn on, play a track, raise vibe; folds in the Casio and contact mic |
+| Bookshelf and current book | synth | read, advance the page, lower curiosity |
+| CRT TV | couch | on and off, change channel, background company |
+| Daybed (the existing canopy bed) | couch | sit, lie down, sleep at night; owned from the start |
+| Couch | couch | sit, rest, hangout with Isaac |
+| Neon lamp | any room | on and off, set the light palette |
+| Balcony planter | balcony | water → grows with real hours → harvest |
+
+- Core verbs: move, use, take, put, sit, sleep, cook, eat, share, inspect.
+- Object verbs: brew, drink, read, play, water, turn on, turn off.
+- Sparks stay in the database. No core action needs them.
+- Old shop items stay as decor.
+
+### 10.4 Clock, daylight, and weather
+
+- Clock: Pi local time, real date and weekday, exact 24-hour day. Travel time switching comes later.
+- Sunrise and sunset: calculated on the Pi from the date and city-level coordinates. No network needed.
+- Weather: reuse the Open-Meteo helper in `world_sim.py` (no key, 30-minute cache, 3-second timeout). Move the hard-coded coordinates into Settings. If offline, use a simple seasonal fallback.
+
+### 10.5 Contact, presence, and inputs
+
+- Quiet hours: 22:00 to 08:00. She does not start contact then. She still answers if Isaac writes first.
+- Unprompted contact: at most 2 per day, at least 2 hours apart, and stop after 2 unanswered. Reuse the existing guard.
+- Presence: active if the app or chat was used in the last 15 minutes. Away after 60 minutes. Asleep during quiet hours. Add a manual Home/Away switch in Settings. No phone sensors.
+- Inputs on by default: time, date, weekday, city-level weather, coarse presence.
+- Inputs off by default: calendar, health or sleep data, exact location, app activity details, messages.
+- Weekday rhythm: slow mornings, work hours, late nights, and slow Sundays come from the weekday and coarse presence, not from a calendar.
+- Catch-up: a short gap under 2 hours steps forward in coarse steps. A longer gap gives one summary and one memory note. No queued messages.
+
+### 10.6 Pi 5 build and data limits
+
+- One new engine module, plus small rule and template files, in Python that is already installed. No new packages, no Node build, no Docker, no second service.
+- A second background thread in `server.py` runs the 1-second tick. The existing heartbeat stays the slow, 60-second loop.
+- State lives in memory. SQLite is the durable copy. Save a checkpoint every 10 to 15 seconds and on key events.
+- The phone draws. The Pi sends a JSON snapshot and small updates over the live stream. Tile maps are JSON from a free editor. Sprites are small PNG files served by the existing static file handler.
+- Shortest-path search (A*) runs only when a new destination is chosen. No model call from the tick.
+- New tables sit beside the old ones. Old Loft data is copied once in Phase 2. A flag switches between old and new World views, so rollback is a flag flip.
+- Design targets, not measured yet: 1,536 grid cells; 10 to 100 objects; 2 to 3 entities; snapshot under 50 KB; extra memory under 20 MB inside the existing 350 MB cap; a few milliseconds of CPU per second of tick cost. Phase 1 prints the engine's memory and tick time. Check them on the real Pi before Phase 2.
+
+---
+
+## 11. Build order
 
 The sim comes first, as its own working system. Design the doors for Gracie from day one: the event log, the nearby-object report, and the action list. Then move her in. Each phase leaves the app working and testable.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
-| **Phase 0. Small rules on paper** | First map is the Loft only: five areas, one floor. Tile size, walk speed, 24-hour real day, soft needs (3 or 4), first verbs, and 8 to 10 first objects. Data limits, quiet hours, and contact caps. | One short list of decisions is agreed. No code. |
+| **Phase 0. Small rules on paper** | Locked in section 10: Loft map, tile size, walk speed, real 24-hour clock, soft needs, first verbs, 10 first objects, data limits, quiet hours, and contact caps. | Rules are locked in section 10. No code. |
 | **Phase 1. Sim core with no screen** | Grid map, walls, pathfinding, one moving entity, fast tick, real clock, day/night, soft needs drift, object states, and the event log. Add a stand-in driver: a simple rule script, not AI. | The stand-in driver brews coffee, drinks, sits, and sleeps through one real day from the command line. No AI and no screen. |
-| **Phase 2. The real Loft and real time** | Import the Loft as a tile map with pixel sprites and walk animation. Give 8 to 10 objects real states and rules. Add real time, sunrise and sunset, weather input, offline catch-up, and a window that shows Isaac's time and weather. Test the report and command doors with a fake mind. | The Loft runs by itself on real time with the stand-in driver. The fake mind can read the report and give a command. Old Loft data is migrated. |
+| **Phase 2. The real Loft and real time** | Import the Loft as a tile map with pixel sprites and walk animation. Give the 10 first objects real states and rules. Add real time, sunrise and sunset, weather input, offline catch-up, and a window that shows Isaac's time and weather. Test the report and command doors with a fake mind. | The Loft runs by itself on real time with the stand-in driver. The fake mind can read the report and give a command. Old Loft data is migrated. |
 | **Phase 3. Phone view** | Add the tile renderer to the app: camera, depth, day/night, and live updates. Use a new route or a "World v2" tab first. | Isaac can watch the stand-in driver on his phone in real time. The old World tab still works. |
 | **Phase 4. Move Gracie in** | Replace the stand-in driver with her real planner through the same report and command doors. One slow wake picks a goal. The engine walks and acts. Events go back to chat. Add presence, notes, visits, and capped messages. | She chooses and finishes a goal on her own, and chat can talk about it. Notes and visits work both ways. The old World tab retires. |
 | **Phase 5. Soul link** | Meaningful events become reflections and traits. Traits bias choices. Shared mood drives lighting and music. | A few real days change her traits and her choices. |
@@ -485,7 +567,7 @@ Aim for one small complete piece first: one room, real clock, three objects, a s
 
 ---
 
-## 11. Risks and open questions
+## 12. Risks and open questions
 
 ### Risks
 
@@ -505,30 +587,18 @@ Aim for one small complete piece first: one room, real clock, three objects, a s
 
 ### Open questions for Isaac
 
-World and art:
+The Phase 0 questions are locked in section 10. Still open for later phases:
 
-- Tile size: 16x16 or 32x32 pixels?
 - Art source: pixel parts kit only, or allow an image generator with cleanup?
 - Phone control: live-view window only at first, or tap-to-move and tap-to-use on day one?
 - Should custom items enter the catalog for Gracie to buy, or only appear when Isaac places them or a recipe makes them?
 - How many custom objects should be allowed at first?
 - Should item creation require the cloud brain, or also work with the local model and a template fallback?
-- Keep the current five-room Loft layout as the first tile map, or redesign the floor plan?
 - Which new place comes first: balcony garden, yard, park, or a small shop?
-- Do we want a separate engine process later, or keep it as a module and thread in `server.py` for now?
-
-Real time and contact:
-
-- Which real inputs may she see: time and weather only, or also calendar, app activity, or sleep hours?
-- How should she tell when Isaac is present: app open, recent chat, or a manual home and away switch?
-- What quiet hours and daily message cap feel right?
-- Weather source: a free local weather service (to pick later), or a simple seasonal pattern first?
-- Time zone: Pi local time, or Isaac's phone time when he travels?
-- Should one world day match the real 24 hours and weekday exactly?
 
 ---
 
-## 12. Glossary
+## 13. Glossary
 
 - **Sim:** short for simulation. A model of a place and its rules that runs over time. Here it is a real-time life sim, not a game.
 - **Real clock:** the actual time on the Pi, not a game timer.
@@ -544,3 +614,6 @@ Real time and contact:
 - **Event:** a record of something that happened, with actor, time, and details.
 - **SSE (Server-Sent Events):** a one-way live stream from the server to the browser. The chat stream already uses it.
 - **PWA:** the installable web app that runs on the iPhone and talks to the Pi.
+- **Snapshot:** a small JSON copy of the world state that the server sends to the phone. The locked limit is under 50 KB.
+- **A\* (A-star):** a shortest-path search on the tile grid. The engine runs it only when a new destination is chosen.
+- **Checkpoint:** a full save of the in-memory world state to SQLite. The engine saves every 10 to 15 seconds and on key events.
