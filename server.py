@@ -78,7 +78,7 @@ def _readme_release(version, readme_path=None):
     return "v%s" % version
 
 
-VERSION = "6.13.0"
+VERSION = "6.13.1"
 LATEST_UPDATE = _readme_release(VERSION)
 # Commit of the code this process loaded. It stays fixed across git pulls until re-exec.
 RUNNING_COMMIT = self_update.repo_info(APP_DIR).get("commit") or ""
