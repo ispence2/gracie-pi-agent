@@ -165,7 +165,7 @@ def _run_problem(info, branch):
     return ""
 
 
-def get_status(repo, version):
+def get_status(repo, version, running_commit=""):
     branch = branch_name()
     info = repo_info(repo)
     timer = timer_status()
@@ -182,13 +182,17 @@ def get_status(repo, version):
     else:
         run_reason = problem
     labels = {"timer": "System timer", "built-in": "Built in", "paused": "Paused", "off": "Off"}
+    disk_commit = info.get("commit") or ""
+    boot_commit = str(running_commit or "")
     return {
         "ok": True,
         "version": version,
         "repo": repo,
         "is_git": bool(info.get("is_git")),
         "branch": info.get("branch") or "",
-        "commit": info.get("commit") or "",
+        "commit": disk_commit,
+        "running_commit": boot_commit,
+        "code_changed": bool(disk_commit and boot_commit and disk_commit != boot_commit),
         "dirty": bool(info.get("dirty")),
         "under_systemd": bool(os.environ.get("INVOCATION_ID") or os.environ.get("JOURNAL_STREAM")),
         "mode": mode,
@@ -232,7 +236,9 @@ def _last_update_line(out):
     lines = [line.strip() for line in out.splitlines() if line.strip()]
     for line in reversed(lines):
         if "[gracie-update]" in line:
-            return line.split("] ", 1)[-1].strip()
+            msg = line.split("] ", 1)[-1].strip()
+            m = re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\s+(.*)$", msg)
+            return m.group(1) if m else msg
     return lines[-1][:200] if lines else ""
 
 
@@ -247,6 +253,8 @@ def _worker(repo, version, on_restart, auto):
         env.setdefault("GRACIE_UPDATE_STATUS_FILE", _state_path(repo))
         if auto:
             env["GRACIE_UPDATE_QUIET"] = "1"
+        else:
+            env["GRACIE_UPDATE_MANUAL"] = "1"
         script = _env("UPDATE_SCRIPT") or os.path.join(repo, "scripts", "gracie-update.sh")
         shell = "/bin/bash" if os.path.exists("/bin/bash") else "bash"
         p = subprocess.run([shell, script], cwd=repo, env=env, capture_output=True, text=True, timeout=600)
@@ -256,12 +264,14 @@ def _worker(repo, version, on_restart, auto):
             print("[self-update] " + text.replace("\n", "\n[self-update] "), flush=True)
         if p.returncode == 10:
             new_version = _repo_version(repo) or version
+            new_commit = repo_info(repo).get("commit") or ""
+            tag = "v%s (%s)" % (new_version, new_commit) if new_commit else "v%s" % new_version
             # The detached watchdog started by the script confirms health after the re-exec
             # and writes the final result (or rolls back and writes the failure).
             if "stale app restart handed" in out:
-                msg = "Restarted Gracie to load v%s." % new_version
+                msg = "Restarted Gracie to load %s." % tag
             else:
-                msg = "Updated to v%s. Restarting now." % new_version
+                msg = "Updated to %s. Restarting now." % tag
             _write_state(repo, {"last_check": time.time(), "last_result": msg, "last_error": ""})
             with _LOCK:
                 _RESTARTING = True
@@ -278,10 +288,13 @@ def _worker(repo, version, on_restart, auto):
             return
         if p.returncode == 0:
             line = _last_update_line(out)
+            commit = repo_info(repo).get("commit") or ""
             if "another update is already running" in line:
                 msg = "Another update is already running."
-            elif "already up to date" in line or "stale app restart" in line:
-                msg = "Already up to date."
+            elif "stale app restart" in line:
+                msg = line or "Restarted Gracie."
+            elif "already up to date" in line:
+                msg = "Already up to date%s." % ((" (%s)" % commit) if commit else "")
             else:
                 msg = line or "Update check finished."
             _write_state(repo, {"last_check": time.time(), "last_result": msg, "last_error": ""})

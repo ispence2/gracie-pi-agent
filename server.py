@@ -80,6 +80,8 @@ def _readme_release(version, readme_path=None):
 
 VERSION = "6.13.0"
 LATEST_UPDATE = _readme_release(VERSION)
+# Commit of the code this process loaded. It stays fixed across git pulls until re-exec.
+RUNNING_COMMIT = self_update.repo_info(APP_DIR).get("commit") or ""
 
 def _env(key, default=""):
     v = os.environ.get("GRACIE_" + key)
@@ -3951,7 +3953,7 @@ def health():
             cur_activity = "Sleeping in the loft"
     except Exception:  # noqa: BLE001
         pass
-    return {"ok": db_ok and o["reachable"], "version": VERSION,
+    return {"ok": db_ok and o["reachable"], "version": VERSION, "commit": RUNNING_COMMIT,
                         "current_activity": cur_activity,
                         "activity_busy": cur_busy, "db": db_ok, "ollama": o,
             "model": s["model"], "engine": engine_info(s), "brain_mode": brain_mode(s), "nsfw_model": s.get("nsfw_model"),
@@ -7152,11 +7154,11 @@ class Handler(BaseHTTPRequestHandler):
                 if p == "/api/errors":
                     return self._json(error_log.errors_snapshot(db, limit=q.get("limit", ["50"])[0], settings=get_settings()))
                 if p == "/api/version":
-                    return self._json({"ok": True, "version": VERSION})
+                    return self._json({"ok": True, "version": VERSION, "commit": RUNNING_COMMIT})
                 if p == "/api/health":
                     return self._json(health())
                 if p == "/api/update":
-                    return self._json(self_update.get_status(APP_DIR, VERSION))
+                    return self._json(self_update.get_status(APP_DIR, VERSION, RUNNING_COMMIT))
                 if p == "/api/vitals":
                     return self._json(ttl_cached("vitals", 4, lambda: {"vitals": get_pi_vitals(), "services": check_services()}))
                 if p == "/api/containers":
@@ -7500,7 +7502,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._body()
                     ok, msg, code = self_update.trigger_update(APP_DIR, VERSION, _reexec_self_for_update)
                     return self._json({"ok": ok, "message": msg, "error": "" if ok else msg,
-                                       "status": self_update.get_status(APP_DIR, VERSION)}, code)
+                                       "status": self_update.get_status(APP_DIR, VERSION, RUNNING_COMMIT)}, code)
                 if p == "/api/world/interact":
                     b = self._body()
                     if not isinstance(b, dict):
