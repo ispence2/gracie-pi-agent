@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -45,7 +46,11 @@ def init_mind_db(db_fn):
         ]
         for col, ddl in migrations:
             if col not in cols:
-                c.execute(f"ALTER TABLE memories ADD COLUMN {col} {ddl}")
+                try:
+                    c.execute(f"ALTER TABLE memories ADD COLUMN {col} {ddl}")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e).lower():
+                        raise
 
         c.execute("""CREATE TABLE IF NOT EXISTS open_loops(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,10 +89,13 @@ def init_mind_db(db_fn):
         )""")
         # v6.3.0: a trait now carries where it came from, and a few can be pinned as "most like me today".
         tr_cols = {r[1] for r in c.execute("PRAGMA table_info(gracie_traits)").fetchall()}
-        if "reason" not in tr_cols:
-            c.execute("ALTER TABLE gracie_traits ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
-        if "pinned" not in tr_cols:
-            c.execute("ALTER TABLE gracie_traits ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        for col, ddl in (("reason", "TEXT NOT NULL DEFAULT ''"), ("pinned", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in tr_cols:
+                try:
+                    c.execute(f"ALTER TABLE gracie_traits ADD COLUMN {col} {ddl}")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e).lower():
+                        raise
     try:
         import soul as _soul
         _soul.init_soul_db(db_fn)
@@ -181,22 +189,45 @@ def add_episodic_memory(db_fn, content, importance=3, emotion_tag=None, event_da
 
     with db_fn() as c:
         try:
-            existing = c.execute("SELECT id FROM memories WHERE lower(trim(content)) = lower(?)", (content,)).fetchone()
+            existing = c.execute(
+                "SELECT id, mem_type, evidence, embedding FROM memories WHERE lower(trim(content)) = lower(?)",
+                (content,),
+            ).fetchone()
         except Exception:
-            existing = c.execute("SELECT id FROM memories WHERE lower(trim(content)) = lower(?)", (content,)).fetchone()
+            row = c.execute("SELECT id FROM memories WHERE lower(trim(content)) = lower(?)", (content,)).fetchone()
+            existing = {"id": row[0]} if row else None
         if existing:
+            ex_id = existing["id"]
+            try:
+                old_type = existing["mem_type"] or "episodic"
+            except Exception:
+                old_type = "episodic"
+            try:
+                old_ev = existing["evidence"] or ""
+            except Exception:
+                old_ev = ""
+            try:
+                old_emb = existing["embedding"] or ""
+            except Exception:
+                old_emb = ""
+            keep_type = old_type if old_type not in ("", "episodic") else mt
+            if ev and old_ev and ev.lower() not in old_ev.lower():
+                new_ev = (old_ev.rstrip(".; ") + "; " + ev)[:240]
+            else:
+                new_ev = ev or old_ev
+            new_emb = old_emb or emb_json
             try:
                 c.execute(
                     "UPDATE memories SET importance=MAX(importance, ?), emotion_tag=?, event_date=?, "
-                    "mem_type=?, evidence=COALESCE(NULLIF(?, ''), evidence) WHERE id=?",
-                    (imp, emo, edate, mt, ev, existing[0]),
+                    "mem_type=?, evidence=?, embedding=? WHERE id=?",
+                    (imp, emo, edate, keep_type, new_ev, new_emb, ex_id),
                 )
             except Exception:
                 c.execute(
                     "UPDATE memories SET importance=MAX(importance, ?), emotion_tag=?, event_date=? WHERE id=?",
-                    (imp, emo, edate, existing[0]),
+                    (imp, emo, edate, ex_id),
                 )
-            return dict(c.execute("SELECT * FROM memories WHERE id=?", (existing[0],)).fetchone())
+            return dict(c.execute("SELECT * FROM memories WHERE id=?", (ex_id,)).fetchone())
         try:
             cur = c.execute(
                 "INSERT INTO memories(content, importance, emotion_tag, event_date, embedding, mem_type, evidence) VALUES(?, ?, ?, ?, ?, ?, ?)",
@@ -275,7 +306,8 @@ def recall_relevant_memories(db_fn, query, limit=6, api_key="", bump_recall=True
 
     q_local = _local_vector(q)
     q_tokens = set(re.findall(r"[a-z0-9]{3,}", q.lower())) - _STOPWORDS
-    q_gem = gemini_embedding(q, api_key=api_key) if api_key else None
+    has_stored_emb = any(str(r.get("embedding") or "").strip() for r in rows)
+    q_gem = gemini_embedding(q, api_key=api_key) if (api_key and has_stored_emb) else None
     now = datetime.now()
 
     scored = []
@@ -380,19 +412,53 @@ def due_open_loops(db_fn, now=None):
         return [dict(r) for r in rows]
 
 
-def add_reflection(db_fn, kind, summary, mood="warm", takeaway=""):
+def add_reflection(db_fn, kind, summary, mood="warm", takeaway="", private=False):
     summary = (summary or "").strip()[:800]
     if not summary:
         return None
+    priv = 1 if private else 0
     with db_fn() as c:
-        cur = c.execute(
-            "INSERT INTO reflections(kind, summary, mood, takeaway) VALUES(?, ?, ?, ?)",
-            ((kind or "chat")[:24], summary, (mood or "warm")[:24], (takeaway or "").strip()[:400]),
-        )
+        try:
+            cur = c.execute(
+                "INSERT INTO reflections(kind, summary, mood, takeaway, private) VALUES(?, ?, ?, ?, ?)",
+                ((kind or "chat")[:24], summary, (mood or "warm")[:24], (takeaway or "").strip()[:400], priv),
+            )
+        except Exception:
+            cur = c.execute(
+                "INSERT INTO reflections(kind, summary, mood, takeaway) VALUES(?, ?, ?, ?)",
+                ((kind or "chat")[:24], summary, (mood or "warm")[:24], (takeaway or "").strip()[:400]),
+            )
+            if priv:
+                try:
+                    c.execute("ALTER TABLE reflections ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
+                except Exception:
+                    pass
+                c.execute("UPDATE reflections SET private=1 WHERE id=?", (cur.lastrowid,))
         return dict(c.execute("SELECT * FROM reflections WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
-def list_reflections(db_fn, limit=10):
+def _journal_closed(db_fn):
+    try:
+        import soul as _soul
+        return bool(_soul.journal_is_closed(db_fn))
+    except Exception:
+        return False
+
+
+def list_reflections(db_fn, limit=10, include_private=False):
+    """List reflections. By default this is the view Isaac may see: no private entries, and none when her journal is closed."""
+    if not include_private:
+        if _journal_closed(db_fn):
+            return []
+        with db_fn() as c:
+            try:
+                rows = c.execute(
+                    "SELECT * FROM reflections WHERE COALESCE(private, 0)=0 ORDER BY id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            except Exception:
+                rows = c.execute("SELECT * FROM reflections ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+            return [dict(r) for r in rows]
     with db_fn() as c:
         rows = c.execute("SELECT * FROM reflections ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
@@ -403,7 +469,12 @@ def mind_summary(db_fn):
         mem_cnt = c.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
         emb_cnt = c.execute("SELECT COUNT(*) FROM memories WHERE embedding != ''").fetchone()[0]
         open_cnt = c.execute("SELECT COUNT(*) FROM open_loops WHERE status='open'").fetchone()[0]
-        ref_cnt = c.execute("SELECT COUNT(*) FROM reflections").fetchone()[0]
+        try:
+            ref_cnt = c.execute("SELECT COUNT(*) FROM reflections WHERE COALESCE(private, 0)=0").fetchone()[0]
+        except Exception:
+            ref_cnt = c.execute("SELECT COUNT(*) FROM reflections").fetchone()[0]
+    if _journal_closed(db_fn):
+        ref_cnt = 0
     with db_fn() as c:
         bq_cnt = c.execute("SELECT COUNT(*) FROM builder_requests WHERE status='pending'").fetchone()[0]
         tr_cnt = c.execute("SELECT COUNT(*) FROM gracie_traits").fetchone()[0]
@@ -443,18 +514,23 @@ def build_mind_context(db_fn, query, limit_mem=6, limit_loops=3, compact=False, 
             emo = m.get("emotion_tag") or "neutral"
             imp = m.get("importance") or 3
             tag = f"[{emo}|imp:{imp}] " if not compact else ""
-            lines.append(f"- {tag}{m['content']}")
+            ev = str(m.get("evidence") or "").strip()
+            ev_txt = (f" (evidence: {ev[:140]})" if ev else "") if not compact else ""
+            lines.append(f"- {tag}{m['content']}{ev_txt}")
         parts.append("Relevant memories:\n" + "\n".join(lines))
     if loops:
         ll = [f"- {lp['topic']}" + (f" ({lp['context'][:90]})" if lp.get("context") and not compact else "") for lp in loops]
         parts.append("Active open loops (follow up naturally when relevant):\n" + "\n".join(ll))
     try:
+        def _mem_line(m):
+            ev = str(m.get("evidence") or "").strip()
+            return "- " + m["content"] + ((f" (evidence: {ev[:140]})" if ev else "") if not compact else "")
         sem = list_memories(db_fn, mem_type="semantic", limit=2 if compact else 3)
         if sem:
-            parts.append("Beliefs you carry (semantic memory — things you know from real evidence):\n" + "\n".join("- " + m["content"] for m in sem))
+            parts.append("Beliefs you carry (semantic memory — things you know from real evidence):\n" + "\n".join(_mem_line(m) for m in sem))
         proc = list_memories(db_fn, mem_type="procedural", limit=2 if compact else 3)
         if proc:
-            parts.append("Playbooks that work (procedural memory — how you did something well):\n" + "\n".join("- " + m["content"] for m in proc))
+            parts.append("Playbooks that work (procedural memory — how you did something well):\n" + "\n".join(_mem_line(m) for m in proc))
     except Exception:
         pass
     if refs and not compact:
@@ -609,14 +685,15 @@ def soul_snapshot(db_fn):
                 st[r["key"]] = json.loads(r["value"])
             except Exception:
                 st[r["key"]] = r["value"]
-    soul_file, versions, maint, closed = None, [], [], False
+    soul_file, versions, maint, closed = None, [], [], True
+    journal = []
     try:
         import soul as _soul
         soul_file = _soul.current_soul(db_fn)
         versions = _soul.soul_history(db_fn, limit=8)
         maint = _soul.list_maintenance_notes(db_fn, limit=8)
-        journal = _soul.journal_for_isaac(db_fn, limit=40)
-        closed = _soul.journal_is_closed(db_fn)
+        closed = bool(_soul.journal_is_closed(db_fn))
+        journal = [] if closed else _soul.journal_for_isaac(db_fn, limit=40)
     except Exception:
         journal = []
     return {

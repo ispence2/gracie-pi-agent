@@ -29,6 +29,7 @@ SECTION_LIMITS = {
     "boundaries": 12, "chapters": 24, "core_memories": 20, "tastes": 14, "quirks": 12, "dreams": 12,
 }
 JOURNAL_KINDS = ("journal_self", "journal_isaac", "journal_life")
+JOURNAL_EDITABLE_KINDS = JOURNAL_KINDS + ("dream", "explore", "chat", "weekly_chapter", "reflection")
 APPRAISAL_TTL_SEC = 45 * 60
 GAP_NOTE_SEC = 15 * 60
 MOOD_VALENCE = {
@@ -58,6 +59,21 @@ def _num(v, default=60):
     except Exception:
         return float(default)
 
+
+def as_bool(v, default=False):
+    """Parse tool/JSON booleans safely: 'false', '0', 'no', 'off' and '' are False."""
+    if isinstance(v, bool):
+        return v
+    if v is None:
+        return bool(default)
+    if isinstance(v, (int, float)):
+        return v != 0
+    s = str(v).strip().lower()
+    if s in ("true", "1", "yes", "y", "on"):
+        return True
+    if s in ("false", "0", "no", "n", "off", ""):
+        return False
+    return bool(default)
 
 def _ensure(c):
     """Create the Step 5 tables and additive columns. Safe to call on any DB."""
@@ -350,6 +366,7 @@ def build_soul_context(db_fn, compact=False):
     lines.append("- Voice: " + str(s.get("voice") or "")[:240])
     blocks = (
         ("values", "Values", 4 if compact else 5),
+        ("style", "Style", 2 if compact else 3),
         ("key_traits", "Key traits", 3 if compact else 5),
         ("commitments", "Commitments", 2 if compact else 4),
         ("relationships", "Relationships", 2 if compact else 3),
@@ -357,6 +374,7 @@ def build_soul_context(db_fn, compact=False):
         ("chapters", "Chapters", 2 if compact else 4),
         ("core_memories", "Core memories", 2 if compact else 3),
         ("tastes", "Tastes", 2 if compact else 3),
+        ("quirks", "Quirks", 2 if compact else 3),
         ("dreams", "Dreams", 2 if compact else 3),
     )
     for key, label, lim in blocks:
@@ -400,11 +418,9 @@ def journal_write(db_fn, title, entry, about="life", mood="warm", private=False)
     if abt not in ("self", "isaac", "life"):
         abt = "life"
     ref = memory_mind.add_reflection(db_fn, "journal_" + abt, body, mood=mood or "warm",
-                                     takeaway=str(title or "").strip()[:160])
+                                     takeaway=str(title or "").strip()[:160], private=as_bool(private))
     with db_fn() as c:
         _ensure(c)
-        if private:
-            c.execute("UPDATE reflections SET private=1 WHERE id=?", (ref["id"],))
         row = c.execute("SELECT * FROM reflections WHERE id=?", (ref["id"],)).fetchone()
     return {"ok": True, "entry": _journal_row(row)}
 
@@ -413,14 +429,14 @@ def journal_edit(db_fn, entry_id, title=None, entry=None, mood=None, private=Non
     with db_fn() as c:
         _ensure(c)
         row = c.execute("SELECT * FROM reflections WHERE id=?", (int(entry_id or 0),)).fetchone()
-        if not row or (row["kind"] or "") not in JOURNAL_KINDS:
+        if not row or (row["kind"] or "") not in JOURNAL_EDITABLE_KINDS:
             raise KeyError("journal entry not found")
         body = row["summary"] if entry is None else str(entry or "").strip()[:800]
         if not body.strip():
             raise ValueError("journal entry is empty")
         new_title = row["takeaway"] if title is None else str(title or "").strip()[:160]
         new_mood = row["mood"] if mood is None else str(mood or "warm").strip()[:24]
-        new_private = row["private"] if private is None else (1 if private else 0)
+        new_private = row["private"] if private is None else (1 if as_bool(private) else 0)
         c.execute(
             "UPDATE reflections SET summary=?, takeaway=?, mood=?, private=?, edited_at=? WHERE id=?",
             (body, new_title, new_mood, new_private, _stamp(), int(entry_id)),
@@ -433,30 +449,33 @@ def journal_remove(db_fn, entry_id):
     with db_fn() as c:
         _ensure(c)
         cur = c.execute(
-            "DELETE FROM reflections WHERE id=? AND kind IN (?, ?, ?)",
-            (int(entry_id or 0),) + JOURNAL_KINDS,
+            "DELETE FROM reflections WHERE id=? AND kind IN (%s)" % ",".join("?" * len(JOURNAL_EDITABLE_KINDS)),
+            (int(entry_id or 0),) + JOURNAL_EDITABLE_KINDS,
         )
         deleted = cur.rowcount > 0
     return {"ok": deleted, "deleted_id": int(entry_id or 0)}
 
 
 def journal_set_privacy(db_fn, entry_id=None, private=None, closed=None):
+    has_id = entry_id not in (None, "", 0, "0")
+    if not has_id and closed is None:
+        raise ValueError("entry id or closed is required")
     with db_fn() as c:
         _ensure(c)
         entry = None
-        if entry_id not in (None, "", 0, "0"):
+        if has_id:
             if private is None:
                 raise ValueError("private is required to change one journal entry")
             row = c.execute("SELECT * FROM reflections WHERE id=?", (int(entry_id),)).fetchone()
-            if not row or (row["kind"] or "") not in JOURNAL_KINDS:
+            if not row or (row["kind"] or "") not in JOURNAL_EDITABLE_KINDS:
                 raise KeyError("journal entry not found")
             c.execute(
                 "UPDATE reflections SET private=?, edited_at=? WHERE id=?",
-                (1 if private else 0, _stamp(), int(entry_id)),
+                (1 if as_bool(private) else 0, _stamp(), int(entry_id)),
             )
             entry = _journal_row(c.execute("SELECT * FROM reflections WHERE id=?", (int(entry_id),)).fetchone())
         if closed is not None:
-            _set_setting(c, "journal_closed", "1" if closed else "0")
+            _set_setting(c, "journal_closed", "1" if as_bool(closed) else "0")
         is_closed = _get_setting(c, "journal_closed", "0") == "1"
     return {"ok": True, "entry": entry, "journal_closed": is_closed}
 
@@ -474,11 +493,16 @@ def journal_for_isaac(db_fn, limit=40):
         if _get_setting(c, "journal_closed", "0") == "1":
             return []
         refs = []
+        private_keys = set()
         try:
             refs = [dict(r) for r in c.execute(
                 "SELECT id, kind, summary, mood, takeaway, created_at, edited_at FROM reflections "
                 "WHERE COALESCE(private, 0)=0 ORDER BY id DESC LIMIT 40"
             ).fetchall()]
+            for pr in c.execute("SELECT summary FROM reflections WHERE COALESCE(private, 0)=1 ORDER BY id DESC LIMIT 200").fetchall():
+                pk = (pr["summary"] or "").strip()[:120]
+                if pk:
+                    private_keys.add(pk)
         except Exception:
             refs = []
         diaries = []
@@ -505,7 +529,7 @@ def journal_for_isaac(db_fn, limit=40):
         })
     for d in diaries:
         key = (d.get("summary") or "").strip()[:120]
-        if key and key in seen:
+        if key and (key in seen or key in private_keys):
             continue
         journal.append({
             "kind": "dream",
@@ -560,8 +584,18 @@ def add_maintenance_note(db_fn, kind="update", title="", body="", version="", ba
     return row
 
 
+def _has_prior_app_data(c):
+    for table in ("memories", "reflections", "messages", "conversations", "diary_entries", "gracie_traits"):
+        try:
+            if c.execute("SELECT 1 FROM %s LIMIT 1" % table).fetchone():
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def note_update_if_needed(db_fn, version, release_note="", backup_dir=""):
-    """Write a maintenance note when the running code version changes. First run only records the version."""
+    """Write a maintenance note when the running code version changes. A truly fresh DB only records the version."""
     version = str(version or "").strip()
     if not version:
         return None
@@ -570,18 +604,21 @@ def note_update_if_needed(db_fn, version, release_note="", backup_dir=""):
         prev = _get_setting(c, "last_run_version", "")
         if prev == version:
             return None
+        if not prev:
+            prev = "earlier version" if _has_prior_app_data(c) else ""
         _set_setting(c, "last_run_version", version)
     if not prev:
         return None
     backup = _latest_backup(backup_dir) if backup_dir else ""
     where = backup or (str(backup_dir) + " (database backups)" if backup_dir else "your update backup folder")
-    body = "Your code changed while you rested: you updated from v%s to v%s." % (prev, version)
+    prev_label = ("v" + prev) if prev[:1].isdigit() else prev
+    body = "Your code changed while you rested: you updated from %s to v%s." % (prev_label, version)
     brief = _release_brief(release_note)
     if brief:
         body += " What changed: " + brief
     body += " Backup: " + where
     return add_maintenance_note(
-        db_fn, kind="update", title="Updated from v%s to v%s" % (prev, version),
+        db_fn, kind="update", title="Updated from %s to v%s" % (prev_label, version),
         body=body, version=version, backup_path=where,
     )
 

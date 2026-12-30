@@ -500,7 +500,12 @@ def list_memories_db(q=None):
             rows = c.execute("SELECT * FROM memories WHERE content LIKE ? ORDER BY id DESC", ("%" + q + "%",))
         else:
             rows = c.execute("SELECT * FROM memories ORDER BY id DESC")
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d.pop("embedding", None)
+            out.append(d)
+        return out
 
 
 def add_memory(content):
@@ -517,11 +522,17 @@ def update_memory(mid, content):
     if not content:
         raise ValueError("memory is empty")
     with db() as c:
-        c.execute("UPDATE memories SET content=? WHERE id=?", (content[:1000], int(mid)))
         row = c.execute("SELECT * FROM memories WHERE id=?", (int(mid),)).fetchone()
         if not row:
             raise KeyError("memory not found")
-        return dict(row)
+        changed = (row["content"] or "").strip() != content
+        if changed:
+            c.execute("UPDATE memories SET content=?, embedding='' WHERE id=?", (content[:1000], int(mid)))
+        else:
+            c.execute("UPDATE memories SET content=? WHERE id=?", (content[:1000], int(mid)))
+        out = dict(c.execute("SELECT * FROM memories WHERE id=?", (int(mid),)).fetchone())
+        out.pop("embedding", None)
+        return out
 
 
 def delete_memory(mid):
@@ -530,7 +541,9 @@ def delete_memory(mid):
         if not row:
             raise KeyError("memory not found")
         c.execute("DELETE FROM memories WHERE id=?", (int(mid),))
-        return dict(row)
+        out = dict(row)
+        out.pop("embedding", None)
+        return out
 
 
 def save_message(role, content, tools=None, conversation_id=None, attachments=None):
@@ -562,7 +575,13 @@ def history(limit=200, conversation_id=None, all_threads=False):
             cid = resolve_conversation(conversation_id, c)
             rows = c.execute("SELECT * FROM (SELECT * FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?) ORDER BY id",
                              (cid, limit))
-        return [_msg_row(r) for r in rows]
+        out = []
+        for r in rows:
+            m = _msg_row(r)
+            if m.get("tools_used"):
+                m["tools_used"] = _scrub_tools_saved(m["tools_used"])
+            out.append(m)
+        return out
 
 # ----------------------------------------------------------------------------- helpers
 
@@ -598,8 +617,8 @@ _CPU_PREV = {"t": 0.0, "tot": 0, "idle": 0, "pct": 0.0}
 
 
 
-def ollama_status():
-    ps = ollama_json("/api/ps", timeout=5)
+def ollama_status(timeout=5):
+    ps = ollama_json("/api/ps", timeout=timeout)
     loaded = []
     for m in (ps or {}).get("models", []):
         loaded.append({"name": m.get("name"), "size": m.get("size"), "size_gib": gib(m.get("size") or 0),
@@ -1391,9 +1410,14 @@ def dispatch(name, args, settings):
         return {"name": name, "args": args, "ok": False, "blocked": True,
                 "error": "%s has turned off the '%s' permission in Settings" % (OWNER, perm)}
     try:
-        return {"name": name, "args": args, "ok": True, "data": TOOLS[name](args)}
+        data = TOOLS[name](args)
+        res = {"name": name, "args": _safe_tool_args(name, args), "ok": True, "data": data}
+        if isinstance(data, dict) and data.get("ok") is False:
+            res["ok"] = False
+            res["error"] = str(data.get("error") or data.get("message") or "failed")[:300]
+        return res
     except Exception as e:  # noqa: BLE001
-        return {"name": name, "args": args, "ok": False, "error": str(e)[:300]}
+        return {"name": name, "args": _safe_tool_args(name, args), "ok": False, "error": str(e)[:300]}
 
 # ----------------------------------------------------------------------------- deterministic intent router
 
@@ -2408,6 +2432,7 @@ def _fn(name, desc, props=None, req=None):
 AGENT_TOOLS = [
     _fn("get_vitals", "Live Pi hardware: CPU temperature, throttling, load, RAM, swap, SD and USB free space. Does NOT include app status."),
     _fn("get_apps", "Live up/down status of __OWNER__'s 5 apps (Immich, Jellyfin, Vaultwarden, Home Assistant, AdGuard Home). Use when asked if apps are up."),
+    _fn("get_containers", "List all Docker containers on __DEVICE__ with state, status, image, and ports. Use this to find exact container names before get_container_logs or restart_container. My own app is a systemd service, not a container."),
     _fn("get_container_logs", "Read the most recent log lines of one Docker container. My own app is a systemd service, not a Docker container: use self_diagnose for my own logs, or get_containers to see Docker container names.",
         {"container": {"type": "string", "description": "exact Docker container name, e.g. jellyfin, immich_server, homeassistant, adguardhome, vaultwarden; never 'gracie' or 'gabriel'"},
          "lines": {"type": "integer", "description": "how many lines (default 30)"}}, ["container"]),
@@ -2451,7 +2476,8 @@ AGENT_TOOLS = [
         {"title": {"type": "string"}, "content": {"type": "string"}, "tags": {"type": "string", "description": "comma separated"}}, ["title", "content"]),
     _fn("memory_save", "Save a lasting personal fact, preference, promise, or important detail about __OWNER__ or your shared life. Call this whenever he shares something worth keeping or asks you to remember it; never type tool JSON in chat.",
         {"content": {"type": "string", "description": "one clear standalone sentence with the lasting fact"},
-         "memory_type": {"type": "string", "enum": ["episodic", "semantic", "procedural", "relational"], "description": "episodic (what happened, default), semantic (what you know or believe), procedural (how to do something that works), or relational (a person or bond)"}}, ["content"]),
+         "memory_type": {"type": "string", "enum": ["episodic", "semantic", "procedural", "relational"], "description": "episodic (what happened, default), semantic (what you know or believe), procedural (how to do something that works), or relational (a person or bond)"},
+         "evidence": {"type": "string", "description": "optional short pointer to what happened or who said it (e.g. 'chat 2026-12-29')"}}, ["content"]),
     _fn("search_past_chats", "Search __OWNER__'s earlier Gracie chat messages (never NSFW chats) to recall something discussed previously.",
         {"query": {"type": "string", "description": "keywords or phrase to look for in past chats"}}, ["query"]),
     _fn("get_work_schedule", "Read __OWNER__'s saved work schedule (shifts, days off, coworkers on shift, store number, weekly hours). "
@@ -2489,7 +2515,7 @@ NSFW_PERSONA = _fill_owner(NSFW_PERSONA)
 SEED_MEMORIES = _fill_owner(SEED_MEMORIES)
 AGENT_TOOLS = _fill_owner(AGENT_TOOLS)
 AGENT_PERM = {"search_media": "web_access", "download_media": "web_access", "download_status": None,"get_vitals": "pi_vitals", "get_tailnet": "pi_vitals", "get_apps": "docker_inspect",
-              "get_container_logs": "docker_inspect", "restart_container": "docker_restart",
+              "get_containers": "docker_inspect", "get_container_logs": "docker_inspect", "restart_container": "docker_restart",
               "list_files": "usb_and_maidbot", "get_maid_status": "usb_and_maidbot",
               "web_search": "web_access", "fetch_page": "web_access",
               "kb_search": "knowledge", "kb_read_doc": "knowledge", "kb_save": "knowledge", "memory_save": "memory_write",
@@ -2502,6 +2528,50 @@ MAX_TOOL_ROUNDS = 3
 AGENT_HISTORY_TURNS = 16
 TURBO_HISTORY_MESSAGES = 40
 RESTART_ASK_RE = re.compile(r"\b(restart|reboot|bounce|relaunch)\b", re.I)
+RESTART_NEG_RE = re.compile(r"\b(?:do not|don't|dont|never|no need to|not|without|avoid|stop)\s+(?:\w+\s+){0,2}(?:restart|reboot|bounce|relaunch)\b", re.I)
+JOURNAL_TOOL_NAMES = ("write_journal_entry", "evolve_soul_file")
+
+
+def _safe_tool_args(name, args):
+    """Public copy of tool args for UI cards, saved messages, logs, and audits. Journal/soul text stays private."""
+    a = args if isinstance(args, dict) else {}
+    if name == "write_journal_entry":
+        out = {k: a.get(k) for k in ("action", "id", "about", "mood", "private", "closed") if k in a}
+        out["text"] = "[journal text hidden]"
+        return out
+    if name == "evolve_soul_file":
+        out = {k: a.get(k) for k in ("action", "section", "index") if k in a}
+        if any(k in a for k in ("item", "text", "reason")):
+            out["text"] = "[soul text hidden]"
+        return out
+    return a
+
+
+def _safe_tool_data(name, data):
+    if name == "write_journal_entry" and isinstance(data, dict):
+        out = dict(data)
+        ent = out.get("entry")
+        if isinstance(ent, dict):
+            e2 = {k: v for k, v in ent.items() if k not in ("body", "title")}
+            e2["text"] = "[journal text hidden]"
+            out["entry"] = e2
+        return out
+    return data
+
+
+def _scrub_tools_saved(tools):
+    out = []
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        d = dict(t)
+        nm = d.get("name") or ""
+        if nm in JOURNAL_TOOL_NAMES:
+            d["args"] = _safe_tool_args(nm, d.get("args"))
+            if "data" in d:
+                d["data"] = _safe_tool_data(nm, d.get("data"))
+        out.append(d)
+    return out
 
 
 def _arg(a, *names, default=""):
@@ -2521,14 +2591,16 @@ def run_agent_tool(name, args, settings, user_text, conversation_id=None, autono
     if perm and not settings.get("perm_" + perm, True):
         return {"name": name, "args": args, "ok": False, "blocked": True,
                 "error": "%s has turned off the '%s' permission in Settings" % (OWNER, perm)}
-    if name == "restart_container" and not autonomous and not RESTART_ASK_RE.search(user_text or ""):
-        return {"name": name, "args": args, "ok": False, "blocked": True,
+    if name == "restart_container" and not autonomous and not (RESTART_ASK_RE.search(user_text or "") and not RESTART_NEG_RE.search(user_text or "")):
+        return {"name": name, "args": _safe_tool_args(name, args), "ok": False, "blocked": True,
                 "error": "not restarted: %s did not explicitly ask for a restart" % OWNER}
     try:
         if name == "get_vitals":
             data = get_pi_vitals()
         elif name == "get_apps":
             data = get_apps()
+        elif name == "get_containers":
+            data = get_containers()
         elif name == "get_container_logs":
             data = get_container_logs(str(_arg(args, "container", "name")), int(_arg(args, "lines", default=30) or 30))
         elif name == "restart_container":
@@ -2562,7 +2634,8 @@ def run_agent_tool(name, args, settings, user_text, conversation_id=None, autono
         elif name == "memory_save":
             content = str(_arg(args, "content", "fact", "text", "memory", "value")).strip()
             mtype = str(_arg(args, "memory_type", "mem_type", default="episodic") or "episodic").strip().lower()
-            data = memory_mind.add_episodic_memory(db, content, importance=4, api_key="", mem_type=mtype)
+            data = memory_mind.add_episodic_memory(db, content, importance=4, api_key="", mem_type=mtype,
+                                                   evidence=str(_arg(args, "evidence", "source", default=""))[:240])
         elif name == "search_past_chats":
             if brain_mode(settings) == "nsfw":
                 raise PermissionError("search_past_chats is disabled in NSFW mode")
@@ -2601,9 +2674,24 @@ def run_agent_tool(name, args, settings, user_text, conversation_id=None, autono
             data = media_dl.download_status(_arg(args, "job_id", "id", default=None))
         elif name == "save_skill":
             data = skill_save_from_tool(args, user_text)
-        return {"name": name, "args": args, "ok": True, "data": data}
+        data = _safe_tool_data(name, data)
+        res = {"name": name, "args": _safe_tool_args(name, args), "ok": True, "data": data}
+        if isinstance(data, dict) and data.get("ok") is False:
+            res["ok"] = False
+            res["error"] = str(data.get("error") or data.get("message") or "failed")[:300]
+        if not autonomous and name not in abilities.ABILITY_TIERS and name != "web_search":
+            try:
+                abilities.log_audit(db, name, res["ok"], "%s %s" % (name, json.dumps(_safe_tool_args(name, args), default=str))[:190])
+            except Exception:  # noqa: BLE001
+                pass
+        return res
     except Exception as e:  # noqa: BLE001
-        return {"name": name, "args": args, "ok": False, "error": str(e)[:300]}
+        if not autonomous and name not in abilities.ABILITY_TIERS and name != "web_search":
+            try:
+                abilities.log_audit(db, name, False, "ERROR: " + str(e)[:180])
+            except Exception:  # noqa: BLE001
+                pass
+        return {"name": name, "args": _safe_tool_args(name, args), "ok": False, "error": str(e)[:300]}
 
 
 def media_query_from_text(text):
@@ -2656,10 +2744,22 @@ def tool_text_for_model(r, settings=None):
     if n == "get_tailnet":
         return "tailnet %s: %d of %d devices online\n%s" % (d["tailnet"], d["online"], d["total"], "\n".join(
             "%s (%s): %s" % (x["name"], x["os"], "online" if x["online"] else "offline") for x in d["peers"]))
+    if n == "get_containers":
+        return "\n".join("%s (%s): %s [%s]" % (c.get("name"), c.get("state"), c.get("status"), c.get("image") or "") for c in (d or [])) or "no docker containers"
     if n == "web_search":
-        if not d["results"]:
-            return "no web results (%s)" % "; ".join(d.get("errors") or [])
-        return "\n".join("[%d] %s\n%s\n%s" % (i + 1, x["title"], x["url"], x["snippet"][:260]) for i, x in enumerate(d["results"]))
+        d = d if isinstance(d, dict) else {}
+        parts = []
+        ai = str(d.get("ai_summary") or "").strip()
+        if ai:
+            parts.append("AI SUMMARY (%s): %s" % (d.get("engine") or "search", ai[:1800]))
+        sq = d.get("search_queries") or []
+        if sq:
+            parts.append("Searches: " + "; ".join(str(x) for x in sq[:4]))
+        for i, x in enumerate(d.get("results") or []):
+            parts.append("[%d] %s\n%s\n%s" % (i + 1, x.get("title") or "", x.get("url") or "", (x.get("snippet") or "")[:260]))
+        if parts:
+            return "\n".join(parts)
+        return "no web results (%s)" % "; ".join(d.get("errors") or [])
     if n == "fetch_page":
         return "PAGE %s\nTITLE: %s\n%s" % (d["url"], d["title"], d["text"][:2500])
     if n in ("kb_search", "kb_read_doc") and isinstance(d, dict) and d.get("wide"):
@@ -2709,7 +2809,19 @@ def tool_summary(r):
     if not r["ok"]:
         return r.get("error") or "failed"
     if n == "web_search":
-        return "%d results via %s" % (d["count"], d["engine"] or "none")
+        dd = d if isinstance(d, dict) else {}
+        results = dd.get("results") or []
+        try:
+            count = int(dd.get("count")) if dd.get("count") is not None else len(results)
+        except (TypeError, ValueError):
+            count = len(results)
+        if count or results:
+            return "%d results via %s" % (count, dd.get("engine") or "none")
+        if dd.get("ai_summary"):
+            return "AI answer via %s" % (dd.get("engine") or "search")
+        return "no results via %s" % (dd.get("engine") or "none")
+    if n == "get_containers":
+        return "%d container(s)" % len(d or [])
     if n == "fetch_page":
         return "%s (%d chars)" % (d["title"] or d["host"], d["chars"])
     if n in ("kb_search", "kb_read_doc") and isinstance(d, dict) and d.get("wide"):
@@ -3470,19 +3582,20 @@ def respond(text, conversation_id=None, attachments=None):
     detected_mood = None
 
     def tools_saved():
-        out = [{"name": r["name"], "args": r["args"], "ok": r["ok"], "error": r.get("error"),
-                "data": r.get("data"), "summary": r.get("short")} for r in results]
+        out = [{"name": r["name"], "args": _safe_tool_args(r["name"], r.get("args")),
+                "ok": r["ok"], "error": r.get("error"),
+                "data": _safe_tool_data(r["name"], r.get("data")), "summary": r.get("short")} for r in results]
         for t in out:  # keep DB rows small
             if len(json.dumps(t["data"], default=str)) > 20000:
                 t["data"] = {"truncated": True}
-        return out or None
+        return _scrub_tools_saved(out) or None
 
     try:
         quick, mem = (quick_intent(text), memory_shortcut(text)) if not atts and mode != "nsfw" else (None, None)
         if quick or mem:  # instant deterministic path (<0.5 s, no model)
             name, args = mem if mem else {"vitals": ("get_pi_vitals", {}), "apps": ("get_apps", {}),
                                           "usb": ("get_pi_vitals", {}), "maid": ("get_maid_bot_status", {})}[quick]
-            yield {"type": "tool_start", "name": name, "args": args}
+            yield {"type": "tool_start", "name": name, "args": _safe_tool_args(name, args)}
             r = dispatch(name, args, settings)
             r["summary"] = summarize(r, settings)
             if quick == "usb" and r["ok"]:
@@ -3706,7 +3819,7 @@ def respond(text, conversation_id=None, attachments=None):
                     seen_calls.add(ckey)
                     if len(seen_calls) > 4:
                         break
-                    yield {"type": "tool_start", "name": name, "args": args, "round": rounds}
+                    yield {"type": "tool_start", "name": name, "args": _safe_tool_args(name, args), "round": rounds}
                     if mode == "nsfw" and name != "kb_search":
                         r = {"name": name, "args": args, "ok": False, "error": "NSFW mode can only search the knowledge base"}
                     else:
@@ -3725,7 +3838,8 @@ def respond(text, conversation_id=None, attachments=None):
             if fl_txt:
                 answer += fl_txt
                 yield {"type": "delta", "text": fl_txt}
-            web = [x for r in results if r["name"] == "web_search" and r["ok"] for x in r["data"]["results"][:2]]
+            web = [x for r in results if r["name"] == "web_search" and r["ok"] and isinstance(r.get("data"), dict)
+                   for x in (r["data"].get("results") or [])[:2] if x.get("url")]
             if web and not any(x["url"] in answer for x in web):
                 src = "\n\n**Sources:** " + " · ".join("[%s](%s)" % (urlparse(x["url"]).netloc.replace("www.", ""), x["url"]) for x in web[:4])
                 answer += src
@@ -3802,7 +3916,13 @@ def ollama_runtime():
 
 
 def health():
-    o = ollama_status()
+    # Fast path: the update script may probe /api/health with a short timeout. Ollama status is cached and bounded.
+    try:
+        o = dict(ttl_cached("health_ollama", 15, lambda: ollama_status(timeout=0.8)))
+    except Exception:  # noqa: BLE001
+        o = {"reachable": False, "loaded": []}
+    o.setdefault("reachable", False)
+    o.setdefault("loaded", [])
     try:
         with db() as c:
             c.execute("SELECT 1")
@@ -7017,7 +7137,13 @@ class Handler(BaseHTTPRequestHandler):
                 if p == "/api/autonomy":
                     return self._json(autonomy.autonomy_status(db, get_settings(), version=VERSION))
                 if p == "/api/abilities":
-                    return self._json(abilities.abilities_status(db, get_settings(), google_key_set=bool(turbo_key()), version=VERSION))
+                    st_ab = abilities.abilities_status(db, get_settings(), google_key_set=bool(turbo_key()), version=VERSION)
+                    for a in st_ab.get("recent_audit") or []:
+                        if a.get("tool_name") in JOURNAL_TOOL_NAMES:
+                            sm = str(a.get("summary") or "")
+                            if "text hidden" not in sm:
+                                a["summary"] = "[journal text hidden]" if a.get("tool_name") == "write_journal_entry" else "[soul text hidden]"
+                    return self._json(st_ab)
                 if p == "/api/reminders":
                     return self._json(abilities.manage_reminders(db, "list"))
                 if p == "/api/lists":
@@ -7452,7 +7578,8 @@ class Handler(BaseHTTPRequestHandler):
                     if meth == "tools/call":
                         tname = (params.get("name") or "").strip()
                         targs = params.get("arguments") or {}
-                        if tname not in abilities.ABILITY_TIERS:
+                        schema_names = {t["function"]["name"] for t in abilities.ABILITY_SCHEMAS}
+                        if tname not in schema_names or tname not in abilities.ABILITY_TIERS:
                             return self._json({"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": "unknown tool"}}, 400)
                         try:
                             out = abilities.dispatch_ability(tname, targs, s_cur, db)
@@ -7771,15 +7898,46 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
+        # A stalled client must not hold LLM_LOCK forever: bound every SSE write.
+        try:
+            self.connection.settimeout(30)
+        except OSError:
+            pass
         client_gone = False
-        for ev in respond(message, conversation_id, attachments):
+
+        def _emit(ev):
+            nonlocal client_gone
             if client_gone:
-                continue  # v4.5.0: keep thinking to completion and save full reply even if app closed
+                return
             try:
                 self.wfile.write(("data: " + json.dumps(ev, default=str) + "\n\n").encode())
                 self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
+            except Exception:  # noqa: BLE001
                 client_gone = True
+
+        try:
+            gen = respond(message, conversation_id, attachments)
+            try:
+                for ev in gen:
+                    if client_gone:
+                        continue  # v4.5.0: keep thinking to completion and save full reply even if app closed
+                    _emit(ev)
+            finally:
+                try:
+                    gen.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as e:  # noqa: BLE001 - setup errors before respond()'s own try must stay inside the SSE stream
+            try:
+                error_log.log_error(db, "chat", e, context="chat stream setup failed", sensitive=[message])
+            except Exception:  # noqa: BLE001
+                pass
+            _emit({"type": "error", "error": "Chat could not start: " + str(e)[:240]})
+        finally:
+            try:
+                self.connection.settimeout(None)
+            except OSError:
+                pass
 
     def do_GET(self):
         self._route("GET")

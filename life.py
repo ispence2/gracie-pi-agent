@@ -95,10 +95,18 @@ def init_life_schema(c):
         ("last_reflex_kind", "TEXT NOT NULL DEFAULT ''"),
     ):
         if col not in st_cols:
-            c.execute(f"ALTER TABLE world_state ADD COLUMN {col} {ddl}")
+            try:
+                c.execute(f"ALTER TABLE world_state ADD COLUMN {col} {ddl}")
+            except Exception as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
     it_cols = {r[1] for r in c.execute("PRAGMA table_info(world_intentions)").fetchall()}
     if "project_id" not in it_cols:
-        c.execute("ALTER TABLE world_intentions ADD COLUMN project_id INTEGER NOT NULL DEFAULT 0")
+        try:
+            c.execute("ALTER TABLE world_intentions ADD COLUMN project_id INTEGER NOT NULL DEFAULT 0")
+        except Exception as e:
+            if "duplicate column" not in str(e).lower():
+                raise
 
 
 def init_life_db(db_fn):

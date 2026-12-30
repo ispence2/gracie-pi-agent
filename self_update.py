@@ -114,10 +114,10 @@ def auto_decision(info, timer, env=None, branch=None):
             info.get("branch") or "unknown", branch), False
     if info.get("dirty"):
         return "paused", "Automatic updates are paused: local file changes in the repo.", False
-    if timer and timer.get("active"):
-        return "timer", "Automatic updates are on (Pi timer, every 3 minutes).", True
     if _env_from(env, "AUTO_UPDATE", "1") == "0":
         return "paused", "Automatic updates are turned off (GRACIE_AUTO_UPDATE=0).", False
+    if timer and timer.get("active"):
+        return "timer", "Automatic updates are on (Pi timer, every 3 minutes).", True
     if not (env.get("INVOCATION_ID") or env.get("JOURNAL_STREAM")):
         return "paused", "Built-in auto-update runs when Gracie starts under systemd. Use Update now after a merge.", False
     return "built-in", "Automatic updates are on (built in, every 3 minutes).", True
@@ -244,18 +244,24 @@ def _worker(repo, version, on_restart, auto):
         env["GRACIE_SELF_RESTART"] = "1"
         env["GRACIE_PARENT_PID"] = str(os.getpid())
         env["GRACIE_BRANCH"] = branch_name()
+        env.setdefault("GRACIE_UPDATE_STATUS_FILE", _state_path(repo))
         if auto:
             env["GRACIE_UPDATE_QUIET"] = "1"
         script = _env("UPDATE_SCRIPT") or os.path.join(repo, "scripts", "gracie-update.sh")
         shell = "/bin/bash" if os.path.exists("/bin/bash") else "bash"
-        p = subprocess.run([shell, script], cwd=repo, env=env, capture_output=True, text=True, timeout=330)
+        p = subprocess.run([shell, script], cwd=repo, env=env, capture_output=True, text=True, timeout=600)
         out = ((p.stdout or "") + "\n" + (p.stderr or "")).strip()
         if out:
             text = "\n".join(out.splitlines()[-12:])
             print("[self-update] " + text.replace("\n", "\n[self-update] "), flush=True)
         if p.returncode == 10:
             new_version = _repo_version(repo) or version
-            msg = "Updated to v%s." % new_version
+            # The detached watchdog started by the script confirms health after the re-exec
+            # and writes the final result (or rolls back and writes the failure).
+            if "stale app restart handed" in out:
+                msg = "Restarted Gracie to load v%s." % new_version
+            else:
+                msg = "Updated to v%s. Restarting now." % new_version
             _write_state(repo, {"last_check": time.time(), "last_result": msg, "last_error": ""})
             with _LOCK:
                 _RESTARTING = True
@@ -284,7 +290,7 @@ def _worker(repo, version, on_restart, auto):
         _write_state(repo, {"last_check": time.time(), "last_result": "Update failed", "last_error": err})
         print("[self-update] ERROR: " + err, flush=True)
     except subprocess.TimeoutExpired:
-        err = "Update timed out after 5 minutes."
+        err = "Update timed out after 10 minutes."
         _write_state(repo, {"last_check": time.time(), "last_result": "Update failed", "last_error": err})
         print("[self-update] ERROR: " + err, flush=True)
     except Exception as exc:  # noqa: BLE001

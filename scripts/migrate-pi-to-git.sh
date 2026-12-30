@@ -8,8 +8,8 @@
 #   4. Stops the service. Copies the SQLite database (safe online backup),
 #      .env (if any) and uploads/ into the new folder.
 #   5. Points the systemd unit at the new folder and restarts the service.
-#      Checks /api/health for the new version. On any failure it restores the
-#      old unit and starts the old app again.
+#      Checks /api/version (with /api/health .version fallback) for the new
+#      version. On any failure it restores the old unit and starts the old app again.
 #   6. Installs the 3-minute auto-update timer.
 #
 # The old folder is never edited. It stays on the Pi as the backup.
@@ -308,12 +308,22 @@ wait_healthy() {
     if systemctl is-active --quiet "$SERVICE" 2>/dev/null && python3 - "$HEALTH_URL" "$want" 2>/dev/null <<'PY'
 import json, sys, urllib.request
 url, want = sys.argv[1], sys.argv[2]
-try:
-    with urllib.request.urlopen(url, timeout=2) as r:
-        if r.status != 200:
-            sys.exit(1)
-        data = json.loads(r.read().decode("utf-8", "replace"))
-except Exception:
+urls = [url]
+if url.endswith("/api/health"):
+    urls.insert(0, url[:-len("/api/health")] + "/api/version")
+elif url.endswith("/api/version"):
+    urls.append(url[:-len("/api/version")] + "/api/health")
+data = None
+for i, u in enumerate(dict.fromkeys(urls)):
+    try:
+        with urllib.request.urlopen(u, timeout=2 if i == 0 else 5) as r:
+            if r.status != 200:
+                continue
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        break
+    except Exception:
+        continue
+if data is None:
     sys.exit(1)
 if want and data.get("version") != want:
     sys.exit(2)

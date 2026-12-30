@@ -8,6 +8,7 @@ Keeps small local models (qwen2.5:3b, llama3.2:3b, qwen3:4b) accurate and on-tra
 3. Context window & prompt budgeter (keeps 3B/4B focused on recent turns + top facts).
 4. Sampling tuner & output sanitizer (strips <think> leakage, prevents repetition loops).
 """
+import inspect
 import json
 import re
 
@@ -119,7 +120,7 @@ def sanitize_local_output(text):
     return "\n".join(out).strip()
 
 
-def preroute_local_tools(user_text, settings, db_fn, vitals_fn=None, abilities_mod=None):
+def preroute_local_tools(user_text, settings, db_fn, vitals_fn=None, abilities_mod=None, web_search_fn=None):
     """Deterministic script-first router for local Ollama models.
 
     Runs clear, unambiguous tools in Python before the 3B/4B model replies,
@@ -181,15 +182,28 @@ def preroute_local_tools(user_text, settings, db_fn, vitals_fn=None, abilities_m
             except Exception:
                 pass
 
-        # 5. Explicit web search
-        m_search = re.match(r"^(?:search|google|look up)\s+(?:for\s+)?(.{3,160})$", q, re.I)
-        if m_search:
-            try:
-                ws = abilities_mod.web_search(m_search.group(1).strip(), settings=settings)
-                facts.append(f"WEB SEARCH: {json.dumps(ws)[:700]}")
+    # 5. Explicit web search (works with or without abilities_mod)
+    m_search = re.match(r"^(?:search|google|look up)\s+(?:for\s+)?(.{3,160})$", q, re.I)
+    if m_search:
+        try:
+            ws_fn = web_search_fn or getattr(abilities_mod, "web_search", None)
+            if not callable(ws_fn):
+                # abilities has google_ai_search; the chat tool `web_search` lives in server.web_search.
+                import server as _srv
+                ws_fn = getattr(_srv, "web_search", None)
+            if callable(ws_fn):
+                params = inspect.signature(ws_fn).parameters
+                term = m_search.group(1).strip()
+                if "settings" in params:
+                    ws = ws_fn(term, settings=settings)
+                elif "max_results" in params:
+                    ws = ws_fn(term, max_results=5)
+                else:
+                    ws = ws_fn(term)
+                facts.append(f"WEB SEARCH: {json.dumps(ws, default=str)[:700]}")
                 ran.append("web_search")
-            except Exception:
-                pass
+        except Exception:
+            pass
 
     if not facts:
         return "", []
@@ -207,8 +221,17 @@ _TOOL_HINTS = {
     "get_apps": ("apps", "app status", "immich", "jellyfin", "vaultwarden", "home assistant", "adguard"),
     "get_tailnet": ("tailnet", "tailscale", "devices", "taildrop"),
     "get_maid_status": ("maid", "maid bot", "sorter"),
+    "get_containers": ("containers", "list containers", "docker ps", "container names", "what containers"),
     "get_container_logs": ("container logs", "docker logs", "logs"),
+    "restart_container": ("restart", "restart container", "reboot container", "restart docker", "restart jellyfin", "restart immich", "restart vaultwarden"),
+    "kb_search": ("knowledge base", "kb", "notes", "lore", "documents", "study", "story bible", "characters", "canon"),
+    "kb_read_doc": ("read doc", "read document", "full text", "story bible", "lore bible", "entire document", "whole document", "chapter", "series"),
     "kb_save": ("save this note", "save to knowledge", "learn this", "study note"),
+    "save_skill": ("teach you", "playbook", "save a skill", "new skill", "remember how", "from now on", "step by step"),
+    "search_media": ("search media", "search youtube", "find song", "find video", "search music", "song options", "video options", "look up song", "look up video"),
+    "download_media": ("download", "download song", "download video", "download music", "mp3", "save song", "save video", "queue download"),
+    "download_status": ("download status", "download progress", "downloads", "download job", "queued download"),
+    "routines": ("routine", "routines", "run routine", "scheduled routine", "health check routine", "morning health"),
     "manage_reminders": ("remind", "reminder", "alarm", "tomorrow", "later"),
     "manage_lists": ("list", "todo", "to-do", "shopping", "groceries", "checklist"),
     "get_work_schedule": ("shift", "schedule", "work", "family dollar", "off day", "hours"),
@@ -250,6 +273,8 @@ TOOL_ALIASES = {
     "search_knowledge": "kb_search", "search_kb": "kb_search",
     "search_web": "web_search", "web_lookup": "web_search",
     "list_memories": "search_past_chats",   # legacy quick-tool name; no list tool in chat
+    "list_containers": "get_containers", "get_containers_list": "get_containers",
+    "list_routines": "routines", "get_pi_vitals": "get_vitals", "get_maid_bot_status": "get_maid_status",
 }
 
 

@@ -53,8 +53,23 @@ def _load_pdt():
             raise
         return module
 
+def as_bool(v, default=False):
+    """Parse tool boolean args safely: "false"/"0"/"no"/"off"/"" are False, not truthy strings."""
+    if v is None:
+        return bool(default)
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    s = str(v).strip().lower()
+    if s in ("1", "true", "yes", "y", "on"):
+        return True
+    if s in ("0", "false", "no", "n", "off", "", "none", "null"):
+        return False
+    return bool(default)
+
+
 ABILITY_TIERS = {
-    "web_search": "read",
     "cli_browse": "read",
     "usb_read_file": "read",
     "usb_write_file": "write",
@@ -315,7 +330,7 @@ def google_ai_search(query, settings, ddg_fallback_fn=None, limit=6, api_key="")
     falling back cleanly to DuckDuckGo only if Gemini is unconfigured or fails."""
     q = (query or "").strip()
     if not q:
-        return {"engine": "none", "query": "", "ai_summary": "", "results": []}
+        return {"engine": "none", "query": "", "ai_summary": "", "count": 0, "results": []}
 
     api_key = api_key or (settings or {}).get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "")
     model = (settings or {}).get("turbo_model") or (settings or {}).get("gemini_model") or "gemini-flash-lite-latest"
@@ -358,6 +373,7 @@ def google_ai_search(query, settings, ddg_fallback_fn=None, limit=6, api_key="")
                         "query": q,
                         "ai_summary": ai_text[:3000],
                         "search_queries": gm.get("webSearchQueries") or [q],
+                        "count": len(results),
                         "results": results,
                     }
         except Exception as e:
@@ -373,9 +389,13 @@ def google_ai_search(query, settings, ddg_fallback_fn=None, limit=6, api_key="")
         if isinstance(fb, dict):
             fb["engine"] = "duckduckgo_fallback"
             fb["google_fallback_reason"] = err_note
+            if not isinstance(fb.get("count"), int):
+                fb["count"] = len(fb.get("results") or [])
             return fb
-        return {"engine": "duckduckgo_fallback", "google_fallback_reason": err_note, "query": q, "results": fb}
-    return {"engine": "unavailable", "google_fallback_reason": err_note, "query": q, "results": []}
+        fb_list = fb if isinstance(fb, list) else []
+        return {"engine": "duckduckgo_fallback", "google_fallback_reason": err_note, "query": q,
+                "count": len(fb_list), "results": fb_list}
+    return {"engine": "unavailable", "google_fallback_reason": err_note, "query": q, "count": 0, "results": []}
 
 
 # ── 2. Fast CLI Browser (Lynx + BeautifulSoup, zero GUI) ──
@@ -430,14 +450,8 @@ def cli_browse(url, mode="read", max_chars=6000):
     max_chars = max(500, min(int(max_chars or 6000), 16000))
     mode = (mode or "read").lower()
 
-    if mode == "lynx" and os.path.exists(LYNX_BIN):
-        p = subprocess.run(
-            [LYNX_BIN, "-dump", "-nolist", "-width=100", u],
-            capture_output=True, text=True, timeout=15,
-        )
-        txt = (p.stdout or "").strip()
-        return {"url": u, "mode": "lynx", "text": txt[:max_chars], "truncated": len(txt) > max_chars}
-
+    # Fetch every mode through urllib with _VettedRedirectHandler, then hand the HTML to
+    # lynx via stdin. Running lynx on the URL directly let redirects/DNS rebinds bypass vetting.
     req = urllib.request.Request(
         u,
         headers={
@@ -449,6 +463,14 @@ def cli_browse(url, mode="read", max_chars=6000):
     with opener.open(req, timeout=15) as resp:
         raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
         final_url = resp.geturl()
+
+    if mode == "lynx" and os.path.exists(LYNX_BIN):
+        p = subprocess.run(
+            [LYNX_BIN, "-dump", "-nolist", "-restrictions=all", "-width=100", "-stdin"],
+            input=raw, capture_output=True, text=True, timeout=15,
+        )
+        txt = (p.stdout or "").strip()
+        return {"url": final_url, "mode": "lynx", "text": txt[:max_chars], "truncated": len(txt) > max_chars}
 
     if BeautifulSoup is None:
         clean = re.sub(r"<[^>]+>", " ", raw)
@@ -882,6 +904,30 @@ def abilities_status(db_fn, settings, google_key_set=False, version=""):
     }
 
 
+def _safe_audit_args(name, a):
+    """Audit summary that never stores private journal text, soul text, or raw secrets."""
+    if name == "write_journal_entry":
+        return json.dumps({"action": str(a.get("action") or "write")[:20], "id": a.get("id"),
+                           "about": str(a.get("about") or "")[:12],
+                           "private": as_bool(a.get("private")) if a.get("private") is not None else None,
+                           "closed": as_bool(a.get("closed")) if a.get("closed") is not None else None,
+                           "text": "[journal text hidden]"})
+    if name == "evolve_soul_file":
+        return json.dumps({"action": str(a.get("action") or "view")[:20], "section": str(a.get("section") or "")[:24],
+                           "index": a.get("index"), "item": "[soul text hidden]"})
+    safe = {}
+    for k, v in a.items():
+        lk = str(k).lower()
+        if lk in ("token", "api_key", "password", "secret", "auth", "content", "entry", "text"):
+            safe[k] = "[hidden]"
+        else:
+            safe[k] = v
+    try:
+        return json.dumps(safe, default=str)[:180]
+    except Exception:
+        return "[args hidden]"
+
+
 def dispatch_ability(name, args, settings, db_fn):
     """Execute one modular ability and write its audit entry to SQLite."""
     a = args if isinstance(args, dict) else {}
@@ -891,7 +937,7 @@ def dispatch_ability(name, args, settings, db_fn):
         elif name == "usb_read_file":
             res = usb_read_file(a.get("path", ""))
         elif name == "usb_write_file":
-            res = usb_write_file(a.get("path", ""), a.get("content", ""), bool(a.get("append", False)))
+            res = usb_write_file(a.get("path", ""), a.get("content", ""), as_bool(a.get("append", False)))
         elif name == "run_python":
             res = run_python_sandbox(a.get("code", ""))
         elif name == "manage_reminders":
@@ -946,7 +992,7 @@ def dispatch_ability(name, args, settings, db_fn):
                     res["sparks_earned"] = 0
                 else:
                     # Whole-Pi read-only scan: logs, services, Docker, hardware, disk, her app error_log, tools, autonomy.
-                    res = _pdt.scan(db_fn, focus=a.get("focus") or "all", auto_queue=bool(a.get("auto_queue")))
+                    res = _pdt.scan(db_fn, focus=a.get("focus") or "all", auto_queue=as_bool(a.get("auto_queue")))
                     res["sparks_earned"] = 10
                     res["sparks_total"] = _ws.award_sparks(db_fn, 10, "PDT self-diagnosis")
         elif name == "world_interact":
@@ -957,16 +1003,20 @@ def dispatch_ability(name, args, settings, db_fn):
             _act = str(a.get("action") or "write").strip().lower()
             if _act in ("edit", "update"):
                 res = _soul.journal_edit(db_fn, int(a.get("id") or 0), title=a.get("title"), entry=a.get("entry"),
-                                         mood=a.get("mood"), private=a.get("private"))
+                                         mood=a.get("mood"),
+                                         private=as_bool(a.get("private")) if a.get("private") is not None else None)
             elif _act in ("remove", "delete"):
                 res = _soul.journal_remove(db_fn, int(a.get("id") or 0))
             elif _act in ("privacy", "private", "hide"):
-                res = _soul.journal_set_privacy(db_fn, entry_id=a.get("id"), private=a.get("private"), closed=a.get("closed"))
+                res = _soul.journal_set_privacy(
+                    db_fn, entry_id=a.get("id"),
+                    private=as_bool(a.get("private")) if a.get("private") is not None else None,
+                    closed=as_bool(a.get("closed")) if a.get("closed") is not None else None)
             else:
                 abt = (a.get("about") or "life").strip().lower()
                 if abt not in ("self", "isaac", "life"): abt = "life"
                 res = _soul.journal_write(db_fn, a.get("title", ""), a.get("entry", ""), about=abt,
-                                          mood=a.get("mood", "warm"), private=bool(a.get("private")))
+                                          mood=a.get("mood", "warm"), private=as_bool(a.get("private")))
                 import world_sim as _ws; _spk = _ws.award_sparks(db_fn, 12, "wrote journal entry")
                 res["sparks_earned"] = 12
                 res["sparks_total"] = _spk
@@ -1002,7 +1052,8 @@ def dispatch_ability(name, args, settings, db_fn):
                 import world_sim as _ws; _spk = _ws.award_sparks(db_fn, 8, "evolved soul trait")
                 res = {"ok": True, "sparks_earned": 8, "sparks_total": _spk, "trait": _mm.add_gracie_trait(db_fn, a.get("trait", ""), a.get("category", "personality"), reason=a.get("reason", "") or "")}
             elif act == "update":
-                res = {"ok": True, "trait": _mm.update_gracie_trait(db_fn, int(a.get("id") or 0), a.get("trait", ""), a.get("category"), reason=a.get("reason"), pinned=a.get("pinned"))}
+                _pinned = a.get("pinned")
+                res = {"ok": True, "trait": _mm.update_gracie_trait(db_fn, int(a.get("id") or 0), a.get("trait", ""), a.get("category"), reason=a.get("reason"), pinned=(as_bool(_pinned) if _pinned is not None else None))}
             elif act == "remove":
                 res = _mm.remove_gracie_trait(db_fn, int(a.get("id") or 0))
             else:
@@ -1015,7 +1066,7 @@ def dispatch_ability(name, args, settings, db_fn):
             res = jellyfin_power(a.get("action", "status"))
         else:
             return None
-        log_audit(db_fn, name, True, json.dumps(a)[:180])
+        log_audit(db_fn, name, True, _safe_audit_args(name, a))
         return res
     except Exception as e:
         log_audit(db_fn, name, False, f"{type(e).__name__}: {str(e)[:180]}")

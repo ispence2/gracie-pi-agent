@@ -10,5 +10,6 @@ Group=<USER>
 WorkingDirectory=<REPO_DIR>
 Environment=GRACIE_REPO_DIR=<REPO_DIR>
 Environment=GRACIE_SERVICE=<SERVICE>
+EnvironmentFile=-<REPO_DIR>/.env
 ExecStart=/bin/bash <REPO_DIR>/scripts/gracie-update.sh
-TimeoutStartSec=300
+TimeoutStartSec=600
