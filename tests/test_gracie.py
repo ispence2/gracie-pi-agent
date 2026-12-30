@@ -3684,10 +3684,14 @@ class TestStep3ContinuousLife(unittest.TestCase):
         self.assertEqual((sr["state"]["gracie_item_id"], sr["state"]["gracie_pose"]), (bykey["lounge_couch"]["id"], "sit"))
         self.assertIn("on Lounge Couch", sr["state"]["activity"])
         life.begin_sleep(server.db)
+        self.assertTrue(life.begin_sleep(server.db)["already"])
         ss = world_sim.get_world_snapshot(server.db)
         self.assertEqual((ss["state"]["gracie_item_id"], ss["state"]["gracie_pose"]), (bykey["loft_bed"]["id"], "lie"))
         self.assertIn("Sleeping on Cozy Loft Bed", ss["state"]["activity"])
         life.end_sleep(server.db)
+        with server.db() as c:
+            self.assertEqual([r[0] for r in c.execute(
+                "SELECT kind FROM life_sleep_log WHERE kind IN ('sleep','wake') ORDER BY id").fetchall()], ["sleep", "wake"])
         sw = world_sim.get_world_snapshot(server.db)
         self.assertEqual((sw["state"]["gracie_item_id"], sw["state"]["gracie_pose"]), (0, ""))
         # TV hangout puts both on the real couch.
@@ -5893,9 +5897,138 @@ class TestMindBaseline(unittest.TestCase):
 
     def setUp(self):
         self.td = tempfile.mkdtemp(prefix="gracie-mind-baseline-")
+        self.status_td = tempfile.mkdtemp(prefix="gracie-mind-update-")
 
     def tearDown(self):
         shutil.rmtree(self.td, ignore_errors=True)
+        shutil.rmtree(self.status_td, ignore_errors=True)
+
+    def test_mind_baseline_pause_and_resume(self):
+        import sqlite3
+        import subprocess
+        db = os.path.join(self.td, "pause.db")
+        c = sqlite3.connect(db)
+        try:
+            c.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+            c.execute("INSERT INTO settings(key, value) VALUES('autonomy_mode', ?)", (json.dumps("auto"),))
+            c.commit()
+        finally:
+            c.close()
+        script = os.path.join(ROOT, "scripts", "mind_baseline.py")
+        env = dict(os.environ)
+        for key in ("GRACIE_DB_PATH", "GABRIEL_DB_PATH", "GRACIE_DB", "DB_PATH"):
+            env.pop(key, None)
+
+        def run(db_file, *args):
+            return subprocess.run([sys.executable, "-W", "error::ResourceWarning", script, "--db", db_file] + list(args),
+                                  capture_output=True, text=True, env=env, timeout=30)
+
+        def stored():
+            cc = sqlite3.connect(db)
+            try:
+                return json.loads(cc.execute("SELECT value FROM settings WHERE key='autonomy_mode'").fetchone()[0])
+            finally:
+                cc.close()
+
+        res = run(db, "--pause")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("autonomy_mode: auto -> paused", res.stdout)
+        self.assertIn("Autonomous mind calls stop at the next tick", res.stdout)
+        self.assertIn("Chat and manual buttons still call models", res.stdout)
+        self.assertEqual(stored(), "paused")
+        res = run(db, "--pause")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("autonomy_mode: paused (unchanged)", res.stdout)
+        res = run(db, "--resume")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("autonomy_mode: paused -> auto", res.stdout)
+        self.assertEqual(stored(), "auto")
+        res = run(db, "--pause", "--resume")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(stored(), "auto")
+        fresh = os.path.join(self.td, "fresh.db")
+        c = sqlite3.connect(fresh)
+        try:
+            c.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+            c.commit()
+        finally:
+            c.close()
+        res = run(fresh, "--pause")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("autonomy_mode: auto -> paused", res.stdout)
+        cc = sqlite3.connect(fresh)
+        try:
+            self.assertEqual(json.loads(cc.execute("SELECT value FROM settings WHERE key='autonomy_mode'").fetchone()[0]), "paused")
+        finally:
+            cc.close()
+        bad = os.path.join(self.td, "no-settings.db")
+        sqlite3.connect(bad).close()
+        res = run(bad, "--pause")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("cannot change autonomy_mode", res.stderr)
+
+    def test_mind_baseline_signals_and_sleep_fallback(self):
+        import importlib.util
+        import sqlite3
+        from datetime import datetime
+        path = os.path.join(ROOT, "scripts", "mind_baseline.py")
+        spec = importlib.util.spec_from_file_location("mind_baseline_for_tests", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        base = {"window": {"hours": 24}, "daemon": {}, "sleep": None}
+        rep = dict(base, calls={
+            "total": 100, "errors": 80,
+            "by_provider": {"cloud": {"calls": 50, "errors": 40}, "local": {"calls": 50, "errors": 45}},
+            "errors_by_provider": {"cloud": {"HTTP Error 429: Too Many Requests": 30},
+                                   "local": {"HTTP Error 429: Too Many Requests": 12}},
+        })
+        sig = mod._signals(rep)
+        self.assertTrue(any("Cloud returned HTTP 429 30 times" in s for s in sig))
+        self.assertFalse(any("Local returned 429" in s for s in sig))
+        self.assertTrue(any("cloud: 40 of 50 calls failed" in s for s in sig))
+
+        rep = dict(base, calls={"total": 0}, sleep={"asleep_seconds": 0, "complete": False,
+                                                    "notes": ["wake at X has no wake row"], "source": "life_timeline"})
+        sig = mod._signals(rep)
+        self.assertTrue(any("Sleep share is a lower bound: wake at X has no wake row" in s for s in sig))
+        self.assertFalse(any(s.startswith("No sleep recorded") for s in sig))
+
+        rep = dict(base, calls={"total": 0}, sleep={"asleep_seconds": 0, "complete": True,
+                                                    "notes": [], "source": "life_sleep_log"})
+        self.assertIn("No sleep recorded in the window (life_sleep_log).", mod._signals(rep))
+
+        # An old database with only life_timeline: the pruned wake row makes sleep a lower bound.
+        c = sqlite3.connect(":memory:")
+        c.row_factory = sqlite3.Row
+        try:
+            c.executescript("""
+                CREATE TABLE world_state(id INTEGER PRIMARY KEY, sleeping INTEGER, mood TEXT, sleep_started_at TEXT,
+                    sleep_until TEXT, woke_at TEXT);
+                CREATE TABLE life_timeline(id INTEGER PRIMARY KEY, at TEXT, kind TEXT);
+                INSERT INTO world_state VALUES(1, 0, 'calm', '', '', '2026-12-29 05:06:57');
+                INSERT INTO life_timeline(at, kind) VALUES('2026-12-29 12:00:00', 'mood');
+            """)
+            rep2 = mod.build_report(c, datetime(2026, 12, 30, 0, 53, 14), 24)
+        finally:
+            c.close()
+        self.assertIsNone(rep2["error_log"])
+        start = datetime(2026, 12, 29, 0, 53, 14)
+        end = datetime(2026, 12, 30, 0, 53, 14)
+        orphan = mod._sleep_section([{"at": "2026-12-30 00:30:00", "kind": "wake"}], start, end,
+                                    source="life_sleep_log", world={"sleeping": 0, "woke_at": "2026-12-30 00:30:00"})
+        self.assertIs(orphan["complete"], False)
+        self.assertTrue(any("no sleep row before it" in note for note in orphan["notes"]))
+        late_start = mod._sleep_section(
+            [{"at": "2026-12-29 12:00:00", "kind": "sleep"}, {"at": "2026-12-29 14:00:00", "kind": "wake"}],
+            start, end, source="life_sleep_log", world={"sleeping": 0, "woke_at": "2026-12-29 14:00:00"})
+        self.assertIs(late_start["complete"], False)
+        self.assertTrue(any("after the window start" in note for note in late_start["notes"]))
+        self.assertEqual(rep2["sleep"]["source"], "life_timeline")
+        self.assertIs(rep2["sleep"]["complete"], False)
+        self.assertEqual(rep2["sleep"]["asleep_seconds"], 0)
+        self.assertTrue(any("wake at 2026-12-29 05:06:57 has no wake row" in n for n in rep2["sleep"]["notes"]))
+        self.assertTrue(any("Sleep share is a lower bound" in s for s in rep2["signals"]))
 
     def test_mind_baseline_read_only_report(self):
         import sqlite3
@@ -5918,17 +6051,22 @@ class TestMindBaseline(unittest.TestCase):
                 CREATE TABLE self_state(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
                 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE life_timeline(id INTEGER PRIMARY KEY, at TEXT, kind TEXT);
+                CREATE TABLE life_sleep_log(id INTEGER PRIMARY KEY, at TEXT, kind TEXT, until TEXT);
                 CREATE TABLE world_state(id INTEGER PRIMARY KEY, sleeping INTEGER, mood TEXT, sleep_started_at TEXT,
                     sleep_until TEXT, woke_at TEXT);
+                CREATE TABLE error_log(id INTEGER PRIMARY KEY, fingerprint TEXT, source TEXT, kind TEXT, message TEXT,
+                    traceback TEXT, context TEXT, count INTEGER, first_at TEXT, last_at TEXT, reported_at TEXT,
+                    issue_number INTEGER, issue_url TEXT, report_tries INTEGER);
             """)
             c.executemany(
                 "INSERT INTO mind_calls(created_at, trigger, role, provider, model, backend, total_tokens, cost_usd, latency_ms, ok, error) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 [
-                    (ts(60), "heartbeat_timer", "living", "cloud", "gemini", "cloud", 1000, 0.012, 2000, 1, ""),
-                    (ts(120), "dream", "deep", "cloud", "gemini", "cloud", 500, 0.003, 4000, 1, ""),
-                    (ts(180), "heartbeat_timer", "living", "local", "qwen", "local", 800, 0.0, 6000, 1, ""),
-                    (ts(240), "dream", "deep", "cloud", "gemini", "cloud", 0, 0.0, 500, 0, "boom"),
+                    (ts(60), "heartbeat_timer", "living", "cloud", "gemini-flash-lite-latest", "cloud", 1000, 0.012, 2000, 1, ""),
+                    (ts(120), "dream", "deep", "cloud", "gemini-flash-lite-latest", "cloud", 500, 0.003, 4000, 1, ""),
+                    (ts(180), "heartbeat_timer", "living", "local", "qwen3:4b", "local", 800, 0.0, 6000, 1, ""),
+                    (ts(240), "dream", "deep", "cloud", "gemini-flash-lite-latest", "cloud", 0, 0.0, 500, 0,
+                     "cloud call failed: HTTP Error 429: Too Many Requests"),
                     (ts(60 * 24 * 10), "heartbeat_timer", "living", "cloud", "gemini", "cloud", 100, 1.0, 1000, 1, ""),
                 ],
             )
@@ -5950,6 +6088,17 @@ class TestMindBaseline(unittest.TestCase):
                     (ts(57), "reminder", "FIRED", "count=2"),
                     (ts(58), "watchdog", "ALERT", "jellyfin"),
                     (ts(59), "agent_turn", "OK", "tools: did a thing"),
+                    (ts(100), "mind_daemon", "STARTED", "pid=1"),
+                    (ts(99), "mind_daemon", "STARTED", "pid=2"),
+                    (ts(98), "mind_daemon", "STARTED", "pid=3"),
+                    (ts(97), "mind_daemon", "STARTED", "pid=4"),
+                    (ts(96), "mind_daemon", "STARTED", "pid=5"),
+                    (ts(90), "mind_daemon", "STOPPED", "signal"),
+                    (ts(95), "heartbeat", "SKIPPED", "mind lock held"),
+                    (ts(94), "heartbeat", "SKIPPED", "mind lock held"),
+                    (ts(93), "heartbeat", "SKIPPED", "mind lock held"),
+                    (ts(92), "heartbeat", "SKIPPED", "mind lock held"),
+                    (ts(91), "heartbeat", "SKIPPED", "mind lock held"),
                 ],
             )
             c.executemany("INSERT INTO self_state(key, value) VALUES(?,?)", [
@@ -5957,9 +6106,15 @@ class TestMindBaseline(unittest.TestCase):
             ])
             c.executemany("INSERT INTO settings(key, value) VALUES(?,?)", [
                 ("autonomy_mode", '"auto"'), ("proactive_interval_min", "120"), ("ntfy_enabled", "true"),
+                ("model", '"qwen3:4b"'),
             ])
-            c.execute("INSERT INTO life_timeline(at, kind) VALUES(?,?)", (ts(180), "sleep"))
-            c.execute("INSERT INTO life_timeline(at, kind) VALUES(?,?)", (ts(60), "wake"))
+            c.execute(
+                "INSERT INTO error_log(fingerprint, source, kind, message, count, first_at, last_at) VALUES(?,?,?,?,?,?,?)",
+                ("fp1", "update", "Error", "tests failed on update: boom", 2, ts(35), ts(30)),
+            )
+            c.execute("INSERT INTO life_sleep_log(at, kind, until) VALUES(?,?,?)", (ts(1500), "log_start", ""))
+            c.execute("INSERT INTO life_sleep_log(at, kind, until) VALUES(?,?,?)", (ts(180), "sleep", ""))
+            c.execute("INSERT INTO life_sleep_log(at, kind, until) VALUES(?,?,?)", (ts(60), "wake", ""))
             c.execute("INSERT INTO world_state(id, sleeping, mood, sleep_started_at, sleep_until, woke_at) VALUES(1, 0, 'calm', '', '', ?)", (ts(60),))
             c.commit()
         finally:
@@ -5971,6 +6126,10 @@ class TestMindBaseline(unittest.TestCase):
         env = dict(os.environ)
         for key in ("GRACIE_DB_PATH", "GABRIEL_DB_PATH", "GRACIE_DB", "DB_PATH"):
             env.pop(key, None)
+        status_path = os.path.join(self.status_td, "update-status.json")
+        with open(status_path, "w", encoding="utf-8") as f:
+            json.dump({"last_check": now.timestamp(), "last_result": "Already up to date (abc1234).", "last_error": ""}, f)
+        env["GRACIE_UPDATE_STATUS_FILE"] = status_path
 
         res = subprocess.run([sys.executable, "-W", "error::ResourceWarning", script, "--db", db, "--json"],
                              capture_output=True, text=True, env=env, timeout=30)
@@ -5982,6 +6141,11 @@ class TestMindBaseline(unittest.TestCase):
         self.assertAlmostEqual(rep["calls"]["cost_usd"], 0.015, places=6)
         self.assertEqual(rep["calls"]["by_provider"]["local"]["calls"], 1)
         self.assertEqual(rep["calls"]["by_provider"]["cloud"]["errors"], 1)
+        self.assertEqual(rep["calls"]["by_model"]["cloud/gemini-flash-lite-latest"]["calls"], 3)
+        self.assertEqual(rep["calls"]["by_model"]["cloud/gemini-flash-lite-latest"]["errors"], 1)
+        self.assertEqual(rep["calls"]["by_model"]["local/qwen3:4b"]["calls"], 1)
+        self.assertEqual(rep["calls"]["error_summary"]["cloud call failed: HTTP Error 429: Too Many Requests"], 1)
+        self.assertEqual(rep["calls"]["errors_by_provider"]["cloud"]["cloud call failed: HTTP Error 429: Too Many Requests"], 1)
         self.assertEqual(rep["calls"]["latency_ms"]["p95"], 6000)
         self.assertEqual(rep["feed"]["rows"], 4)
         self.assertEqual(rep["feed"]["by_trigger"]["heartbeat_timer"]["count"], 2)
@@ -5992,6 +6156,9 @@ class TestMindBaseline(unittest.TestCase):
         self.assertEqual(rep["pushes"]["reminders"], 2)
         self.assertEqual(rep["pushes"]["container_alerts"], 1)
         self.assertEqual(rep["sleep"]["asleep_seconds"], 7200)
+        self.assertEqual(rep["sleep"]["source"], "life_sleep_log")
+        self.assertIs(rep["sleep"]["complete"], True)
+        self.assertEqual(rep["sleep"]["notes"], [])
         self.assertEqual(sum(d["calls"] for d in rep["days"]), 4)
         self.assertEqual(sum(d["errors"] for d in rep["days"]), 1)
         self.assertEqual(sum(d["proactive_pushes"] for d in rep["days"]), 1)
@@ -6001,6 +6168,20 @@ class TestMindBaseline(unittest.TestCase):
         self.assertEqual(rep["settings"]["autonomy_mode"], "auto")
         self.assertIs(rep["settings"]["ntfy_enabled"], True)
         self.assertEqual(rep["settings"]["agent_turn_daily_max"], 150)
+        self.assertEqual(rep["settings"]["model"], "qwen3:4b")
+        self.assertEqual(rep["settings"]["turbo_model"], "gemini-flash-lite-latest")
+        self.assertEqual(rep["settings"]["num_ctx"], 8192)
+        self.assertEqual(rep["daemon"]["starts"], 5)
+        self.assertEqual(rep["daemon"]["clean_stops"], 1)
+        self.assertEqual(rep["daemon"]["no_stop_rows"], 4)
+        self.assertEqual(rep["daemon"]["heartbeat_skipped"], 5)
+        self.assertEqual(rep["daemon"]["first_start"], ts(100))
+        self.assertEqual(rep["daemon"]["last_start"], ts(96))
+        self.assertEqual(rep["error_log"]["entries"], 1)
+        self.assertEqual(rep["error_log"]["occurrences"], 2)
+        self.assertTrue(any("mind_daemon started 5 times" in x for x in rep["signals"]))
+        self.assertTrue(any("1 of 4 model calls failed" in x for x in rep["signals"]))
+        self.assertEqual(rep["live"]["update"]["last_result"], "Already up to date (abc1234).")
         self.assertEqual((os.path.getsize(db), os.stat(db).st_mtime_ns), before)
         self.assertEqual(sorted(os.listdir(self.td)), before_files)
 
@@ -6012,7 +6193,17 @@ class TestMindBaseline(unittest.TestCase):
         self.assertIn("heartbeat_timer", res2.stdout)
         self.assertIn("event:alert", res2.stdout)
         self.assertIn("Per day (last 7 local days):", res2.stdout)
-        self.assertIn("Sleep (life_timeline, window): 2.00 h asleep", res2.stdout)
+        self.assertIn("Sleep (life_sleep_log, window): 2.00 h asleep", res2.stdout)
+        self.assertIn("Signals to check:", res2.stdout)
+        self.assertIn("mind_daemon: 5 starts, 1 clean stops, 4 starts with no STOPPED row", res2.stdout)
+        self.assertIn("errors by type:", res2.stdout)
+        self.assertIn("HTTP Error 429", res2.stdout)
+        self.assertIn("by provider/model:", res2.stdout)
+        self.assertIn("cloud/gemini-flash-lite-latest", res2.stdout)
+        self.assertIn("Error log (window): 1 entries, 2 occurrences", res2.stdout)
+        self.assertIn("tests failed on update: boom", res2.stdout)
+        self.assertIn("local model=qwen3:4b | cloud model=gemini-flash-lite-latest | num_ctx=8192", res2.stdout)
+        self.assertIn("update: Already up to date (abc1234). | checked", res2.stdout)
         self.assertEqual(sorted(os.listdir(self.td)), before_files)
 
 

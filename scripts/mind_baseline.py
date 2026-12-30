@@ -10,13 +10,24 @@ On the Pi, as the user that owns the database:
     python3 scripts/mind_baseline.py
     python3 scripts/mind_baseline.py --hours 24 --json
 
+To pause or resume the mind (writes one setting and exits):
+
+    python3 scripts/mind_baseline.py --pause
+    python3 scripts/mind_baseline.py --resume
+
+The report itself stays read-only. Only --pause and --resume write to the DB.
+
 It shows: window summary, DB and WAL sizes, mind_feed rows by trigger, model
-calls (latency, tokens, cost by provider and trigger), cost and pushes per day,
-autonomy_log counts, sleep share from life_timeline, current state and settings,
-and RSS, memory, load, uptime, and CPU temperature when the OS files exist.
+calls (latency, tokens, cost by provider, model and trigger; errors by type),
+cost and pushes per day, autonomy_log counts, daemon restarts, error_log
+entries, sleep share from life_sleep_log (fallback life_timeline), current
+state and settings, the last
+update result, signal warnings, and RSS, memory, load, uptime, and CPU
+temperature when the OS files exist.
 """
 import argparse
 import glob
+import hashlib
 import json
 import math
 import os
@@ -24,6 +35,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -48,6 +60,9 @@ DEFAULT_SETTINGS = {
     "event_wake_daily_max": 24,
     "ntfy_enabled": True,
     "perm_docker_restart": True,
+    "model": "qwen2.5:3b",
+    "turbo_model": "gemini-flash-lite-latest",
+    "num_ctx": 8192,
     "mind_living_provider": "cloud",
     "mind_living_model": "",
     "mind_deep_provider": "cloud",
@@ -81,7 +96,7 @@ def resolve_db(explicit=None, root=ROOT, env=None):
         return explicit
     environ = os.environ if env is None else env
     envf = _parse_env_file(os.path.join(root, ".env"))
-    for key in ("GRACIE_DB_PATH", "GABRIEL_DB_PATH", "GRACIE_DB", "DB_PATH"):
+    for key in ("GRACIE_DB_PATH", "GABRIEL_DB_PATH"):
         for src in (environ, envf):
             val = src.get(key)
             if val:
@@ -164,6 +179,20 @@ def _load_json(raw):
         return raw
 
 
+def _norm_error(msg):
+    s = re.sub(r"\s+", " ", str(msg or "")).strip()
+    return s[:120] or "(no message)"
+
+
+def _fmt_span(sec):
+    sec = max(1, int(round(float(sec or 0))))
+    if sec < 90:
+        return "%d s" % sec
+    if sec < 5400:
+        return "%d min" % int(round(sec / 60.0))
+    return "%.1f h" % (sec / 3600.0)
+
+
 def _short(v, n=70):
     if isinstance(v, bool):
         s = "true" if v else "false"
@@ -214,15 +243,23 @@ def _finish_bucket(bucket):
 def _calls_section(calls):
     total = _new_bucket()
     providers = {}
+    models = {}
     triggers = {}
+    error_counts = {}
+    error_by_provider = {}
+    errors = []
     for c in calls:
         _add_call(total, c)
         prov = str(c.get("provider") or c.get("backend") or "unknown").strip() or "unknown"
         _add_call(providers.setdefault(prov, _new_bucket()), c)
+        mod = str(c.get("model") or "(default)").strip() or "(default)"
+        _add_call(models.setdefault(prov + "/" + mod, _new_bucket()), c)
         _add_call(triggers.setdefault(_trigger_group(c.get("trigger")), _new_bucket()), c)
-    errors = []
-    for c in calls:
         if not int(c.get("ok") or 0):
+            msg = _norm_error(c.get("error"))
+            error_counts[msg] = error_counts.get(msg, 0) + 1
+            per = error_by_provider.setdefault(prov, {})
+            per[msg] = per.get(msg, 0) + 1
             errors.append({
                 "created_at": c.get("created_at") or "",
                 "trigger": str(c.get("trigger") or ""),
@@ -231,7 +268,11 @@ def _calls_section(calls):
     out = _finish_bucket(total)
     out["total"] = out.pop("calls")
     out["by_provider"] = {k: _finish_bucket(v) for k, v in sorted(providers.items(), key=lambda kv: (-kv[1]["calls"], kv[0]))}
+    out["by_model"] = {k: _finish_bucket(v) for k, v in sorted(models.items(), key=lambda kv: (-kv[1]["calls"], kv[0]))}
     out["by_trigger"] = {k: _finish_bucket(v) for k, v in sorted(triggers.items(), key=lambda kv: (-kv[1]["calls"], kv[0]))}
+    out["error_summary"] = dict(sorted(error_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:12])
+    out["errors_by_provider"] = {prov: dict(sorted(msgs.items(), key=lambda kv: (-kv[1], kv[0]))[:8])
+                                 for prov, msgs in sorted(error_by_provider.items())}
     out["recent_errors"] = errors[-5:]
     return out
 
@@ -262,6 +303,9 @@ def _log_section(logs):
                     if r.get("kind") == "reminder" and r.get("decision") == "FIRED")
     alerts = sum(1 for r in logs if r.get("kind") == "watchdog" and r.get("decision") == "ALERT")
     blocked = sum(1 for r in logs if r.get("kind") == "proactive" and r.get("decision") == "BLOCKED")
+    starts = [r for r in logs if r.get("kind") == "mind_daemon" and r.get("decision") == "STARTED"]
+    stops = [r for r in logs if r.get("kind") == "mind_daemon" and r.get("decision") == "STOPPED"]
+    skipped = sum(1 for r in logs if r.get("kind") == "heartbeat" and r.get("decision") == "SKIPPED")
     return {
         "counts": ordered,
         "pushes": {
@@ -271,7 +315,64 @@ def _log_section(logs):
             "reminders": reminders,
             "container_alerts": alerts,
         },
+        "daemon": {
+            "starts": len(starts),
+            "clean_stops": len(stops),
+            "no_stop_rows": max(0, len(starts) - len(stops)),
+            "first_start": str(starts[0].get("created_at") or "") if starts else "",
+            "last_start": str(starts[-1].get("created_at") or "") if starts else "",
+            "heartbeat_skipped": skipped,
+        },
     }
+
+
+def _error_log_section(rows):
+    if rows is None:
+        return None
+    items = []
+    for r in rows:
+        items.append({
+            "source": str(r.get("source") or "")[:40],
+            "kind": str(r.get("kind") or "")[:40],
+            "message": _short(r.get("message"), 140),
+            "count": int(r.get("count") or 0),
+            "last_at": str(r.get("last_at") or ""),
+        })
+    items.sort(key=lambda x: (-x["count"], x["last_at"]))
+    return {"entries": len(items), "occurrences": sum(x["count"] for x in items), "items": items[:20]}
+
+
+def _signals(rep):
+    out = []
+    hours = float((rep.get("window") or {}).get("hours") or 24)
+    calls = rep.get("calls") or {}
+    total, errs = int(calls.get("total") or 0), int(calls.get("errors") or 0)
+    daemon = rep.get("daemon") or {}
+    starts = int(daemon.get("starts") or 0)
+    if starts > max(2, int(round(hours / 6.0))):
+        out.append("mind_daemon started %d times (about one restart every %s); check gracie-update.service and gracie-mind logs." % (
+            starts, _fmt_span(hours * 3600.0 / starts)))
+    no_stop = int(daemon.get("no_stop_rows") or 0)
+    if starts >= 3 and no_stop >= 2:
+        out.append("%d mind_daemon starts have no STOPPED row; they were likely killed mid-tick." % no_stop)
+    if total and errs:
+        rate = 100.0 * errs / total
+        if rate >= 20.0:
+            out.append("%d of %d model calls failed (%.0f%%)." % (errs, total, rate))
+        for prov, b in (calls.get("by_provider") or {}).items():
+            if b.get("calls", 0) >= 5 and b.get("errors", 0) / float(b["calls"]) >= 0.5:
+                out.append("%s: %d of %d calls failed." % (prov, b["errors"], b["calls"]))
+        cloud_429 = sum(n for msg, n in ((calls.get("errors_by_provider") or {}).get("cloud") or {}).items()
+                        if "429" in msg)
+        if cloud_429 >= 3:
+            out.append("Cloud returned HTTP 429 %d times (rate limit or daily quota)." % cloud_429)
+    sl = rep.get("sleep")
+    if sl and not sl.get("complete", True):
+        notes = sl.get("notes") or ["rows may be missing"]
+        out.append("Sleep share is a lower bound: " + notes[0])
+    elif sl and hours >= 20 and int(sl.get("asleep_seconds") or 0) == 0:
+        out.append("No sleep recorded in the window (%s)." % sl.get("source", "life_timeline"))
+    return out
 
 
 def _days_section(calls_week, logs_week, end):
@@ -305,28 +406,49 @@ def _days_section(calls_week, logs_week, end):
     return out
 
 
-def _sleep_section(rows, start, end):
-    """Sleep share from life_timeline rows (kind 'sleep' = fell asleep, 'wake' = woke up)."""
+def _sleep_section(rows, start, end, source="life_sleep_log", world=None, timeline_info=None):
+    """Sleep share from life_sleep_log (durable) or the capped life_timeline fallback."""
     if rows is None:
         return None
+    world = world or {}
     asleep_since = None
     intervals = []
+    wake_times = []
+    orphan_wakes = []
+    marker_at = None
+    first_real_at = None
     last_sleep = last_wake = None
     for r in rows:
         at = _parse_ts(r.get("at"))
         if at is None:
             continue
         kind = str(r.get("kind") or "")
+        if kind == "log_start":
+            marker_at = at if marker_at is None or at < marker_at else marker_at
+            continue
+        if kind not in ("sleep", "wake"):
+            continue
+        if first_real_at is None or at < first_real_at:
+            first_real_at = at
         if kind == "sleep":
             last_sleep = at if last_sleep is None or at > last_sleep else last_sleep
             if asleep_since is None:
                 asleep_since = at
-        elif kind == "wake":
+        else:
             last_wake = at if last_wake is None or at > last_wake else last_wake
+            wake_times.append(at)
             if asleep_since is not None:
                 if at > asleep_since:
                     intervals.append((asleep_since, at))
                 asleep_since = None
+            else:
+                orphan_wakes.append(at)
+    sleeping = str(world.get("sleeping", "")).strip().lower() in ("1", "true")
+    if sleeping and asleep_since is None:
+        started = _parse_ts(world.get("sleep_started_at"))
+        if started is not None:
+            asleep_since = started
+            last_sleep = started if last_sleep is None or started > last_sleep else last_sleep
     if asleep_since is not None and end > asleep_since:
         intervals.append((asleep_since, end))
     total = 0.0
@@ -334,8 +456,38 @@ def _sleep_section(rows, start, end):
         lo, hi = max(a, start), min(b, end)
         if hi > lo:
             total += (hi - lo).total_seconds()
+    notes = []
+    complete = True
+    woke_at = _parse_ts(world.get("woke_at"))
+    if woke_at is not None and start <= woke_at <= end:
+        if not any(abs((w - woke_at).total_seconds()) <= 1 for w in wake_times):
+            complete = False
+            notes.append("wake at %s has no wake row in %s; sleep before that wake is not counted" % (_fmt(woke_at), source))
+    for at in orphan_wakes:
+        if start <= at <= end:
+            complete = False
+            notes.append("wake at %s has no sleep row before it; sleep before that wake is not counted" % _fmt(at))
+    if source == "life_sleep_log":
+        coverage_start = marker_at or first_real_at
+        if coverage_start is None:
+            complete = False
+            notes.append("life_sleep_log has no sleep or wake rows yet")
+        elif coverage_start > start:
+            complete = False
+            notes.append("life_sleep_log starts at %s, after the window start; sleep before that time is not counted" % _fmt(coverage_start))
+    if source == "life_timeline":
+        info = timeline_info or {}
+        n = int(info.get("n") or 0)
+        first_at = _parse_ts(info.get("first_at"))
+        if n >= 500 and (first_at is None or first_at > start):
+            complete = False
+            notes.append("life_timeline keeps only the last 500 rows (first kept row %s); sleep share is a lower bound" % (
+                info.get("first_at") or "?"))
     window_sec = max(1.0, (end - start).total_seconds())
     return {
+        "source": source,
+        "complete": complete,
+        "notes": notes,
         "intervals": len(intervals),
         "asleep_seconds": int(round(total)),
         "asleep_hours": round(total / 3600.0, 2),
@@ -386,13 +538,22 @@ def build_report(conn, now, hours):
                               "WHERE created_at >= ? AND created_at <= ? ORDER BY id", ctx) or []
     logs_week = _rows(conn, "SELECT created_at, kind, decision, detail FROM autonomy_log "
                             "WHERE created_at >= ? AND created_at <= ? ORDER BY id", (week_start_s, end_s)) or []
-    timeline = _rows(conn, "SELECT at, kind FROM life_timeline WHERE kind IN ('sleep','wake') ORDER BY at, id")
+    sleep_rows = _rows(conn, "SELECT at, kind FROM life_sleep_log ORDER BY at, id")
+    sleep_source = "life_sleep_log"
+    if sleep_rows is None:
+        sleep_rows = _rows(conn, "SELECT at, kind FROM life_timeline WHERE kind IN ('sleep','wake') ORDER BY at, id")
+        sleep_source = "life_timeline"
+    timeline_info = _rows(conn, "SELECT COUNT(*) AS n, MIN(at) AS first_at, MAX(at) AS last_at FROM life_timeline")
+    timeline_info = timeline_info[0] if timeline_info else None
     state_rows = _rows(conn, "SELECT key, value FROM self_state") or []
     setting_rows = _rows(conn, "SELECT key, value FROM settings") or []
     world_rows = _rows(conn, "SELECT * FROM world_state WHERE id=1 LIMIT 1") or []
+    world = _world_section(world_rows[0] if world_rows else None)
+    err_rows = _rows(conn, "SELECT source, kind, message, count, last_at FROM error_log "
+                         "WHERE last_at >= ? AND last_at <= ? ORDER BY last_at DESC LIMIT 100", ctx)
 
     log = _log_section(logs_window)
-    return {
+    rep = {
         "generated_at": _fmt(now),
         "window": {"hours": float(hours), "start": start_s, "end": end_s},
         "db": {"journal_mode": journal_mode},
@@ -400,12 +561,16 @@ def build_report(conn, now, hours):
         "feed": _feed_section(feed_window),
         "log_counts": log["counts"],
         "pushes": log["pushes"],
+        "daemon": log["daemon"],
+        "error_log": _error_log_section(err_rows),
         "days": _days_section(calls_week, logs_week, end),
-        "sleep": _sleep_section(timeline, start, end),
+        "sleep": _sleep_section(sleep_rows, start, end, source=sleep_source, world=world, timeline_info=timeline_info),
         "state": _state_section(state_rows),
         "settings": _settings_section(setting_rows),
-        "world": _world_section(world_rows[0] if world_rows else None),
+        "world": world,
     }
+    rep["signals"] = _signals(rep)
+    return rep
 
 
 # ----------------------------------------------------------------------- live
@@ -418,7 +583,27 @@ def _read_text(path):
         return ""
 
 
-def _load_processes():
+def _uptime_seconds():
+    raw = _read_text("/proc/uptime").split()
+    try:
+        return float(raw[0])
+    except (IndexError, ValueError):
+        return None
+
+
+def _process_age_seconds(pid, uptime_sec):
+    if uptime_sec is None:
+        return None
+    try:
+        stat = _read_text("/proc/%d/stat" % int(pid))
+        rest = stat[stat.rfind(")") + 1:].split()
+        start_ticks = int(rest[19])
+        return max(0.0, float(uptime_sec) - start_ticks / float(os.sysconf("SC_CLK_TCK")))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _load_processes(uptime_sec=None):
     out = []
     if not os.path.isdir("/proc"):
         return out
@@ -446,7 +631,8 @@ def _load_processes():
                 rss = int(line.split()[1]) * 1024
             elif line.startswith("VmHWM:"):
                 peak = int(line.split()[1]) * 1024
-        out.append({"service": service, "pid": int(name), "rss_bytes": rss, "peak_rss_bytes": peak, "cmd": cmd[:160]})
+        out.append({"service": service, "pid": int(name), "rss_bytes": rss, "peak_rss_bytes": peak,
+                    "age_seconds": _process_age_seconds(int(name), uptime_sec), "cmd": cmd[:160]})
     out.sort(key=lambda p: (p["service"], p["pid"]))
     return out
 
@@ -481,21 +667,41 @@ def _load_thermal():
     return out
 
 
+def _load_update_status(root=ROOT):
+    """Last update result written by self_update.py and scripts/gracie-update.sh."""
+    envf = _parse_env_file(os.path.join(root, ".env"))
+    path = (os.environ.get("GRACIE_UPDATE_STATUS_FILE") or os.environ.get("GABRIEL_UPDATE_STATUS_FILE")
+            or envf.get("GRACIE_UPDATE_STATUS_FILE") or envf.get("GABRIEL_UPDATE_STATUS_FILE")
+            or os.path.join(tempfile.gettempdir(), "gracie-update-%s.json" % hashlib.sha1(
+                os.path.abspath(root).encode("utf-8")).hexdigest()[:10]))
+    raw = _read_text(path)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    check = data.get("last_check")
+    try:
+        when = datetime.fromtimestamp(float(check)).strftime(TS_FMT) if check else ""
+    except (TypeError, ValueError, OSError, OverflowError):
+        when = ""
+    return {"path": path, "last_check": when, "last_result": str(data.get("last_result") or "")[:160],
+            "last_error": str(data.get("last_error") or "")[:200]}
+
+
 def live_snapshot():
     try:
         l1, l5, l15 = os.getloadavg()
         load = {"1m": round(l1, 2), "5m": round(l5, 2), "15m": round(l15, 2), "cores": os.cpu_count() or 0}
     except OSError:
         load = {}
-    uptime_hours = None
-    raw = _read_text("/proc/uptime").split()
-    if raw:
-        try:
-            uptime_hours = round(float(raw[0]) / 3600.0, 1)
-        except ValueError:
-            pass
-    return {"processes": _load_processes(), "mem": _load_meminfo(), "load": load,
-            "temps": _load_thermal(), "uptime_hours": uptime_hours}
+    uptime_sec = _uptime_seconds()
+    uptime_hours = round(uptime_sec / 3600.0, 1) if uptime_sec is not None else None
+    return {"processes": _load_processes(uptime_sec), "mem": _load_meminfo(), "load": load,
+            "temps": _load_thermal(), "uptime_hours": uptime_hours, "update": _load_update_status()}
 
 
 def _file_size(path):
@@ -514,6 +720,24 @@ def _db_snapshot(db_path):
     return {"path": os.path.abspath(db_path), "db_bytes": _file_size(db_path),
             "wal_bytes": _file_size(db_path + "-wal"), "shm_bytes": _file_size(db_path + "-shm"),
             "free_bytes": free, "total_bytes": total}
+
+
+def set_autonomy_mode(db_path, mode):
+    """Write autonomy_mode in settings (same key and JSON value as the app). Returns the previous mode."""
+    if mode not in ("auto", "quiet", "paused"):
+        raise ValueError("autonomy_mode must be auto, quiet or paused")
+    conn = sqlite3.connect(os.path.abspath(db_path), timeout=10)
+    try:
+        conn.execute("PRAGMA busy_timeout=10000")
+        row = conn.execute("SELECT value FROM settings WHERE key='autonomy_mode'").fetchone()
+        previous = _load_json(row[0]) if row else "auto"
+        if previous not in ("auto", "quiet", "paused"):
+            previous = "auto"
+        conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('autonomy_mode', ?)", (json.dumps(mode),))
+        conn.commit()
+    finally:
+        conn.close()
+    return previous
 
 
 def _engine_label(root=ROOT):
@@ -551,6 +775,13 @@ def format_text(rep):
         db.get("path", "?"), _fmt_bytes(db.get("db_bytes")), _fmt_bytes(db.get("wal_bytes")),
         _fmt_bytes(db.get("shm_bytes")), db.get("journal_mode") or "?", _fmt_bytes(db.get("free_bytes"))))
     L.append("Mind engine env: %s" % rep.get("engine", "?"))
+    signals = rep.get("signals") or []
+    if signals:
+        L.append("Signals to check:")
+        for sig in signals:
+            L.append("  - %s" % sig)
+    else:
+        L.append("Signals: none")
     L.append("")
 
     L.append("Wakes and mind feed (window): %d rows" % feed["rows"])
@@ -572,11 +803,20 @@ def format_text(rep):
             bl = b["latency_ms"]
             L.append("  %-9s  %5d  %-4d  %-4d  %-8s  %-8s  %s" % (
                 prov[:9], b["calls"], b["ok"], b["errors"], _fmt_dur(bl["avg"]), _fmt_dur(bl["p95"]), _fmt_money(b["cost_usd"])))
+    if calls.get("by_model"):
+        L.append("  by provider/model:")
+        for name, b in list(calls["by_model"].items())[:8]:
+            L.append("    %-40s %3d calls  %d ok  %d err  avg %s" % (
+                name[:40], b["calls"], b["ok"], b["errors"], _fmt_dur(b["latency_ms"]["avg"])))
     if calls["by_trigger"]:
         L.append("  by trigger:")
         for trig, b in list(calls["by_trigger"].items())[:12]:
             L.append("    %-24s %3d calls  %-9s avg %s" % (
                 trig[:24], b["calls"], _fmt_money(b["cost_usd"]), _fmt_dur(b["latency_ms"]["avg"])))
+    if calls.get("error_summary"):
+        L.append("  errors by type:")
+        for msg, n in list(calls["error_summary"].items())[:8]:
+            L.append("    %4d  %s" % (n, msg[:100]))
     if calls["recent_errors"]:
         L.append("  recent errors:")
         for e in calls["recent_errors"]:
@@ -599,17 +839,36 @@ def format_text(rep):
         L.append("  %-16s %-18s %3d" % (x["kind"][:16], x["decision"][:18], x["count"]))
     if not rep["log_counts"]:
         L.append("  (none)")
+    d = rep.get("daemon") or {}
+    if d.get("starts"):
+        L.append("  mind_daemon: %d starts, %d clean stops, %d starts with no STOPPED row | last start %s" % (
+            d["starts"], d.get("clean_stops", 0), d.get("no_stop_rows", 0), d.get("last_start") or "-"))
     L.append("  pushes: proactive %d (app only %d) | proactive blocked %d | reminders %d | container alerts %d" % (
         pushes["proactive_pushed"], pushes["proactive_app_only"], pushes["proactive_blocked"],
         pushes["reminders"], pushes["container_alerts"]))
     L.append("")
 
+    el = rep.get("error_log")
+    if el is None:
+        L.append("Error log: table not found")
+    else:
+        L.append("Error log (window): %d entries, %d occurrences (lifetime count per row)" % (
+            el["entries"], el["occurrences"]))
+        for it in el["items"][:8]:
+            L.append("  %-14s %4d  %s  (last %s)" % (
+                it["source"][:14], it["count"], it["message"][:90], it["last_at"]))
+    L.append("")
+
     sl = rep.get("sleep")
     if sl:
-        L.append("Sleep (life_timeline, window): %.2f h asleep = %.1f%% of window" % (sl["asleep_hours"], sl["share_pct"]))
+        L.append("Sleep (%s, window): %.2f h asleep = %.1f%% of window%s" % (
+            sl.get("source", "life_timeline"), sl["asleep_hours"], sl["share_pct"],
+            "" if sl.get("complete", True) else " (lower bound)"))
         L.append("  last sleep: %s | last wake: %s" % (sl["last_sleep"] or "-", sl["last_wake"] or "-"))
+        for note in sl.get("notes") or []:
+            L.append("  note: %s" % note)
     else:
-        L.append("Sleep: life_timeline table not found")
+        L.append("Sleep: no sleep log or life_timeline table found")
     world = rep.get("world") or {}
     L.append("  world_state: sleeping=%s | sleep_started_at=%s | woke_at=%s | mood=%s" % (
         _short(world.get("sleeping", "?")), world.get("sleep_started_at") or "-",
@@ -633,6 +892,8 @@ def format_text(rep):
     L.append("  mind living=%s/%s | mind deep=%s/%s | perm_docker_restart=%s" % (
         _short(s["mind_living_provider"]), _short(s["mind_living_model"] or "(default)"),
         _short(s["mind_deep_provider"]), _short(s["mind_deep_model"] or "(default)"), _short(s["perm_docker_restart"])))
+    L.append("  local model=%s | cloud model=%s | num_ctx=%s" % (
+        _short(s["model"]), _short(s["turbo_model"]), _short(s["num_ctx"])))
     L.append("")
 
     L.append("Live snapshot:")
@@ -640,8 +901,10 @@ def format_text(rep):
     procs = live.get("processes") or []
     if procs:
         for p in procs:
-            L.append("  %-11s pid %-7d RSS %s, peak %s" % (
-                p["service"], p["pid"], _fmt_bytes(p["rss_bytes"]), _fmt_bytes(p["peak_rss_bytes"])))
+            age = p.get("age_seconds")
+            extra = (" | up %s" % _fmt_span(age)) if age is not None else ""
+            L.append("  %-11s pid %-7d RSS %s, peak %s%s" % (
+                p["service"], p["pid"], _fmt_bytes(p["rss_bytes"]), _fmt_bytes(p["peak_rss_bytes"]), extra))
     else:
         L.append("  gracie / gracie-mind: not found (run this on the Pi)")
     mem = live.get("mem") or {}
@@ -657,6 +920,12 @@ def format_text(rep):
         L.append("  temp: " + " | ".join("%s %.1f C (%.1f F)" % (t["zone"], t["c"], t["f"]) for t in temps))
     else:
         L.append("  temp: n/a (no readable thermal zone)")
+    upd = live.get("update")
+    if upd:
+        err = (" | error: " + upd["last_error"]) if upd.get("last_error") else ""
+        L.append("  update: %s%s | checked %s" % (upd.get("last_result") or "(no result)", err, upd.get("last_check") or "-"))
+    else:
+        L.append("  update: no status file found")
     return "\n".join(L)
 
 
@@ -667,6 +936,11 @@ def main(argv=None):
     ap.add_argument("--db", help="path to the Gracie SQLite database (default: same rules as the app and .env)")
     ap.add_argument("--hours", type=float, default=24.0, help="window size in hours (default 24)")
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
+    mode_grp = ap.add_mutually_exclusive_group()
+    mode_grp.add_argument("--pause", action="store_true",
+                          help="set autonomy_mode=paused (stops autonomous calls at the next tick) and exit; writes one setting")
+    mode_grp.add_argument("--resume", action="store_true",
+                          help="set autonomy_mode=auto and exit; writes one setting")
     args = ap.parse_args(argv)
     if not (args.hours > 0):
         ap.error("--hours must be greater than 0")
@@ -675,6 +949,23 @@ def main(argv=None):
     if not os.path.isfile(db_path):
         print("mind_baseline: database not found: %s" % db_path, file=sys.stderr)
         return 2
+    if args.pause or args.resume:
+        target = "paused" if args.pause else "auto"
+        try:
+            previous = set_autonomy_mode(db_path, target)
+        except (sqlite3.Error, ValueError) as e:
+            print("mind_baseline: cannot change autonomy_mode: %s" % e, file=sys.stderr)
+            return 2
+        if previous == target:
+            print("autonomy_mode: %s (unchanged)" % target)
+        else:
+            print("autonomy_mode: %s -> %s" % (previous, target))
+        if target == "paused":
+            print("Autonomous mind calls stop at the next tick (up to about 4 min if a model call is running now).")
+            print("Chat and manual buttons still call models.")
+        else:
+            print("The mind reads the new mode at its next tick and starts waking again.")
+        return 0
     conn = None
     try:
         conn = connect_ro(db_path)

@@ -49,6 +49,18 @@ def _tl(c, actor, kind, summary, detail="", mood="", project_id=0, importance=0,
     c.execute("DELETE FROM life_timeline WHERE id NOT IN (SELECT id FROM life_timeline ORDER BY id DESC LIMIT ?)", (TIMELINE_LIMIT,))
 
 
+def _sleep_log(c, kind, at, until=""):
+    """Append one durable sleep/wake row. life_timeline is capped; this log is kept.
+
+    Best effort: a log failure must never block sleep or wake.
+    """
+    try:
+        c.execute("INSERT INTO life_sleep_log(at, kind, until) VALUES(?,?,?)",
+                  (str(at)[:19], str(kind)[:12], str(until or "")[:80]))
+    except Exception:
+        pass
+
+
 def init_life_schema(c):
     """Create Step 3 tables and additive columns. Called from world_sim.init_world_db."""
     c.execute("""CREATE TABLE IF NOT EXISTS life_projects(
@@ -77,6 +89,14 @@ def init_life_schema(c):
         project_id INTEGER NOT NULL DEFAULT 0,
         importance INTEGER NOT NULL DEFAULT 0
     )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS life_sleep_log(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        kind TEXT NOT NULL DEFAULT '',
+        until TEXT NOT NULL DEFAULT ''
+    )""")
+    if not c.execute("SELECT 1 FROM life_sleep_log LIMIT 1").fetchone():
+        c.execute("INSERT INTO life_sleep_log(at, kind, until) VALUES(?, 'log_start', '')", (_stamp(),))
     st_cols = {r[1] for r in c.execute("PRAGMA table_info(world_state)").fetchall()}
     for col, ddl in (
         ("mood", "TEXT NOT NULL DEFAULT 'content'"),
@@ -649,6 +669,7 @@ def begin_sleep(db_fn, until="", now=None):
             (stamp, str(until or "")[:80]),
         )
         _tl(c, "body", "sleep", "Fell asleep", str(until or "")[:200], st.get("mood") or "calm", 0, 0, at=stamp)
+        _sleep_log(c, "sleep", stamp, until)
     world_sim.set_sleep_occupancy(db_fn, True)
     return {"ok": True, "already": False, "sleep_started_at": stamp, "until": str(until or "")}
 
@@ -698,6 +719,7 @@ def end_sleep(db_fn, now=None):
             (stamp, update),
         )
         _tl(c, "body", "wake", "Woke up", update, st.get("mood") or "content", 0, 0, at=stamp)
+        _sleep_log(c, "wake", stamp)
     world_sim.set_sleep_occupancy(db_fn, False)
     return update
 
