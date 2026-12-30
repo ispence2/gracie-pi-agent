@@ -1014,6 +1014,9 @@
     var html = '<div class="row"><div class="row-main"><div class="row-l">' + esc(u.mode_label || "Updates") +
       '</div><div class="row-sub" style="white-space:normal">' + esc(u.message || "") +
       '</div></div><span class="status"><span class="dot ' + dot + ' inline"></span>' + esc(u.branch || (u.is_git ? "git" : "folder")) + "</span></div>";
+    var run = "v" + esc(u.version || APP_VERSION) + (u.running_commit ? " · " + esc(u.running_commit) : "");
+    if (u.commit && u.commit !== u.running_commit) run += " · repo has " + esc(u.commit);
+    html += '<div class="row"><div class="row-main"><div class="row-l">Running code</div><div class="row-sub">' + run + "</div></div></div>";
     var last = u.last_error || u.last_result;
     if (last) {
       html += '<div class="row"><div class="row-main"><div class="row-l">Last check</div><div class="row-sub" style="white-space:normal">' +

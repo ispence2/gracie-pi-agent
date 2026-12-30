@@ -3802,16 +3802,20 @@ class TestSelfUpdate(unittest.TestCase):
             self.assertEqual((ok, code), (False, 409))
             self.assertIn("uncommitted", msg)
         # A script exit 10 makes the updater call the re-exec callback and save its last result.
+        self.assertIn("GRACIE_UPDATE_MANUAL", _src(ROOT, "self_update.py"))
         with tempfile.TemporaryDirectory() as td:
             fake = os.path.join(td, "fake-update.sh")
+            manual_file = os.path.join(td, "manual.txt")
             with open(fake, "w", encoding="utf-8") as f:
-                f.write('#!/usr/bin/env bash\necho "[gracie-update] update prepared; asking running server to restart into v9.9.9"\nexit 10\n')
+                f.write('#!/usr/bin/env bash\nprintf "%s" "${GRACIE_UPDATE_MANUAL:-}" > "$GRACIE_TEST_MANUAL_FILE"\n'
+                        'echo "[gracie-update] update prepared; asking running server to restart into v9.9.9"\nexit 10\n')
             status_file = os.path.join(td, "status.json")
             restarted = []
             okinfo = {"is_git": True, "branch": "main", "commit": "abc", "dirty": False}
             try:
                 with mock.patch.object(self_update, "repo_info", return_value=okinfo), \
                      mock.patch.dict(os.environ, {"GRACIE_BRANCH": "main", "GRACIE_UPDATE_SCRIPT": fake,
+                                                  "GRACIE_TEST_MANUAL_FILE": manual_file,
                                                   "GRACIE_UPDATE_STATUS_FILE": status_file}):
                     ok, msg, code = self_update.trigger_update(ROOT, server.VERSION, lambda: restarted.append(True))
                     self.assertEqual((ok, code), (True, 200))
@@ -3820,6 +3824,8 @@ class TestSelfUpdate(unittest.TestCase):
                             break
                         time.sleep(0.05)
                 self.assertTrue(restarted)
+                with open(manual_file, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "1")
                 with open(status_file, encoding="utf-8") as f:
                     saved = json.load(f)
                 self.assertIn("Updated to v", saved["last_result"])
@@ -3827,6 +3833,86 @@ class TestSelfUpdate(unittest.TestCase):
                 with self_update._LOCK:
                     self_update._RESTARTING = False
                     self_update._RUNNING["on"] = False
+
+    def test_update_commit_checks_lock_wait_and_status(self):
+        import json, subprocess, threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import self_update
+        upd = _src(ROOT, "scripts", "gracie-update.sh")
+        su = _src(ROOT, "self_update.py")
+        srv = _src(ROOT, "server.py")
+        for needle in (
+            'if [ "${GRACIE_UPDATE_MANUAL:-0}" = "1" ]; then',
+            'flock -w "${GRACIE_UPDATE_LOCK_WAIT:-180}" 9',
+            'PORT="${GRACIE_PORT:-${GABRIEL_PORT:-$(env_value GRACIE_PORT GABRIEL_PORT)}}"',
+            'HOST="${GRACIE_HOST:-${GABRIEL_HOST:-$(env_value GRACIE_HOST GABRIEL_HOST)}}"',
+            'live_commit()', 'commit_ok = (not want_commit) or (seen_commit == want_commit)',
+            'write_status "Already up to date', 'write_status "Updated to v',
+        ):
+            self.assertIn(needle, upd)
+        for needle in ("GRACIE_UPDATE_MANUAL", "running_commit", "code_changed", "Already up to date%s"):
+            self.assertIn(needle, su)
+        for needle in ('"commit": RUNNING_COMMIT', "RUNNING_COMMIT = self_update.repo_info(APP_DIR)",
+                       "get_status(APP_DIR, VERSION, RUNNING_COMMIT)"):
+            self.assertIn(needle, srv)
+        self.assertEqual(server.health().get("commit"), server.RUNNING_COMMIT)
+        # Status separates the loaded commit from the commit now on disk.
+        clean = {"is_git": True, "branch": "main", "commit": "newc0de", "dirty": False}
+        with mock.patch.object(self_update, "repo_info", return_value=clean), \
+             mock.patch.object(self_update, "timer_status", return_value={"loaded": False, "active": False, "service_result": ""}):
+            st = self_update.get_status(ROOT, server.VERSION, "oldc0de")
+        self.assertEqual(st["running_commit"], "oldc0de")
+        self.assertEqual(st["commit"], "newc0de")
+        self.assertTrue(st["code_changed"])
+        # Same version plus wrong or missing commit must fail the health check.
+        state = {"version": "6.13.0", "commit": "newc0de", "omit_commit": False}
+        class Info(BaseHTTPRequestHandler):
+            def do_GET(self):
+                data = {"ok": True, "version": state["version"]}
+                if not state["omit_commit"]:
+                    data["commit"] = state["commit"]
+                body = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *a):
+                pass
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Info)
+        th = threading.Thread(target=httpd.serve_forever, daemon=True)
+        th.start()
+        try:
+            env = dict(os.environ, REPO_DIR=ROOT,
+                       HEALTH_URL="http://127.0.0.1:%d/api/health" % httpd.server_address[1])
+            helpers = ('eval "$(sed -n \'/^live_version() {/,/^}/p\' "$1")"; '
+                       'eval "$(sed -n \'/^live_commit() {/,/^}/p\' "$1")"; '
+                       'eval "$(sed -n \'/^healthy() {/,/^}/p\' "$1")"; service_active() { return 0; }; ')
+            cmd = helpers + ('live_version; live_commit; '
+                             'if healthy 1 "6.13.0" "newc0de"; then echo MATCH; fi; '
+                             'if healthy 1 "6.13.0" "oldc0de"; then echo WRONG_SHOULD_FAIL; fi')
+            r = subprocess.run(["bash", "-c", cmd, "_", os.path.join(ROOT, "scripts", "gracie-update.sh")],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.split(), ["6.13.0", "newc0de", "MATCH"])
+            state["omit_commit"] = True
+            cmd2 = helpers + ('if healthy 1 "6.13.0" "newc0de"; then echo BAD_STRICT; fi; '
+                              'if healthy 1 "6.13.0" "newc0de" "1"; then echo ALLOW_OLD; fi')
+            r2 = subprocess.run(["bash", "-c", cmd2, "_", os.path.join(ROOT, "scripts", "gracie-update.sh")],
+                                env=env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(r2.stdout.split(), ["ALLOW_OLD"])
+            state["omit_commit"] = False
+            state["commit"] = "abc9999"
+            r3 = subprocess.run(["bash", "-c", helpers + 'if healthy 1 "6.13.0" "newc0de"; then echo BAD_COMMIT; fi',
+                                 "_", os.path.join(ROOT, "scripts", "gracie-update.sh")],
+                                env=env, capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertEqual(r3.stdout.strip(), "")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            th.join(timeout=2)
 
 
 class TestGraciePrime(unittest.TestCase):
