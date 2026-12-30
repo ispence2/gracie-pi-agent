@@ -7,7 +7,7 @@
 ![Raspberry Pi 5](https://img.shields.io/badge/Raspberry%20Pi%205-8%20GB-C51A4A?logo=raspberrypi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-On--Demand%205m-000000)
 ![Tailscale](https://img.shields.io/badge/Tailscale-HTTPS%20Serve-242424?logo=tailscale)
-![Tests](https://img.shields.io/badge/Tests-146%2F146%20Strict-22C55E)
+![Tests](https://img.shields.io/badge/Tests-Strict%20Suite-22C55E)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
 ---
@@ -17,7 +17,7 @@
 - **Tiny, modular footprint:** about 64 MB RSS at rest on a Raspberry Pi 5. Built on the Python standard library (`ThreadingHTTPServer`, `sqlite3`, `urllib`) with no web framework.
 - **On-demand RAM discipline:** Ollama loads local models only when called and unloads them after `5m` idle (`OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_FLASH_ATTENTION=1`). This keeps most of the 8 GB Pi 5 free at rest.
 - **Unified soul and 16 live moods:** smooth full-UI mood palettes, emotional inertia, cooldowns, stream scrubbing, and a Novelty Guard across `Default`, `Turbo`, and `NSFW` modes. The Loft UI follows the latest chat mood.
-- **A life of her own:** a 60-second heartbeat that carries one chosen intention (with her own reason), a cloud-first wake about every 10 minutes (30 minutes on local fallback) plus event wakes, 90-minute free-time sessions, proactive check-ins, nightly dreaming, quiet hours (`10 PM–8 AM`), and a live 2D apartment where she moves, uses devices, crafts items, and hangs out with you. Her loft stays her own: outside taps do nothing, Isaac can use her stuff only while he is inside, and his taps never move or rewrite Gracie.
+- **A life of her own:** a 60-second heartbeat that carries one chosen intention (with her own reason), a cloud-first wake about every 10 minutes (30 minutes on local fallback) plus event wakes, proactive check-ins, nightly dreaming, Isaac's open-to-talk door, and a live 2D apartment where she moves, uses devices, crafts items, and hangs out with you. Her loft stays her own: outside taps do nothing, Isaac can use her stuff only while he is inside, and his taps never move or rewrite Gracie.
 - **Real abilities (zero idle RAM):** 22 on-demand tools with tiered safety, path jails, SSRF-blocked browsing (DNS and IP checks on every hop), and a SQLite audit log.
 - **Private and secure by default:** binds to `127.0.0.1` only and is exposed to your tailnet through Tailscale Serve HTTPS. SQLite files are locked to `0600`. The Shortcuts and MCP endpoints fail closed with `401`.
 
@@ -50,13 +50,13 @@
 - **Wake rhythm (cloud first):** with a cloud brain ready (Gemini Flash or another Turbo endpoint) she wakes about every 10 minutes, plus when something wake-worthy happens: a finished project step, a due reminder, a container down, a hot Pi, or Isaac entering the loft, leaving a note, or starting a hangout. A batch of events makes one wake. Event wakes keep a cooldown (`event_wake_cooldown_sec`, default 2 minutes), a daily cap (`event_wake_daily_max`, default 24), and a 15-minute cooldown for repeating errors. A failed wake queues an error event and holds error wakes until a wake works again. Tool results and errors become events, memories, and project updates. A daily cap (`agent_turn_daily_max`, default 150) limits calls. On local fallback the wake pace stays at 30 minutes. Empty hours stay quiet.
 - **Events and needs:** Isaac's loft actions, alerts, and finished intentions go into an event queue that becomes "what changed since your last wake". Energy, cafecito, curiosity, and time since your last chat are shown as pressure; the tick does not fix them for her.
 - **Memory from moments:** a finished intention worth 10 minutes or more (or a read, vinyl, craft, or work action) becomes a permanent memory with the reason she gave. Small routines stay in the loft log.
-- **90-minute free-time session:** explores the web with follow-up rabbit holes, writes journals, evolves her soul, or crafts at the Workbench.
+- **Free-time session (on demand):** explores the web with follow-up rabbit holes, writes journals, evolves her soul, or crafts at the Workbench. The single will loop no longer starts automatic free-time sessions on a timer; the same session is available from the admin API.
 - **Proactive check-in every ~2 hours:** sends a chat message and optional push notification. It never pushes when there is no chat thread to post into.
 - **3:00 AM dream consolidation:** turns recent memories into a diary entry, a goal, episodic memories, semantic beliefs, procedural playbooks, open loops, and reasoned soul file changes.
 - **Weekly review (v6.13.0):** on Sunday after the dream hour, she looks back at her week of diaries, journals, memories, projects, timeline, and appraisals. She writes a chapter summary for her soul file, lessons, new semantic and procedural memories, project updates, and a few reasoned soul changes. It runs once per ISO week and respects the daily cloud cap.
 - **Grounded mood (v6.13.0):** every real mood update records an appraisal (what happened, valence, intensity). The zero-model body clock picks her mood target from body needs, her current action, and recent strong appraisals. A proud moment steers an idle hour, then fades; low energy or rest keeps her calm.
 - **Maintenance notes (v6.13.0):** when the app version changes while she rested, she gets a note with what changed and where the database backup is. A long gap between heartbeats leaves a note that she was offline, with no fake memory of that time. Both show in her prompt, the timeline, and her Soul tab.
-- **Quiet hours and pause control:** configurable in Settings and through `/api/autonomy/config`.
+- **Pause control:** `autonomy_mode` (auto, quiet, paused) is configurable in Settings and through `/api/autonomy/config`. The old `quiet_start` and `quiet_end` values are still accepted and stored for compatibility, but the scheduler does not use them; Isaac's door and her sleep decide when she stays quiet.
 
 ### The Loft (living 2D apartment)
 - **Five rooms:** Terminal and Workbench, Cafecito Kitchenette, Synth and Vinyl Corner, Chill Lounge, and Neon Balcony.
@@ -94,7 +94,7 @@
 - **Voice:** offline Piper TTS with English and Spanish voices, a **Listen** button on replies, **Auto-Speak**, and byte-range WAV streaming.
 - **Push:** ntfy notifications through your server and topic. The push master switch is respected everywhere.
 - **iPhone Shortcuts and MCP:** `POST /api/shortcut` and `POST /api/mcp` with a bearer token for Action Button, Siri, or MCP clients.
-- **PWA:** installable app with eight tabs (Chat, World, Mind, Files, Schedule, System, and Settings), a network-first service worker that never caches `/api/*`, and an auto-update banner. The **Mind** tab holds memories, knowledge, skills, soul traits, and her journal in one place.
+- **PWA:** installable app with seven tabs (Chats, Files, Schedule, System, Gracie's World, Mind, and Settings), a network-first service worker that never caches `/api/*`, and an auto-update banner. The **Mind** tab holds memories, knowledge, skills, soul traits, and her journal in one place.
 - **Fast UI:** chat streams markdown at about 10 paints a second with one final paint, the 2D Loft renders at about 30 fps and only rewrites cards that changed, and the fixed bars use solid colors with no backdrop blur.
 - **Compact panels:** Settings and System sections fold into tappable rows. The World tab is a full-bleed game stage: the map fills the tab, tapping an item opens its actions (Use, Move, Store, or Come Over), and the rest of the controls live in a slide-up **Menu** with Loft, Items, Shop, and Log tabs. Every feature stays in the UI.
 
@@ -124,7 +124,7 @@
 | `static/` | iPhone-first PWA: `index.html`, `app.js`, `app.css`, `sw.js`, `manifest.webmanifest`, and icons |
 | `deploy/` | `gracie.service` (app unit: runs `server.py`, loads `.env`, memory limits); `gracie-mind.service` (her own heartbeat daemon); `gracie-update.service` and `gracie-update.timer` (GitHub auto-update) |
 | `scripts/` | `gracie-update.sh` (pull, test, back up, restart, roll back), `setup-gracie-update.sh` (one-time Pi installer), `check-pi-sync.sh` (read-only folder, git and file check), `migrate-pi-to-git.sh` (one-shot move from a plain folder to a git clone), `bump_version.py` (keep app and PWA version strings in sync), `import_fabric_skills.py` (starter skill pack), and `sync_lore_rclone.sh` (Google Drive to USB sync and KB reindex) |
-| `tests/test_gracie.py` | Strict regression suite: 146 tests |
+| `tests/test_gracie.py` | Strict regression suite (count grows with new tests) |
 
 ---
 
@@ -180,13 +180,13 @@ This one-time setup installs `gracie-update.timer`, her own `gracie-mind.service
 2. Refuses to run when the repo has local edits or local commits. It only uses `git merge --ff-only`.
 3. Runs the test suite on the new code. If a test fails, it rolls the code back.
 4. Backs up the SQLite database to `~/homelab/gracie-db-backups/` (last 5 copies).
-5. Restarts `gracie-mind.service` (when installed) and `gracie.service`, checks `systemctl is-active` and `/api/health`. If the new code does not start, it rolls back and restarts the old version.
+5. Restarts `gracie-mind.service` (when installed) and `gracie.service`, checks `systemctl is-active` and `/api/version` (falling back to the `.version` field in `/api/health` on older builds). If the new code does not start, it rolls back, restarts the old version, and checks that the old version answers. A server-managed restart starts a detached watchdog before the server re-execs; if the new version does not answer with the expected version, the watchdog restores the previous commit, restarts both services, and records the failure in the update card. The full check runs in about one to two minutes on a Raspberry Pi 5; the service and built-in timeouts are 10 minutes.
 
 Check it with `systemctl list-timers gracie-update.timer` and `journalctl -u gracie-update.service -n 50`.
 
 **No terminal needed after setup:** when the app runs under systemd on a clean `main` checkout, the server also checks GitHub every 3 minutes. If `gracie-update.timer` is missing or inactive, the built-in updater runs the same `scripts/gracie-update.sh` checks and then restarts itself into the new code without sudo. Open **System → Gracie Updates** in the app to see whether updates are on, the last check result, and an **Update now** button. If the card says updates are paused, it shows why (local file changes, a branch other than `main`, or a plain folder instead of a git clone). If the timer is not installed yet, run `bash scripts/gracie-update.sh` once to bring in this release; after that, updates are hands-off.
 
-**Her mind daemon:** `gracie-mind.service` runs `mind_daemon.py`. It keeps her heartbeat and autonomous wakes alive when the app restarts or nobody has the app open. One shared lock makes sure only one heartbeat loop runs. During the first rollout, if the daemon unit is not installed yet, the server keeps a guarded inline fallback so she never goes quiet. Rerun `bash scripts/setup-gracie-update.sh` once after a release adds or changes this unit; the installer also restarts the app so the daemon takes over the heartbeat lock and checks that `/api/health` reports the repo version. If an old server process still answers with an older version, setup stops with an error so a stale process is not left running. The updater makes the same version check, restarts the app if an already-current checkout is served by an older process, and rolls back if a new version is not the one answering. Check it with `systemctl status gracie-mind` and `journalctl -u gracie-mind -n 50`.
+**Her mind daemon:** `gracie-mind.service` runs `mind_daemon.py`. It keeps her heartbeat and autonomous wakes alive when the app restarts or nobody has the app open. One shared lock makes sure only one heartbeat loop runs. During the first rollout, if the daemon unit is not installed yet, the server keeps a guarded inline fallback so she never goes quiet. Rerun `bash scripts/setup-gracie-update.sh` once after a release adds or changes this unit; the installer also restarts the app so the daemon takes over the heartbeat lock and checks that `/api/version` (or `/api/health` `.version` on an older build) reports the repo version. If an old server process still answers with an older version, setup stops with an error so a stale process is not left running. The updater makes the same version check, restarts the app if an already-current checkout is served by an older process or by an old build with no version route, and rolls back if a new version is not the one answering. Set `GRACIE_AUTO_UPDATE=0` in `.env` to pause automatic checks; manual **Update now** still works. Check it with `systemctl status gracie-mind` and `journalctl -u gracie-mind -n 50`.
 
 **Check before you link (read-only):** on the Pi, run:
 ```bash
@@ -195,7 +195,7 @@ bash /tmp/check-pi-sync.sh
 ```
 It prints the app folder (from the `gracie` service), whether that folder is its own git clone, the branch or detached HEAD, the local version, and the list of files that differ from GitHub `main`. It compares with a temporary clean copy in `/tmp` and removes it on exit. It does not edit the app folder, run sudo, or fetch into the app's git repo. Set `GRACIE_CHECK_REF=<branch>` to compare another branch, or pass the app folder as the first argument if detection fails.
 
-**Move a plain folder to a git clone (one shot):** if the check says the app folder is a plain folder (no git), `scripts/migrate-pi-to-git.sh` moves it to a clean clone in `~/homelab/gracie`. It finds the `gracie` or `gabriel` service and its app folder from systemd, clones `main`, runs the tests, stops the service, copies the database (SQLite backup), `.env` and `uploads/`, points the systemd unit at the new folder, checks `/api/health` for the new version, and installs the update timer. If the new app fails to start or fails its health check, it restores the old unit and starts the old app again. The old folder is never changed and stays as the backup. Run it as the app user:
+**Move a plain folder to a git clone (one shot):** if the check says the app folder is a plain folder (no git), `scripts/migrate-pi-to-git.sh` moves it to a clean clone in `~/homelab/gracie`. It finds the `gracie` or `gabriel` service and its app folder from systemd, clones `main`, runs the tests, stops the service, copies the database (SQLite backup), `.env` and `uploads/`, points the systemd unit at the new folder, checks `/api/version` (with `/api/health` fallback) for the new version, and installs the update timer. If the new app fails to start or fails its health check, it restores the old unit and starts the old app again. The old folder is never changed and stays as the backup. Run it as the app user:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ispence2/gracie-pi-agent/main/scripts/migrate-pi-to-git.sh -o /tmp/migrate-pi-to-git.sh
 bash /tmp/migrate-pi-to-git.sh
@@ -253,6 +253,24 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 | `GRACIE_KB_DIR` | `$GRACIE_USB_DIR/files/GracieKB` | Knowledge base upload folder |
 | `GRACIE_SCHEDULES_DIR` | `$GRACIE_USB_DIR/files/Work/schedules` | Saved schedule images |
 | `GRACIE_UPLOAD_TMP` | `$GRACIE_USB_DIR/.upload-tmp` | Temporary folder for chunked uploads |
+| `GRACIE_SOUL_DIR` | `~/gracie-soul` | Soul file versions, backups, and exports |
+
+### Updates
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GRACIE_AUTO_UPDATE` | `1` | Set `0` in `.env` to pause automatic timer and built-in checks. Manual **Update now** still runs |
+| `GRACIE_BRANCH` | `main` | Git branch the updater tracks |
+| `GRACIE_REPO_DIR` | app folder | Repo folder used by the update script |
+| `GRACIE_SERVICE` | `gracie` | App systemd unit name (setup/migrate detect `gabriel` too) |
+| `GRACIE_MIND_SERVICE` | `gracie-mind` | Mind daemon systemd unit name |
+| `GRACIE_UPDATE_TESTS` | `1` | Set `0` to skip tests in `scripts/gracie-update.sh` (not recommended) |
+| `GRACIE_UPDATE_QUIET` | `0` | Set `1` to suppress update error reports from automatic runs |
+| `GRACIE_UPDATE_SCRIPT` | `scripts/gracie-update.sh` | Script path used by `self_update.py` |
+| `GRACIE_UPDATE_STATUS_FILE` | temp file | Optional path for the updater status JSON |
+| `GRACIE_UPDATE_START_DELAY` | `60` | Seconds before the built-in update checker starts |
+| `GRACIE_UPDATE_INTERVAL` | `180` | Seconds between built-in update checks |
+| `GRACIE_UPDATE_VERIFY_SEC` | `90` | Seconds the restart watchdog waits for the new version before rollback |
+| `GRACIE_BACKUP_KEEP` | `5` | Number of database backups kept |
 
 ### Media Downloads
 | Variable | Default | Purpose |
@@ -293,7 +311,7 @@ Set these in `.env` (loaded by the systemd unit) or in the shell. Each `GRACIE_*
 python3 -W error::ResourceWarning tests/test_gracie.py
 ```
 
-- **146 tests** run in under a minute against a temporary SQLite database.
+- **Full test suite** runs against a temporary SQLite database. It takes about one minute on the dev VM and about two minutes on a Raspberry Pi 5.
 - The tests make no network calls and do not need Ollama, Docker, Tailscale, or the USB drive.
 - The suite is strict: `-W error::ResourceWarning` must finish with zero warnings and `OK`.
 - Optional front-end syntax check: `node --check static/app.js && node --check static/sw.js`.

@@ -32,7 +32,12 @@ def init_wake_schema(c):
         ("batch_key", "TEXT NOT NULL DEFAULT ''"),
     ):
         if col not in cols:
-            c.execute(f"ALTER TABLE world_events ADD COLUMN {col} {ddl}")
+            try:
+                c.execute(f"ALTER TABLE world_events ADD COLUMN {col} {ddl}")
+            except Exception as e:
+                # Server and mind daemon can migrate at the same moment.
+                if "duplicate column" not in str(e).lower():
+                    raise
     # Old important events are normal wake-worthy events.
     c.execute("UPDATE world_events SET priority=1 WHERE important=1 AND priority=0")
 
@@ -113,6 +118,9 @@ def record_result(db_fn, name, ok, text, now=None, source="tool"):
     """
     name_s = str(name or "tool")[:60]
     text_s = " ".join(str(text or "").split())[:300]
+    if name_s == "write_journal_entry":
+        # Journal text stays private: never store it in events, timeline rows, or memories.
+        text_s = "Journal updated (text hidden)." if ok else text_s[:120]
     kind = "result" if ok else "error"
     detail = (f"{name_s}: {text_s}" if ok else f"{name_s} failed: {text_s}")[:220]
     batch_key = "" if ok else f"tool_error:{name_s}:{text_s[:60]}"

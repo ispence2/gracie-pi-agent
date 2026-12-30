@@ -608,7 +608,7 @@ class TestGracieV280(unittest.TestCase):
     def test_v422_cheatah_audit_regressions(self):
         import local_guard, server
         # 1. Every key in _TOOL_HINTS must be a real registered tool in server.AGENT_TOOLS
-        registered = {t["function"]["name"] for t in server.AGENT_TOOLS}
+        registered = {t["function"]["name"] for t in server.AGENT_TOOLS + [server.SAVE_SKILL_TOOL]}
         for k in local_guard._TOOL_HINTS:
             self.assertIn(k, registered, f"Unknown tool in _TOOL_HINTS: {k}")
         # 2. prepare_local_messages preserves dynamic tail (memories + verified live data) even when base prompt > 3200 chars
@@ -1787,8 +1787,10 @@ class TestGracieBugfixes(unittest.TestCase):
             self.assertEqual(out["reason"], "no_conversation")
             self.assertFalse(ntfy.called)
             self.assertEqual(int(autonomy.get_state_all(dbf).get("unanswered_proactives", 0) or 0), 0)
+            with dbf() as _c:
+                _c.execute("INSERT INTO conversations(mode, updated_at) VALUES('gabriel', datetime('now','localtime'))")
             with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=RuntimeError("Ollama did not respond")):
-                out2 = autonomy.run_proactive_checkin(dbf, {}, reason="test", force=True)
+                out2 = autonomy.run_proactive_checkin(dbf, {}, reason="test", force=True, ntfy_fn=ntfy)
             self.assertFalse(out2["sent"])
             self.assertEqual(out2["reason"], "llm_error")
 
@@ -5022,6 +5024,10 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
                 f.write(b"backup")
             with server.db() as c:
                 c.execute("DELETE FROM soul_settings WHERE key='last_run_version'")
+            first_note = soul.note_update_if_needed(server.db, "6.12.0", "v6.12.0 — Old release.", backup_dir=backup_dir)
+            self.assertIsNotNone(first_note)
+            self.assertIn("earlier version", first_note["title"])
+            self.assertIn("6.12.0", first_note["title"])
             self.assertIsNone(soul.note_update_if_needed(server.db, "6.12.0", "v6.12.0 — Old release.", backup_dir=backup_dir))
             note = soul.note_update_if_needed(server.db, "6.13.0", "v6.13.0 — The Inner Life. Big release text.", backup_dir=backup_dir)
             self.assertIsNotNone(note)
@@ -5159,6 +5165,519 @@ class FakeRespStub:
         return self
     def __exit__(self, *a):
         return False
+
+
+class TestBackgroundAuditFixes(unittest.TestCase):
+    """Regression tests for the background-systems audit: tools, memory privacy, heartbeat, updates, and streams."""
+
+    def setUp(self):
+        self.td = tempfile.mkdtemp(prefix="gracie-bg-")
+        self.old_db = server.DB_PATH
+        self.old_soul = os.environ.get("GRACIE_SOUL_DIR")
+        os.environ["GRACIE_SOUL_DIR"] = os.path.join(self.td, "soul")
+        server.DB_PATH = os.path.join(self.td, "bg.db")
+        for name in sorted(dir(server)):
+            if name.startswith("init_") and callable(getattr(server, name)):
+                try:
+                    getattr(server, name)()
+                except TypeError:
+                    pass
+        self.settings = dict(server.DEFAULT_SETTINGS)
+        self.settings.update({"autonomy_mode": "auto", "agent_turn_interval_min": 10,
+                              "cloud_daily_cap_usd": 1.0, "dream_hour": 3})
+
+    def tearDown(self):
+        server.DB_PATH = self.old_db
+        if self.old_soul is None:
+            os.environ.pop("GRACIE_SOUL_DIR", None)
+        else:
+            os.environ["GRACIE_SOUL_DIR"] = self.old_soul
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def _vit(self):
+        return {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"}
+
+    def _http_json(self, base, path, method="GET", body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"} if data else {})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode())
+
+    def test_web_search_count_and_ai_summary_text(self):
+        import abilities
+        self.assertEqual(abilities.google_ai_search("", {})["count"], 0)
+        fb = abilities.google_ai_search("q", {}, ddg_fallback_fn=lambda q, n: [{"title": "DDG", "url": "https://e.com", "snippet": "s"}])
+        self.assertEqual(fb["count"], 1)
+        payload = {"candidates": [{"content": {"parts": [{"text": "Fresh grounded answer."}]},
+                                    "groundingMetadata": {"groundingChunks": [{"web": {"uri": "https://x.example", "title": "X"}}],
+                                                          "webSearchQueries": ["q"]}}]}
+        with mock.patch.object(abilities.urllib.request, "urlopen", return_value=FakeRespStub(payload)):
+            g = abilities.google_ai_search("q", {"gemini_api_key": "k"})
+        self.assertEqual(g["count"], 1)
+        self.assertEqual(g["ai_summary"], "Fresh grounded answer.")
+        with mock.patch.object(abilities, "google_ai_search", return_value={"engine": "google_ai_mode", "ai_summary": "Fresh answer.", "search_queries": ["q"], "results": []}):
+            r = server.run_agent_tool("web_search", {"query": "q"}, {}, "q")
+        self.assertTrue(r["ok"])
+        self.assertIn("AI answer", server.tool_summary(r))
+        txt = server.tool_text_for_model(r, {})
+        self.assertIn("AI SUMMARY", txt)
+        self.assertIn("Fresh answer.", txt)
+        self.assertIn("Searches: q", txt)
+        r2 = {"name": "web_search", "ok": True, "data": {"engine": "google_ai_mode", "ai_summary": "S",
+              "results": [{"title": "A", "url": "https://a.example", "snippet": "x"}]}}
+        self.assertIn("1 results", server.tool_summary(r2))
+        self.assertIn("[1] A", server.tool_text_for_model(r2, {}))
+
+    def test_local_pruning_hints_and_preroute_web_search(self):
+        from types import SimpleNamespace
+        tools = server.AGENT_TOOLS + [server.SAVE_SKILL_TOOL]
+        def pruned(text):
+            return {t["function"]["name"] for t in local_guard.prune_tools_for_local(text, tools, max_tools=20)}
+        self.assertIn("kb_search", pruned("search my knowledge base notes for lore"))
+        self.assertIn("kb_read_doc", pruned("read doc full text story bible"))
+        self.assertIn("restart_container", pruned("restart container jellyfin"))
+        self.assertIn("get_containers", pruned("list containers please"))
+        self.assertIn("search_media", pruned("search media for a song"))
+        self.assertIn("download_media", pruned("download this song"))
+        self.assertIn("download_status", pruned("download status job"))
+        self.assertIn("routines", pruned("check routines"))
+        self.assertIn("save_skill", pruned("save this skill playbook"))
+        kb_only = [t for t in tools if t["function"]["name"] == "kb_search"]
+        nsfw_pruned = local_guard.prune_tools_for_local("what do my notes and lore say?", kb_only)
+        self.assertEqual([t["function"]["name"] for t in local_guard.prune_tools_for_local("notes lore", server.nsfw_tools())], ["kb_search"])
+        self.assertTrue(any(t["function"]["name"] == "kb_search" for t in nsfw_pruned))
+        with mock.patch.object(server, "web_search", return_value={"results": [{"title": "Willow", "url": "https://e.example", "snippet": "s"}]}) as ws:
+            blk, ran = local_guard.preroute_local_tools("search for willow creek", {}, None, abilities_mod=SimpleNamespace())
+        self.assertIn("WEB SEARCH", blk)
+        self.assertIn("web_search", ran)
+        ws.assert_called_once()
+        seen = {}
+        def fake_ws(q, settings=None):
+            seen["q"], seen["settings"] = q, settings
+            return {"results": [{"title": "T"}]}
+        blk2, ran2 = local_guard.preroute_local_tools("google for cats", {"x": 1}, None, abilities_mod=SimpleNamespace(), web_search_fn=fake_ws)
+        self.assertIn("web_search", ran2)
+        self.assertEqual(seen["q"], "cats")
+        self.assertEqual(seen["settings"], {"x": 1})
+
+    def test_agent_tools_containers_restart_negation_and_nested_failure(self):
+        import abilities
+        self.assertIn("get_containers", server.AGENT_NAMES)
+        names = {t["function"]["name"] for t in server.AGENT_TOOLS}
+        self.assertIn("get_containers", names)
+        cs = [{"name": "jellyfin", "state": "running", "status": "Up 2 hours", "image": "jellyfin/jellyfin"},
+              {"name": "immich_server", "state": "exited", "status": "Exited (0)", "image": "immich"}]
+        with mock.patch.object(server, "get_containers", return_value=cs):
+            r = server.run_agent_tool("get_containers", {}, {}, "what containers are there?")
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(r["data"]), 2)
+        self.assertIn("jellyfin", server.tool_text_for_model(r, {}))
+        self.assertEqual(server.tool_summary(r), "2 container(s)")
+        fake = {"name": "jellyfin", "seconds": 1, "status": "running"}
+        with mock.patch.object(server, "restart_container", return_value=fake) as rr:
+            for phrase in ("do not restart jellyfin", "please don't restart jellyfin", "never restart jellyfin"):
+                b = server.run_agent_tool("restart_container", {"container": "jellyfin"}, {}, phrase)
+                self.assertFalse(b["ok"], phrase)
+                self.assertTrue(b.get("blocked"), phrase)
+            rr.assert_not_called()
+            good = server.run_agent_tool("restart_container", {"container": "jellyfin"}, {}, "please restart jellyfin")
+            self.assertTrue(good["ok"])
+            rr.assert_called_once_with("jellyfin")
+        with mock.patch.object(abilities, "dispatch_ability", return_value={"ok": False, "error": "boom from ability"}):
+            bad = server.run_agent_tool("manage_lists", {"action": "list"}, {}, "")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error"], "boom from ability")
+
+    def test_memory_dedupe_evidence_embedding_and_api_cleanup(self):
+        import memory_mind
+        m1 = memory_mind.add_semantic_memory(server.db, "Rain helps me focus.", evidence="journal 1")
+        with mock.patch.object(memory_mind, "gemini_embedding", return_value=[0.1, 0.2]):
+            m2 = memory_mind.add_episodic_memory(server.db, "Rain helps me focus.", mem_type="episodic",
+                                                 evidence="chat 2", api_key="k")
+        self.assertEqual(m2["id"], m1["id"])
+        self.assertEqual(m2["mem_type"], "semantic")
+        self.assertIn("journal 1", m2["evidence"])
+        self.assertIn("chat 2", m2["evidence"])
+        self.assertTrue(m2["embedding"])
+        m3 = memory_mind.add_episodic_memory(server.db, "Rain helps me focus.", mem_type="procedural", evidence="dream")
+        self.assertEqual(m3["id"], m1["id"])
+        self.assertEqual(m3["mem_type"], "semantic")
+        r = server.run_agent_tool("memory_save", {"content": "Isaac drinks cafecito in the morning.",
+                                                    "memory_type": "semantic", "evidence": "chat today"}, {}, "remember")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["data"]["evidence"], "chat today")
+        ctx = memory_mind.build_mind_context(server.db, "cafecito morning", compact=False)
+        self.assertIn("evidence: chat today", ctx)
+        self.assertTrue(all("embedding" not in m for m in server.list_memories_db()))
+        server.update_memory(m1["id"], "Rain helps me focus and breathe.")
+        with server.db() as c:
+            row = c.execute("SELECT content, embedding FROM memories WHERE id=?", (m1["id"],)).fetchone()
+        self.assertEqual(row["content"], "Rain helps me focus and breathe.")
+        self.assertEqual(row["embedding"], "")
+
+    def test_privacy_filters_sanitized_journal_and_endpoints(self):
+        import soul, memory_mind, abilities
+        from http.server import ThreadingHTTPServer
+        pub = abilities.dispatch_ability("write_journal_entry",
+            {"title": "Open title", "entry": "OPEN BODY 123", "about": "life"}, {}, server.db)
+        priv = abilities.dispatch_ability("write_journal_entry",
+            {"title": "Hidden title", "entry": "PRIVATE BODY 456", "about": "self", "private": "true"}, {}, server.db)
+        self.assertTrue(priv["entry"]["private"])
+        opened = abilities.dispatch_ability("write_journal_entry", {"action": "privacy", "closed": "false"}, {}, server.db)
+        self.assertFalse(opened["journal_closed"])
+        with self.assertRaises(ValueError):
+            abilities.dispatch_ability("write_journal_entry", {"action": "privacy"}, {}, server.db)
+        p = abilities.dispatch_ability("write_journal_entry",
+            {"action": "privacy", "id": priv["entry"]["id"], "private": "false"}, {}, server.db)
+        self.assertFalse(p["entry"]["private"])
+        abilities.dispatch_ability("write_journal_entry",
+            {"action": "privacy", "id": priv["entry"]["id"], "private": True}, {}, server.db)
+        with server.db() as c:
+            rows = [dict(x) for x in c.execute("SELECT summary FROM tool_audit_log WHERE tool_name='write_journal_entry'").fetchall()]
+        joined = " ".join(str(x.get("summary") or "") for x in rows)
+        self.assertTrue(rows)
+        for secret in ("PRIVATE BODY 456", "Hidden title", "OPEN BODY 123", "Open title"):
+            self.assertNotIn(secret, joined)
+        rj = server.run_agent_tool("write_journal_entry",
+            {"title": "Tool title", "entry": "TOOL BODY 999", "about": "self"}, {}, "write journal")
+        self.assertTrue(rj["ok"])
+        self.assertNotIn("TOOL BODY 999", json.dumps(rj))
+        self.assertNotIn("Tool title", json.dumps(rj))
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            base = "http://127.0.0.1:%d" % srv.server_address[1]
+            mind = self._http_json(base, "/api/mind")
+            aut = self._http_json(base, "/api/autonomy")
+            snap = self._http_json(base, "/api/soul")
+            ab = self._http_json(base, "/api/abilities")
+            blob = json.dumps([mind, aut, snap, ab])
+            for secret in ("PRIVATE BODY 456", "Hidden title"):
+                self.assertNotIn(secret, blob)
+            # Public journal entries show while the journal is open.
+            self.assertIn("OPEN BODY 123", json.dumps(snap))
+            mems = self._http_json(base, "/api/memories")["memories"]
+            self.assertTrue(all("embedding" not in m for m in mems))
+            soul.journal_set_privacy(server.db, closed=True)
+            mind2 = self._http_json(base, "/api/mind")
+            aut2 = self._http_json(base, "/api/autonomy")
+            snap2 = self._http_json(base, "/api/soul")
+            self.assertNotIn("OPEN BODY 123", json.dumps([mind2, aut2, snap2]))
+            self.assertNotIn("TOOL BODY 999", json.dumps([mind2, aut2, snap2]))
+            self.assertEqual(snap2["journal"], [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
+        leg = memory_mind.add_reflection(server.db, "dream", "LEGACY DREAM 789", mood="calm", takeaway="Old")
+        ed = soul.journal_edit(server.db, leg["id"], entry="LEGACY EDITED 790")
+        self.assertEqual(ed["entry"]["body"], "LEGACY EDITED 790")
+        self.assertTrue(soul.journal_remove(server.db, leg["id"])["ok"])
+        soul.apply_soul_change(server.db, "style", "add", "Short warm sentences.", reason="I like them")
+        soul.apply_soul_change(server.db, "quirks", "add", "Hums while brewing.", reason="I do it")
+        self.assertIn("Short warm sentences.", soul.current_soul(server.db)["style"])
+        ctx = soul.build_soul_context(server.db, compact=True)
+        self.assertIn("Style: Short, natural everyday English.", ctx)
+        self.assertIn("Quirks: Hums while brewing.", ctx)
+
+    def test_heartbeat_backoff_event_failure_and_proactive_guards(self):
+        import world_sim, autonomy, wake, soul
+        from datetime import datetime, timedelta
+        vit = self._vit
+        sunday = datetime(2027, 1, 3, 4, 0, 0)
+        self.assertEqual(sunday.weekday(), 6)
+        with server.db() as c:
+            c.execute("INSERT INTO diary_entries(day, summary, mood, created_at) VALUES('2027-01-02','Yesterday was calm','warm','2027-01-02 12:00:00')")
+        world_sim.mark_events_seen(server.db)
+        autonomy.set_state(server.db, "last_dream_day", "2027-01-03")
+        autonomy.set_state(server.db, "last_weekly_review_week", "")
+        autonomy.set_state(server.db, "last_agent_turn_at", "2027-01-03 04:00:00")
+        autonomy.set_state(server.db, "last_proactive_at", "2027-01-03 04:00:00")
+        autonomy.set_state(server.db, "last_user_chat_at", "2027-01-03 04:00:00")
+        calls = []
+        def boom(*a, **k):
+            calls.append(1)
+            raise RuntimeError("llm down")
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=boom):
+            t1 = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, api_key_fn=lambda: "x", now=sunday)
+            t2 = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, api_key_fn=lambda: "x", now=sunday + timedelta(minutes=1))
+        self.assertNotIn("weekly_review", t1["actions"])
+        self.assertNotIn("weekly_review", t2["actions"])
+        self.assertEqual(autonomy.get_state_all(server.db).get("last_weekly_fail_day"), "2027-01-03")
+        self.assertEqual(len(calls), 1)
+        # Dream catches up after dream_hour, fails once, and does not retry every tick.
+        monday = datetime(2027, 1, 4, 4, 30, 0)
+        with server.db() as c:
+            cid = c.execute("INSERT INTO conversations(title, mode, updated_at) VALUES('Dream test','gabriel','2027-01-04 03:30:00')").lastrowid
+            c.execute("INSERT INTO messages(role, content, conversation_id, created_at) VALUES('user','I brewed cafecito', ?, '2027-01-04 03:00:00')", (cid,))
+        autonomy.set_state(server.db, "last_dream_day", "")
+        autonomy.set_state(server.db, "last_dream_fail_day", "")
+        autonomy.set_state(server.db, "last_agent_turn_at", "2027-01-04 04:30:00")
+        autonomy.set_state(server.db, "last_proactive_at", "2027-01-04 04:30:00")
+        autonomy.set_state(server.db, "last_user_chat_at", "2027-01-04 04:30:00")
+        calls2 = []
+        def boom2(*a, **k):
+            calls2.append(1)
+            raise RuntimeError("deep down")
+        with mock.patch.object(autonomy, "call_autonomy_llm", side_effect=boom2):
+            d1 = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, api_key_fn=lambda: "x", now=monday)
+            d2 = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, api_key_fn=lambda: "x", now=monday + timedelta(minutes=1))
+        self.assertNotIn("dream", d1["actions"])
+        self.assertNotIn("dream", d2["actions"])
+        self.assertEqual(autonomy.get_state_all(server.db).get("last_dream_fail_day"), "2027-01-04")
+        self.assertEqual(len(calls2), 1)
+        # A failed event wake records the failure and does not log OK or consume the error wake.
+        tuesday = datetime(2027, 1, 5, 10, 0, 0)
+        world_sim.push_event(server.db, "isaac", "Isaac left a note", 1, now=tuesday, priority=1, source="test")
+        autonomy.set_state(server.db, "sleep_until_event", True)
+        autonomy._clear_wake_sleep(server.db)
+        autonomy.set_state(server.db, "sleep_until_event", True)
+        with mock.patch.object(autonomy, "run_agent_turn", return_value={"ok": False, "error": "model failed"}):
+            evt = autonomy.run_heartbeat_tick(server.db, lambda: self.settings, vit, api_key_fn=lambda: "x", now=tuesday)
+        self.assertNotIn("event_wake", evt["actions"])
+        self.assertIn(autonomy.get_state_all(server.db).get("last_wake_ok"), (0, "0", False, "False"))
+        self.assertFalse(autonomy.get_state_all(server.db).get("last_error_wake_at"))
+        with server.db() as c:
+            decided = [r["decision"] for r in c.execute("SELECT decision FROM autonomy_log WHERE kind='event_wake' ORDER BY id").fetchall()]
+        self.assertIn("ERROR", decided)
+        self.assertNotIn("OK", decided)
+        # Malformed model JSON must not mark pending events seen.
+        world_sim.push_event(server.db, "isaac", "Event that must stay pending", 1, now=tuesday, priority=1, source="test")
+        with mock.patch.object(autonomy, "call_autonomy_llm", return_value=("{}", "mock")), \
+             mock.patch.object(local_guard, "parse_llm_json", return_value={}):
+            autonomy.run_agent_turn(server.db, self.settings, api_key="x", trigger="test")
+        evs = [e.get("detail") or "" for e in wake.pending(server.db, limit=20)]
+        self.assertTrue(any("Event that must stay pending" in x for x in evs), evs)
+        # Paused mode keeps heartbeat, reminders, and alerts alive; a failed push is not marked notified.
+        with server.db() as c:
+            c.execute("INSERT INTO reminders(title, due_at) VALUES('Paused reminder', '2027-01-05 09:55:00')")
+        pushes = []
+        paused_settings = dict(self.settings, autonomy_mode="paused")
+        p1 = autonomy.run_heartbeat_tick(server.db, lambda: paused_settings, vit, ntfy_fn=lambda s, t, m: pushes.append(m) or True, now=tuesday)
+        self.assertEqual(p1["state"], "PAUSED")
+        self.assertEqual(p1["fired_reminders"], 1)
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(autonomy.get_state_all(server.db).get("last_heartbeat_at"), "2027-01-05 10:00:00")
+        with server.db() as c:
+            r1 = c.execute("SELECT notified FROM reminders WHERE title='Paused reminder'").fetchone()
+            c.execute("INSERT INTO reminders(title, due_at) VALUES('Failed push reminder', '2027-01-05 10:01:00')")
+        self.assertEqual(int(r1["notified"]), 1)
+        p2 = autonomy.run_heartbeat_tick(server.db, lambda: paused_settings, vit, ntfy_fn=lambda s, t, m: False, now=tuesday + timedelta(minutes=2))
+        self.assertEqual(p2["fired_reminders"], 0)
+        with server.db() as c:
+            r2b = c.execute("SELECT notified FROM reminders WHERE title='Failed push reminder'").fetchone()
+        self.assertEqual(int(r2b["notified"]), 0)
+        # Hangout force=True still respects paused and sleeping modes, and failures cool down.
+        with server.db() as c:
+            c.execute("INSERT INTO conversations(title, mode) VALUES('Proactive test','gabriel')")
+        with mock.patch.object(autonomy, "call_autonomy_llm") as llm:
+            hp = autonomy.run_proactive_checkin(server.db, paused_settings, reason="hangout_tv", force=True)
+            self.assertEqual((hp["sent"], hp["reason"]), (False, "paused"))
+            llm.assert_not_called()
+        with mock.patch.object(autonomy.life, "get_live_state", return_value={"sleeping": True}), \
+             mock.patch.object(autonomy, "call_autonomy_llm") as llm2:
+            hs = autonomy.run_proactive_checkin(server.db, self.settings, reason="hangout_tv", force=True)
+            self.assertEqual((hs["sent"], hs["reason"]), (False, "asleep"))
+            llm2.assert_not_called()
+        auto = dict(self.settings)
+        autonomy.set_state(server.db, "last_proactive_at", "2020-01-01 00:00:00")
+        autonomy.set_state(server.db, "last_user_chat_at", "2020-01-01 00:00:00")
+        autonomy.set_state(server.db, "last_proactive_attempt_at", "")
+        autonomy.set_state(server.db, "unanswered_proactives", 0)
+        with mock.patch.object(autonomy.life, "get_live_state", return_value={}), \
+             mock.patch.object(autonomy, "call_autonomy_llm", side_effect=RuntimeError("no brain")) as l3:
+            fail = autonomy.run_proactive_checkin(server.db, auto, reason="test", force=False)
+        self.assertEqual(fail["reason"], "llm_error")
+        self.assertEqual(l3.call_count, 1)
+        with mock.patch.object(autonomy.life, "get_live_state", return_value={}), \
+             mock.patch.object(autonomy, "call_autonomy_llm", return_value=("hey", "mock")) as l4:
+            cooled = autonomy.run_proactive_checkin(server.db, auto, reason="test", force=False)
+        self.assertFalse(cooled["sent"])
+        self.assertIn("cooldown", cooled["reason"])
+        self.assertEqual(l4.call_count, 0)
+
+    def test_loft_claim_cues_config_and_wake_parsing(self):
+        import world_sim, autonomy
+        from datetime import datetime, timedelta
+        world_sim.interact(server.db, "cycle_lighting", {"lighting": "cozy"}, actor="isaac")
+        self.assertTrue(world_sim.pending_cues(server.db))
+        claimed = world_sim.claim_cues(server.db, limit=8)
+        self.assertTrue(claimed)
+        self.assertEqual(world_sim.pending_cues(server.db), [])
+        self.assertEqual(world_sim.claim_cues(server.db, limit=8), [])
+        ids = [c["id"] for c in claimed]
+        self.assertEqual(world_sim.finish_cues(server.db, ids, "answered"), len(ids))
+        with server.db() as c:
+            rows = [dict(r) for r in c.execute("SELECT outcome FROM loft_cues WHERE id IN (%s)" % ",".join("?" * len(ids)), ids).fetchall()]
+        self.assertTrue(all(r["outcome"] == "answered" for r in rows))
+        base = datetime(2026, 12, 29, 12, 0, 0)
+        stamp = autonomy.set_next_wake(server.db, minutes="45 minutes", now=base)
+        self.assertEqual(stamp, "2026-12-29 12:45:00")
+        self.assertEqual(autonomy.get_autonomy_config({"dream_hour": 5})["dream_hour"], 5)
+        self.assertEqual(autonomy.get_autonomy_config({"dream_hour": 99})["dream_hour"], 23)
+        self.assertEqual(autonomy.get_autonomy_config({})["dream_hour"], 3)
+        self.assertTrue(all(k in autonomy.get_autonomy_config({}) for k in ("quiet_start", "quiet_end", "free_time_interval_min", "dream_hour")))
+        # Custom autonomy log scrub: wake journal text never lands in timeline or memory copies.
+        with mock.patch.object(autonomy, "call_autonomy_llm", return_value=('{"journal":{"title":"Quiet night","entry":"WAKE JOURNAL SECRET 321","mood":"calm"}}', "mock")):
+            res = autonomy.run_agent_turn(server.db, self.settings, api_key="x", trigger="test")
+        self.assertTrue(res["ok"], res)
+        self.assertNotIn("WAKE JOURNAL SECRET 321", json.dumps(autonomy.get_state_all(server.db), default=str))
+        with server.db() as c:
+            logs = " ".join(str(r[0]) for r in c.execute("SELECT detail FROM autonomy_log ORDER BY id DESC LIMIT 15").fetchall())
+        self.assertNotIn("WAKE JOURNAL SECRET 321", logs)
+
+    def test_update_script_fallback_timeout_and_auto_update_flag(self):
+        import subprocess, self_update
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        class Old(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/version":
+                    body = b'{"error":"not found"}'
+                    self.send_response(404)
+                else:
+                    body = json.dumps({"ok": True, "version": "6.12.0"}).encode()
+                    self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *a):
+                pass
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Old)
+        th = threading.Thread(target=httpd.serve_forever, daemon=True)
+        th.start()
+        try:
+            env = dict(os.environ, REPO_DIR=ROOT, HEALTH_URL="http://127.0.0.1:%d/api/health" % httpd.server_address[1])
+            cmd = ('eval "$(sed -n \'/^live_version() {/,/^}/p\' "$1")"; eval "$(sed -n \'/^healthy() {/,/^}/p\' "$1")"; '
+                   'service_active() { return 0; }; live_version; if healthy 2 "6.12.0"; then echo GOOD; else echo BAD; fi; '
+                   'if healthy 1 "6.13.0"; then echo SHOULD_NOT_MATCH; fi')
+            r = subprocess.run(["bash", "-c", cmd, "_", os.path.join(ROOT, "scripts", "gracie-update.sh")],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.split(), ["6.12.0", "GOOD"])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            th.join(timeout=2)
+        unit = _src(ROOT, "deploy", "gracie-update.service")
+        self.assertIn("TimeoutStartSec=600", unit)
+        self.assertIn("EnvironmentFile=-", unit)
+        upd = _src(ROOT, "scripts", "gracie-update.sh")
+        for needle in ("start_restart_watchdog", "GRACIE_UPDATE_VERIFY_SEC", "GRACIE_AUTO_UPDATE", "rolled back cleanly", "old build or not answering"):
+            self.assertIn(needle, upd)
+        su = _src(ROOT, "self_update.py")
+        self.assertIn("timeout=600", su)
+        self.assertIn("10 minutes", su)
+        sd = {"INVOCATION_ID": "test", "GRACIE_BRANCH": "main"}
+        clean = {"is_git": True, "branch": "main", "dirty": False}
+        self.assertEqual(self_update.auto_decision(clean, {"active": True}, env=sd)[0], "timer")
+        self.assertEqual(self_update.auto_decision(clean, {"active": True}, env=dict(sd, GRACIE_AUTO_UPDATE="0"))[0], "paused")
+        envf = _src(ROOT, ".env.example")
+        for key in ("GRACIE_SOUL_DIR", "GRACIE_AUTO_UPDATE", "GRACIE_BRANCH"):
+            self.assertIn(key, envf)
+        pdt_src = _src(ROOT, "pdt.py")
+        self.assertIn('for cand in ("gracie", "gabriel")', pdt_src)
+
+    def test_fast_health_sse_error_audit_and_media_timeout(self):
+        import media_dl, time as _time
+        from http.server import ThreadingHTTPServer
+        server._TTL_CACHE.clear()
+        seen = {}
+        def fake_ollama(timeout=5):
+            seen["timeout"] = timeout
+            return {"reachable": True, "loaded": []}
+        with mock.patch.object(server, "ollama_status", side_effect=fake_ollama):
+            t0 = _time.monotonic()
+            h = server.health()
+            elapsed = _time.monotonic() - t0
+        self.assertEqual(h["version"], server.VERSION)
+        self.assertLessEqual(seen["timeout"], 1.0)
+        self.assertLess(elapsed, 0.8)
+        # Chat core tools are audited once in chat, and not duplicated by autonomous wakes.
+        with mock.patch.object(server, "get_containers", return_value=[]):
+            server.run_agent_tool("get_containers", {}, {}, "containers")
+            with server.db() as c:
+                n1 = c.execute("SELECT COUNT(*) FROM tool_audit_log WHERE tool_name='get_containers'").fetchone()[0]
+            server.run_agent_tool("get_containers", {}, {}, "containers", autonomous=True)
+            with server.db() as c:
+                n2 = c.execute("SELECT COUNT(*) FROM tool_audit_log WHERE tool_name='get_containers'").fetchone()[0]
+        self.assertEqual(n1, 1)
+        self.assertEqual(n2, 1)
+        # Early respond() setup errors stay inside the SSE stream as an error event.
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with mock.patch.object(server, "respond", side_effect=RuntimeError("setup boom")):
+                req = urllib.request.Request("http://127.0.0.1:%d/api/chat/stream" % srv.server_address[1],
+                                             data=json.dumps({"message": "hi"}).encode(),
+                                             headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    body = resp.read().decode()
+                    self.assertEqual(resp.status, 200)
+            self.assertIn('"type": "error"', body)
+            self.assertIn("setup boom", body)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
+        self.assertIn("settimeout(30)", _src(ROOT, "server.py"))
+        class FakeProc:
+            def __init__(self, *a, **k):
+                self._killed = threading.Event()
+                self.stdout = self._lines()
+                self.returncode = None
+            def _lines(self):
+                self._killed.wait(10)
+                if False:
+                    yield ""
+            def poll(self):
+                return None if not self._killed.is_set() else -9
+            def kill(self):
+                self._killed.set()
+                self.returncode = -9
+            def wait(self, timeout=None):
+                return self.returncode if self.returncode is not None else self.poll()
+        fake = FakeProc()
+        old_sec = media_dl.DOWNLOAD_TIMEOUT_SEC
+        media_dl.DOWNLOAD_TIMEOUT_SEC = 0.2
+        try:
+            with mock.patch.object(media_dl.subprocess, "Popen", return_value=fake), \
+                 mock.patch.object(media_dl, "_update", lambda *a, **k: None):
+                with self.assertRaises(RuntimeError) as cm:
+                    media_dl._download_to(999, "https://example.com/v", "audio", self.td)
+            self.assertIn("timed out", str(cm.exception))
+            self.assertTrue(fake._killed.is_set())
+        finally:
+            media_dl.DOWNLOAD_TIMEOUT_SEC = old_sec
+
+    def test_fresh_db_version_note_and_upgrade_note(self):
+        import soul, sqlite3 as _sq
+        from contextlib import contextmanager
+        p = os.path.join(self.td, "fresh.db")
+        @contextmanager
+        def fdb():
+            c = _sq.connect(p)
+            c.row_factory = _sq.Row
+            try:
+                yield c
+                c.commit()
+            finally:
+                c.close()
+        self.assertIsNone(soul.note_update_if_needed(fdb, "6.12.0"))
+        self.assertIsNone(soul.note_update_if_needed(fdb, "6.12.0"))
+        n = soul.note_update_if_needed(fdb, "6.13.0", backup_dir=os.path.join(self.td, "none"))
+        self.assertIsNotNone(n)
+        self.assertIn("6.12.0", n["title"])
+        import memory_mind
+        memory_mind.add_episodic_memory(server.db, "A lasting fact for the upgrade test.")
+        with server.db() as c:
+            c.execute("DELETE FROM soul_settings WHERE key='last_run_version'")
+        first = soul.note_update_if_needed(server.db, "6.12.0")
+        self.assertIsNotNone(first)
+        self.assertIn("earlier version", first["title"])
 
 
 if __name__ == "__main__":

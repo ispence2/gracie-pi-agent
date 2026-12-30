@@ -586,6 +586,15 @@ def get_live_weather():
     return dict(_WEATHER_CACHE)
 
 
+def _add_col(c, table, col, ddl):
+    """Add a column if missing; safe when two processes migrate at the same moment."""
+    try:
+        c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    except Exception as e:
+        if "duplicate column" not in str(e).lower():
+            raise
+
+
 def init_world_db(db_fn):
     with db_fn() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS world_state(
@@ -688,57 +697,41 @@ def init_world_db(db_fn):
             outcome TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
         )""")
-        # Safe additive migrations for existing v5.0-v5.2 DBs
+        # Safe additive migrations for existing v5.0-v5.2 DBs (race-safe with the mind daemon).
         st_cols = {r[1] for r in c.execute("PRAGMA table_info(world_state)").fetchall()}
-        if "sparks" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN sparks INTEGER NOT NULL DEFAULT 120")
-        if "now_playing" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN now_playing TEXT NOT NULL DEFAULT 'Dark Synth Vinyl'")
-        if "tv_on" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN tv_on INTEGER NOT NULL DEFAULT 0")
-        if "tv_channel" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN tv_channel TEXT NOT NULL DEFAULT 'Ch 1: 90s Cyber Anime'")
-        if "current_book" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN current_book TEXT NOT NULL DEFAULT 'Neuromancer — William Gibson'")
-        if "book_page" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN book_page INTEGER NOT NULL DEFAULT 12")
-        if "computer_app" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN computer_app TEXT NOT NULL DEFAULT 'BlackPi2 Terminal'")
-        if "isaac_present" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN isaac_present INTEGER NOT NULL DEFAULT 0")
-        if "isaac_room" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN isaac_room TEXT NOT NULL DEFAULT 'couch'")
-        if "isaac_x" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN isaac_x REAL NOT NULL DEFAULT 38.0")
-        if "isaac_y" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN isaac_y REAL NOT NULL DEFAULT 68.0")
-        if "hangout_activity" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN hangout_activity TEXT NOT NULL DEFAULT ''")
-        if "gracie_item_id" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN gracie_item_id INTEGER NOT NULL DEFAULT 0")
-        if "gracie_pose" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN gracie_pose TEXT NOT NULL DEFAULT ''")
-        if "isaac_item_id" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN isaac_item_id INTEGER NOT NULL DEFAULT 0")
-        if "isaac_pose" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN isaac_pose TEXT NOT NULL DEFAULT ''")
-        if "furniture_seeded" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN furniture_seeded INTEGER NOT NULL DEFAULT 0")
-        if "arcade_high_score" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN arcade_high_score INTEGER NOT NULL DEFAULT 0")
-        if "inventory_seeded" not in st_cols:
-            c.execute("ALTER TABLE world_state ADD COLUMN inventory_seeded INTEGER NOT NULL DEFAULT 0")
+        for col, ddl in (
+            ("sparks", "INTEGER NOT NULL DEFAULT 120"),
+            ("now_playing", "TEXT NOT NULL DEFAULT 'Dark Synth Vinyl'"),
+            ("tv_on", "INTEGER NOT NULL DEFAULT 0"),
+            ("tv_channel", "TEXT NOT NULL DEFAULT 'Ch 1: 90s Cyber Anime'"),
+            ("current_book", "TEXT NOT NULL DEFAULT 'Neuromancer — William Gibson'"),
+            ("book_page", "INTEGER NOT NULL DEFAULT 12"),
+            ("computer_app", "TEXT NOT NULL DEFAULT 'BlackPi2 Terminal'"),
+            ("isaac_present", "INTEGER NOT NULL DEFAULT 0"),
+            ("isaac_room", "TEXT NOT NULL DEFAULT 'couch'"),
+            ("isaac_x", "REAL NOT NULL DEFAULT 38.0"),
+            ("isaac_y", "REAL NOT NULL DEFAULT 68.0"),
+            ("hangout_activity", "TEXT NOT NULL DEFAULT ''"),
+            ("gracie_item_id", "INTEGER NOT NULL DEFAULT 0"),
+            ("gracie_pose", "TEXT NOT NULL DEFAULT ''"),
+            ("isaac_item_id", "INTEGER NOT NULL DEFAULT 0"),
+            ("isaac_pose", "TEXT NOT NULL DEFAULT ''"),
+            ("furniture_seeded", "INTEGER NOT NULL DEFAULT 0"),
+            ("arcade_high_score", "INTEGER NOT NULL DEFAULT 0"),
+            ("inventory_seeded", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col not in st_cols:
+                _add_col(c, "world_state", col, ddl)
         it_cols = {r[1] for r in c.execute("PRAGMA table_info(world_items)").fetchall()}
-        if "category" not in it_cols:
-            c.execute("ALTER TABLE world_items ADD COLUMN category TEXT NOT NULL DEFAULT 'keepsake'")
-        if "state" not in it_cols:
-            c.execute("ALTER TABLE world_items ADD COLUMN state TEXT NOT NULL DEFAULT 'idle'")
-        if "sprite_key" not in it_cols:
-            c.execute("ALTER TABLE world_items ADD COLUMN sprite_key TEXT NOT NULL DEFAULT ''")
-        if "gx" not in it_cols:
-            c.execute("ALTER TABLE world_items ADD COLUMN gx INTEGER")
-        if "gy" not in it_cols:
-            c.execute("ALTER TABLE world_items ADD COLUMN gy INTEGER")
+        for col, ddl in (
+            ("category", "TEXT NOT NULL DEFAULT 'keepsake'"),
+            ("state", "TEXT NOT NULL DEFAULT 'idle'"),
+            ("sprite_key", "TEXT NOT NULL DEFAULT ''"),
+            ("gx", "INTEGER"),
+            ("gy", "INTEGER"),
+        ):
+            if col not in it_cols:
+                _add_col(c, "world_items", col, ddl)
 
         if not c.execute("SELECT id FROM world_state WHERE id=1").fetchone():
             c.execute("INSERT INTO world_state(id) VALUES(1)")
@@ -867,8 +860,44 @@ def pending_cues(db_fn, limit=8, min_age_sec=0):
     return out[:max(1, int(limit or 8))]
 
 
+def claim_cues(db_fn, limit=8, min_age_sec=0, stale_sec=90):
+    """Atomically claim pending Loft cues so only one worker reacts to each cue.
+
+    Claimed rows get done_at set and outcome='claimed'. finish_cues later writes the real
+    outcome. A claim older than stale_sec is reclaimed so a crash cannot strand a cue.
+    """
+    init_world_db(db_fn)
+    now = datetime.now()
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    stale = (now - timedelta(seconds=int(stale_sec or 90))).strftime("%Y-%m-%d %H:%M:%S")
+    age_cut = (now - timedelta(seconds=int(min_age_sec or 0))).strftime("%Y-%m-%d %H:%M:%S") if min_age_sec else ""
+    want = max(1, int(limit or 8))
+    claimed = []
+    with db_fn() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM loft_cues WHERE done_at='' OR (outcome='claimed' AND done_at != '' AND done_at <= ?) "
+            "ORDER BY id ASC", (stale,)
+        ).fetchall()]
+        for r in rows:
+            if len(claimed) >= want:
+                break
+            if age_cut and str(r.get("created_at") or "") > age_cut:
+                continue
+            cur = c.execute(
+                "UPDATE loft_cues SET done_at=?, outcome='claimed' WHERE id=? AND "
+                "(done_at='' OR (outcome='claimed' AND done_at != '' AND done_at <= ?))",
+                (stamp, r["id"], stale),
+            )
+            if cur.rowcount:
+                row = dict(r)
+                row["done_at"] = stamp
+                row["outcome"] = "claimed"
+                claimed.append(row)
+    return claimed
+
+
 def finish_cues(db_fn, ids, outcome=""):
-    """Mark reaction cues as handled so they are not answered twice."""
+    """Mark reaction cues as handled (including claimed rows) so they are not answered twice."""
     clean = []
     for x in ids or []:
         try:
@@ -879,9 +908,11 @@ def finish_cues(db_fn, ids, outcome=""):
         return 0
     init_world_db(db_fn)
     with db_fn() as c:
-        q = "UPDATE loft_cues SET done_at=datetime('now','localtime'), outcome=? WHERE done_at='' AND id IN (%s)" % ",".join("?" * len(clean))
+        q = ("UPDATE loft_cues SET done_at=datetime('now','localtime'), outcome=? "
+             "WHERE (done_at='' OR outcome='claimed') AND id IN (%s)" % ",".join("?" * len(clean)))
         n = c.execute(q, [str(outcome or "")[:160]] + clean).rowcount
-        c.execute("DELETE FROM loft_cues WHERE done_at != '' AND id NOT IN (SELECT id FROM loft_cues ORDER BY id DESC LIMIT 60)")
+        c.execute("DELETE FROM loft_cues WHERE done_at != '' AND outcome != 'claimed' AND id NOT IN "
+                  "(SELECT id FROM loft_cues ORDER BY id DESC LIMIT 60)")
     return n
 
 

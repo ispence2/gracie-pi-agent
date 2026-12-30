@@ -209,13 +209,24 @@ PY
 )"
 live_version() {
   local url="${VERSION_URL:-${HEALTH_URL%/api/health}/api/version}"
-  python3 - "$url" <<'PY'
+  local health="${HEALTH_URL:-${url%/api/version}/api/health}"
+  python3 - "$url" "$health" <<'PY'
 import json, sys, urllib.request
-try:
-    with urllib.request.urlopen(sys.argv[1], timeout=5) as r:
-        print((json.loads(r.read().decode() or "{}") or {}).get("version") or "")
-except Exception:
-    pass
+url, health = sys.argv[1], sys.argv[2]
+urls = [url]
+if url.endswith("/api/version"):
+    urls.append(url[:-len("/api/version")] + "/api/health")
+if health and health not in urls:
+    urls.append(health)
+for i, u in enumerate(dict.fromkeys(urls)):
+    try:
+        with urllib.request.urlopen(u, timeout=2 if i == 0 else 5) as r:
+            v = (json.loads(r.read().decode() or "{}") or {}).get("version") or ""
+        if v:
+            print(v)
+            break
+    except Exception:
+        continue
 PY
 }
 
@@ -247,7 +258,8 @@ say "restarting $SERVICE so it loads the new code and $MIND_SERVICE takes over t
 sudo "$SYSTEMCTL" restart "$SERVICE" || die "could not restart $SERVICE; check: journalctl -u $SERVICE -n 50"
 
 # Confirm the running process matches this repo. Static files on disk can be new while an old
-# server process still reports an older /api/health version, which leaves the phone in a refresh loop.
+# server process still reports an older version, which leaves the phone in a refresh loop.
+# /api/version is tried first; /api/health (its .version field) is the fallback for older builds.
 if [ -n "$EXPECTED_VERSION" ]; then
   LIVE_VERSION=""
   TRIES=0
@@ -258,11 +270,11 @@ if [ -n "$EXPECTED_VERSION" ]; then
     if [ "$TRIES" -lt 20 ]; then sleep 2; fi
   done
   if [ "$LIVE_VERSION" = "$EXPECTED_VERSION" ]; then
-    say "verified: the running app reports v$LIVE_VERSION ($HEALTH_URL)"
+    say "verified: the running app reports v$LIVE_VERSION ($VERSION_URL, with $HEALTH_URL fallback)"
   elif [ -n "$LIVE_VERSION" ]; then
     die "the running app reports v$LIVE_VERSION but this repo is v$EXPECTED_VERSION. Another service or process is serving $HEALTH_URL. Find it with: systemctl list-units --type=service | grep -Ei 'gracie|gabriel'; ss -ltnp | grep :$PORT. Then rerun with GRACIE_SERVICE=<its service name>."
   else
-    die "could not read a version from $VERSION_URL after 40 seconds. Check: systemctl status $SERVICE; journalctl -u $SERVICE -n 50. If the app uses another host or port, set GRACIE_PORT and GRACIE_HOST in .env."
+    die "could not read a version from $VERSION_URL or $HEALTH_URL after 40 seconds. Check: systemctl status $SERVICE; journalctl -u $SERVICE -n 50. If the app uses another host or port, set GRACIE_PORT and GRACIE_HOST in .env."
   fi
 fi
 

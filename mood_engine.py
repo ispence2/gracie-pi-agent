@@ -34,9 +34,9 @@ MOOD_META = {
 
 # Routine factual/system tools that should gently dampen mood intensity instead of compounding to 100
 ROUTINE_TOOLS = frozenset({
-    "get_vitals", "get_pi_vitals", "get_apps", "get_maid_bot_status", "get_work_schedule",
-    "list_containers", "get_container_logs", "list_files", "browse_usb_files",
-    "list_routines", "download_status",
+    "get_vitals", "get_apps", "get_maid_status", "get_work_schedule", "get_containers",
+    "get_container_logs", "list_files", "list_containers", "kb_search", "kb_read_doc",
+    "kb_save", "routines", "list_routines", "download_status", "search_media",
 })
 
 GRACIE_PRIME = (

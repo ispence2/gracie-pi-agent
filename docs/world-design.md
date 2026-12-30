@@ -432,7 +432,7 @@ Limits: start with one new zone per request, fixed template sizes, and no genera
 
 ### App
 
-- The same eight tabs stay. World gets live updates and the creator screen. Chat gets no new mode; it is still how Isaac talks to her. Mind shows new traits and journal entries from the world.
+- The same tabs stay (Chats, Files, Schedule, System, Gracie's World, Mind, Settings). World gets live updates and the creator screen. Chat gets no new mode; it is still how Isaac talks to her. Mind shows new traits and journal entries from the world.
 - A small creator button in the World tab opens the custom object flow: text box, preview card, approve or edit.
 - The world stays usable on the phone as a live view. Tap controls can come later.
 

@@ -67,6 +67,14 @@ env_value() {
   done
 }
 
+# Automatic runs honor GRACIE_AUTO_UPDATE=0 (environment or .env). Manual "Update now"
+# and the built-in checker run with GRACIE_SELF_RESTART=1 and stay allowed.
+AUTO_UPDATE="${GRACIE_AUTO_UPDATE:-${GABRIEL_AUTO_UPDATE:-$(env_value GRACIE_AUTO_UPDATE GABRIEL_AUTO_UPDATE)}}"
+if [ "${AUTO_UPDATE:-1}" = "0" ] && [ "$SELF_RESTART" != "1" ]; then
+  log "automatic updates are turned off (GRACIE_AUTO_UPDATE=0); skip"
+  exit 0
+fi
+
 PORT="$(env_value GRACIE_PORT GABRIEL_PORT)"; PORT="${PORT:-8888}"
 HOST="$(env_value GRACIE_HOST GABRIEL_HOST)"; HOST="${HOST:-127.0.0.1}"
 if [ "$HOST" = "0.0.0.0" ] || [ "$HOST" = "::" ] || [ "$HOST" = "localhost" ]; then
@@ -99,31 +107,55 @@ PY
 
 live_version() {
   local url="${VERSION_URL:-${HEALTH_URL%/api/health}/api/version}"
-  python3 - "$url" <<'PY'
+  local health="${HEALTH_URL:-${url%/api/version}/api/health}"
+  python3 - "$url" "$health" <<'PY'
 import json, sys, urllib.request
-try:
-    with urllib.request.urlopen(sys.argv[1], timeout=5) as r:
-        print((json.loads(r.read().decode() or "{}") or {}).get("version") or "")
-except Exception:
-    pass
+url, health = sys.argv[1], sys.argv[2]
+urls = [url]
+if url.endswith("/api/version"):
+    urls.append(url[:-len("/api/version")] + "/api/health")
+if health and health not in urls:
+    urls.append(health)
+for i, u in enumerate(dict.fromkeys(urls)):
+    try:
+        with urllib.request.urlopen(u, timeout=2 if i == 0 else 5) as r:
+            v = (json.loads(r.read().decode() or "{}") or {}).get("version") or ""
+        if v:
+            print(v)
+            break
+    except Exception:
+        continue
 PY
 }
 
-# Wait until the service is active and /api/health answers with the repo's version (not an old process).
+# Wait until the service is active and /api/version (or /api/health on older builds)
+# answers with the repo's version (not an old process).
 healthy() {
   local tries="${1:-20}" want="${2:-$EXPECTED_VERSION}" i=0
   local url="${VERSION_URL:-${HEALTH_URL%/api/health}/api/version}"
+  local health="${HEALTH_URL:-${url%/api/version}/api/health}"
   while [ "$i" -lt "$tries" ]; do
-    if service_active && python3 - "$url" "$want" <<'PY'
+    if service_active && python3 - "$url" "$want" "$health" <<'PY'
 import json, sys, urllib.request
-try:
-    with urllib.request.urlopen(sys.argv[1], timeout=5) as r:
-        if r.status != 200:
-            sys.exit(1)
-        body = json.loads(r.read().decode() or "{}")
-except Exception:
+url, want = sys.argv[1], sys.argv[2]
+health = sys.argv[3] if len(sys.argv) > 3 else ""
+urls = [url]
+if url.endswith("/api/version"):
+    urls.append(url[:-len("/api/version")] + "/api/health")
+if health and health not in urls:
+    urls.append(health)
+body = None
+for i, u in enumerate(dict.fromkeys(urls)):
+    try:
+        with urllib.request.urlopen(u, timeout=2 if i == 0 else 5) as r:
+            if r.status != 200:
+                continue
+            body = json.loads(r.read().decode() or "{}")
+        break
+    except Exception:
+        continue
+if body is None:
     sys.exit(1)
-want = sys.argv[2]
 sys.exit(0 if (not want or (isinstance(body, dict) and body.get("version") == want)) else 1)
 PY
     then
@@ -137,7 +169,120 @@ PY
 
 rollback() {
   log "rolling back code to $(git rev-parse --short "$1")"
-  git reset --hard --quiet "$1" || log "rollback failed; check $REPO_DIR"
+  if ! git reset --hard --quiet "$1"; then
+    log "ERROR: rollback failed; check $REPO_DIR"
+    return 1
+  fi
+}
+
+# After a server-managed restart, watch the live version from outside the server process.
+# If the new code does not answer with the expected version, restore the previous commit,
+# restart her mind and app services, and record the result. Keeps the update lock (fd 9) so
+# the timer does not start a second update while this check runs.
+start_restart_watchdog() {
+  local before="$1" want="$2" old_ver="$3" mode="${4:-update}"
+  local wd
+  wd="$(mktemp "${TMPDIR:-/tmp}/gracie-update-watchdog.XXXXXX.py")" || return 1
+  cat > "$wd" <<'PY'
+import json, os, subprocess, sys, time, urllib.request
+repo, before, want, ver_url, health_url, mode, status_file, systemctl, service, mind_service, mind_installed, old_ver = sys.argv[1:13]
+try:
+    verify_sec = max(10, int(os.environ.get("GRACIE_UPDATE_VERIFY_SEC", "90") or 90))
+except ValueError:
+    verify_sec = 90
+
+def read_version():
+    urls = [ver_url]
+    if ver_url.endswith("/api/version"):
+        urls.append(ver_url[:-len("/api/version")] + "/api/health")
+    if health_url and health_url not in urls:
+        urls.append(health_url)
+    for i, u in enumerate(dict.fromkeys(urls)):
+        try:
+            with urllib.request.urlopen(u, timeout=2 if i == 0 else 5) as r:
+                if r.status != 200:
+                    continue
+                v = (json.loads(r.read().decode() or "{}") or {}).get("version") or ""
+            if v:
+                return v
+        except Exception:
+            continue
+    return ""
+
+def write_state(result, err=""):
+    if not status_file:
+        return
+    try:
+        tmp = status_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"last_check": time.time(), "last_result": result, "last_error": err}, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, status_file)
+    except Exception:
+        pass
+
+def restart_unit(unit):
+    cmd = [systemctl, "restart", unit]
+    if os.geteuid() != 0:
+        cmd = ["sudo", "-n"] + cmd
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        return p.returncode == 0
+    except Exception:
+        return False
+
+time.sleep(1.5)
+deadline = time.time() + verify_sec
+seen = ""
+while time.time() < deadline:
+    seen = read_version() or seen
+    if seen == want:
+        if mode == "update":
+            write_state("Updated to v%s." % want)
+        else:
+            write_state("Restarted Gracie; now serving v%s." % want)
+        sys.exit(0)
+    time.sleep(2)
+
+changed = False
+try:
+    head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip()
+    changed = bool(head and before and head != before)
+    if changed:
+        rb = subprocess.run(["git", "-C", repo, "reset", "--hard", "--quiet", before], capture_output=True, text=True, timeout=30)
+        if rb.returncode != 0:
+            write_state("Update failed", "new version v%s did not answer and rollback failed: %s" % (want, (rb.stderr or "").strip()[:160]))
+            sys.exit(1)
+except Exception as e:
+    write_state("Update failed", "rollback error: %s" % str(e)[:160])
+    sys.exit(1)
+
+if mind_installed == "1":
+    restart_unit(mind_service)
+restart_unit(service)
+
+deadline2 = time.time() + 45
+recovered = False
+while time.time() < deadline2:
+    v = read_version()
+    if v and (not old_ver or v == old_ver):
+        recovered = True
+        break
+    time.sleep(2)
+
+if recovered:
+    write_state("Update failed", "new version v%s never became healthy; rolled back to v%s" % (want, old_ver or "previous"))
+else:
+    write_state("Update failed", "new version v%s never became healthy; rollback ran but the old version did not answer (last seen: %s). Check: journalctl -u %s -n 80" % (want, seen or "no response", service))
+sys.exit(1)
+PY
+  chmod 700 "$wd" 2>/dev/null || true
+  if command -v setsid >/dev/null 2>&1; then
+    setsid python3 "$wd" "$REPO_DIR" "$before" "$want" "$VERSION_URL" "$HEALTH_URL" "$mode" "${GRACIE_UPDATE_STATUS_FILE:-}" "$SYSTEMCTL" "$SERVICE" "$MIND_SERVICE" "${MIND_INSTALLED:-0}" "$old_ver" >/dev/null 2>&1 &
+  else
+    nohup python3 "$wd" "$REPO_DIR" "$before" "$want" "$VERSION_URL" "$HEALTH_URL" "$mode" "${GRACIE_UPDATE_STATUS_FILE:-}" "$SYSTEMCTL" "$SERVICE" "$MIND_SERVICE" "${MIND_INSTALLED:-0}" "$old_ver" >/dev/null 2>&1 &
+  fi
+  return 0
 }
 
 # Back up the live SQLite database with the online backup API (WAL-safe).
@@ -182,16 +327,21 @@ if [ "$BEFORE" = "$REMOTE" ]; then
   # The code can be current while an old server process is still answering. In that case
   # restart the app once so /api/health reports the same version as this checkout.
   LIVE_VERSION="$(live_version)"
-  if [ -n "$EXPECTED_VERSION" ] && [ -n "$LIVE_VERSION" ] && [ "$LIVE_VERSION" != "$EXPECTED_VERSION" ]; then
-    log "code is up to date ($(git rev-parse --short "$BEFORE")) but the running app reports v$LIVE_VERSION, expected v$EXPECTED_VERSION; restarting $SERVICE"
+  if [ -n "$EXPECTED_VERSION" ] && [ "$LIVE_VERSION" != "$EXPECTED_VERSION" ]; then
     MIND_INSTALLED=0
     if mind_unit_loaded; then
       MIND_INSTALLED=1
+    fi
+    if [ -n "$LIVE_VERSION" ]; then
+      log "code is up to date ($(git rev-parse --short "$BEFORE")) but the running app reports v$LIVE_VERSION, expected v$EXPECTED_VERSION; restarting $SERVICE"
+    else
+      log "code is up to date ($(git rev-parse --short "$BEFORE")) but the running app did not report a version at $VERSION_URL (old build or not answering), expected v$EXPECTED_VERSION; restarting $SERVICE"
     fi
     if [ "$SELF_RESTART" = "1" ]; then
       if [ "$MIND_INSTALLED" = "1" ]; then
         restart_mind || fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
       fi
+      start_restart_watchdog "$BEFORE" "$EXPECTED_VERSION" "$EXPECTED_VERSION" "stale" || log "warning: could not start restart watchdog"
       log "stale app restart handed to running server; expected v$EXPECTED_VERSION"
       exit 10
     fi
@@ -200,7 +350,7 @@ if [ "$BEFORE" = "$REMOTE" ]; then
     fi
     restart_service || fail "could not restart $SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
     if ! healthy 20 "$EXPECTED_VERSION"; then
-      report_error "stale running app did not restart cleanly: expected v$EXPECTED_VERSION at $HEALTH_URL"
+      report_error "stale running app did not restart cleanly: expected v$EXPECTED_VERSION at $VERSION_URL"
       fail "running app still does not report v$EXPECTED_VERSION"
     fi
     if [ "$MIND_INSTALLED" = "1" ] && ! mind_active; then
@@ -225,7 +375,7 @@ if [ "$RUN_TESTS" = "1" ]; then
     tail -n 25 "$TEST_LOG" >&2 || true
     report_error "tests failed on update: $(tail -n 3 "$TEST_LOG" | tr '\n' ' ' | cut -c1-300)"
     rm -f "$TEST_LOG"
-    rollback "$BEFORE"
+    rollback "$BEFORE" || fail "tests failed; rollback failed, check $REPO_DIR"
     fail "tests failed; rolled back"
   fi
   rm -f "$TEST_LOG"
@@ -234,7 +384,7 @@ fi
 
 # 3) Database backup.
 if ! backup_db; then
-  rollback "$BEFORE"
+  rollback "$BEFORE" || fail "database backup failed; rollback failed, check $REPO_DIR"
   fail "database backup failed; rolled back and did not restart"
 fi
 
@@ -247,44 +397,62 @@ if mind_unit_loaded; then MIND_INSTALLED=1; fi
 if [ "$SELF_RESTART" = "1" ]; then
   if [ "$MIND_INSTALLED" = "1" ]; then
     if ! restart_mind; then
-      rollback "$BEFORE"
+      rollback "$BEFORE" || fail "could not restart $MIND_SERVICE and rollback failed, check $REPO_DIR"
       fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
     fi
   else
     log "$MIND_SERVICE is not installed yet; $SERVICE inline fallback will cover until setup runs"
   fi
+  start_restart_watchdog "$BEFORE" "$EXPECTED_VERSION" "" "update" || log "warning: could not start restart watchdog"
   log "update prepared; asking running server to restart into v$EXPECTED_VERSION"
   exit 10
 fi
 if [ "$MIND_INSTALLED" = "1" ]; then
   if ! restart_mind; then
-    rollback "$BEFORE"
+    rollback "$BEFORE" || fail "could not restart $MIND_SERVICE and rollback failed, check $REPO_DIR"
     fail "could not restart $MIND_SERVICE (is the sudo rule installed? rerun scripts/setup-gracie-update.sh)"
   fi
 else
   log "$MIND_SERVICE is not installed yet; $SERVICE inline fallback will cover until setup runs"
 fi
 if ! restart_service; then
-  rollback "$BEFORE"
-  if [ "$MIND_INSTALLED" = "1" ]; then restart_mind || true; fi
+  rollback "$BEFORE" || fail "could not restart $SERVICE and rollback failed, check $REPO_DIR"
+  if [ "$MIND_INSTALLED" = "1" ]; then restart_mind || log "ERROR: could not restart $MIND_SERVICE after rollback"; fi
   fail "could not restart $SERVICE (is the sudo rule installed?)"
 fi
 if ! healthy 20; then
   log "$SERVICE is not healthy after restart (expected version ${EXPECTED_VERSION:-unknown} at $VERSION_URL)"
   report_error "new version did not start: $SERVICE not healthy after restart (expected v${EXPECTED_VERSION:-unknown})"
-  rollback "$BEFORE"
-  EXPECTED_VERSION="$(expected_version)"
-  if [ "$MIND_INSTALLED" = "1" ]; then restart_mind || true; fi
-  restart_service || true
-  healthy 10 || log "service is still unhealthy after rollback; check: journalctl -u $SERVICE -n 80"
+  rollback "$BEFORE" || fail "new version did not start and rollback failed, check $REPO_DIR"
+  OLD_VERSION="$(expected_version)"
+  ROLLBACK_OK=1
+  if [ "$MIND_INSTALLED" = "1" ]; then
+    restart_mind || { log "ERROR: could not restart $MIND_SERVICE after rollback (is the sudo rule installed?)"; ROLLBACK_OK=0; }
+  fi
+  restart_service || { log "ERROR: could not restart $SERVICE after rollback (is the sudo rule installed?)"; ROLLBACK_OK=0; }
+  if [ "$ROLLBACK_OK" = "1" ] && healthy 10 "$OLD_VERSION"; then
+    log "rolled back cleanly; $SERVICE is serving v$OLD_VERSION"
+  else
+    log "ERROR: rollback did not verify v$OLD_VERSION; check: journalctl -u $SERVICE -n 80"
+    report_error "rollback did not verify old version v$OLD_VERSION after failed update"
+    fail "new version did not start; rolled back but old version is not healthy"
+  fi
   fail "new version did not start; rolled back"
 fi
 if [ "$MIND_INSTALLED" = "1" ] && ! mind_active; then
   log "$MIND_SERVICE is not active after restart"
   report_error "new version did not keep $MIND_SERVICE active"
-  rollback "$BEFORE"
-  restart_mind || true
-  restart_service || true
+  rollback "$BEFORE" || fail "$MIND_SERVICE is not active and rollback failed, check $REPO_DIR"
+  OLD_VERSION="$(expected_version)"
+  ROLLBACK_OK=1
+  restart_mind || { log "ERROR: could not restart $MIND_SERVICE after rollback"; ROLLBACK_OK=0; }
+  restart_service || { log "ERROR: could not restart $SERVICE after rollback"; ROLLBACK_OK=0; }
+  if [ "$ROLLBACK_OK" = "1" ] && mind_active && healthy 10 "$OLD_VERSION"; then
+    log "rolled back cleanly; $SERVICE and $MIND_SERVICE are active on v$OLD_VERSION"
+  else
+    log "ERROR: rollback did not verify v$OLD_VERSION or $MIND_SERVICE; check both services"
+    report_error "rollback did not verify old version v$OLD_VERSION after failed update"
+  fi
   fail "$MIND_SERVICE is not active; rolled back"
 fi
 

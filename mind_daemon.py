@@ -78,10 +78,13 @@ def main(argv=None):
             print("[mind] heartbeat lock is busy; another loop is running", flush=True)
             return 3
     else:
+        last_wait_log = 0.0
         while lock_fd is None and not _STOP:
             lock_fd = acquire_lock(args.lock_file)
             if lock_fd is None:
-                print("[mind] waiting for heartbeat lock (inline fallback is active)", flush=True)
+                if time.time() - last_wait_log >= 300.0:
+                    print("[mind] waiting for heartbeat lock (inline fallback is active)", flush=True)
+                    last_wait_log = time.time()
                 waited = 0.0
                 while waited < 5.0 and not _STOP:
                     time.sleep(0.5)

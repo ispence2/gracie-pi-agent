@@ -158,7 +158,21 @@ def _tail(path, max_bytes=64000):
 
 
 def default_units():
-    app = "gracie" if os.path.exists("/etc/systemd/system/gracie.service") else "gabriel"
+    """Pick the app unit that is really running, not just whichever unit file exists."""
+    app = ""
+    for cand in ("gracie", "gabriel"):
+        rc, _out, _err = _default_run(["systemctl", "is-active", "--quiet", cand], 2)
+        if rc == 0:
+            app = cand
+            break
+    if not app:
+        for cand in ("gracie", "gabriel"):
+            rc, out, _err = _default_run(["systemctl", "show", "-p", "LoadState", "--value", cand], 2)
+            if rc == 0 and out.strip() == "loaded":
+                app = cand
+                break
+    if not app:
+        app = "gracie" if os.path.exists("/etc/systemd/system/gracie.service") else "gabriel"
     return [app, "gracie-mind", "gracie-update", "maid-bot"]
 
 
@@ -280,16 +294,24 @@ def _scan_lines(lines, area, unit, max_findings=8):
 def collect_app_journals(run, units, log_dir="/var/log"):
     """Read service logs for her app, mind daemon, updater, and Maid Bot."""
     findings, coverage, failed = [], [], []
-    ok_units = []
+    ok_units, empty_units = [], []
     for unit in units:
         rc, out, err = run(["journalctl", "-u", unit, "-n", "200", "--no-pager", "-o", "short-iso"], 6)
         if rc != 0:
             failed.append("%s: %s" % (unit, _clean(err or out or ("rc=%d" % rc), 60)))
             continue
+        lines = out.splitlines()
+        if not any(ln.strip() and "-- No entries --" not in ln for ln in lines):
+            # journalctl exits 0 with "-- No entries --" for a missing or silent unit;
+            # do not report that as readable app logs.
+            empty_units.append(unit)
+            continue
         ok_units.append(unit)
-        findings += _scan_lines(out.splitlines(), "app", unit, max_findings=6)
+        findings += _scan_lines(lines, "app", unit, max_findings=6)
     if ok_units:
         note = "units: " + ", ".join(ok_units)
+        if empty_units:
+            note += "; no entries: " + ", ".join(empty_units)
         if failed:
             note += "; skipped: " + "; ".join(failed)[:160]
         coverage.append(_cov("app_journal", "app", True, note))
@@ -309,8 +331,8 @@ def collect_app_journals(run, units, log_dir="/var/log"):
         coverage.append(_cov("app_journal", "app", True,
                              "journalctl unavailable (%s); read %s" % ("; ".join(failed)[:80], ", ".join(files_read))))
     else:
-        note = "; ".join(failed)[:120] if failed else "no readable log source"
-        coverage.append(_cov("app_journal", "app", False, "journalctl failed (%s) and no fallback log file was readable" % note))
+        note = "; ".join(failed)[:120] if failed else ("no log entries for: " + ", ".join(empty_units)[:120] if empty_units else "no readable log source")
+        coverage.append(_cov("app_journal", "app", False, "journalctl gave no usable output (%s) and no fallback log file was readable" % note))
     return findings, coverage
 
 

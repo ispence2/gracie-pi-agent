@@ -721,6 +721,9 @@ def _worker():
             time.sleep(5)
 
 
+DOWNLOAD_TIMEOUT_SEC = 3600
+
+
 def _download_to(jid, url, kind, folder):
     if kind == "audio":
         args = _ytdlp_base() + ["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0",
@@ -736,19 +739,63 @@ def _download_to(jid, url, kind, folder):
     with _procs_lock:
         _procs[jid] = p
     tail, last = [], 0
+    done = threading.Event()
+
+    def _reader():
+        nonlocal last
+        try:
+            for line in p.stdout:
+                line = line.rstrip()
+                tail.append(line)
+                if len(tail) > 15:
+                    del tail[:-15]
+                m = re.search(r"\[download\]\s+([\d.]+)%", line)
+                if m and time.time() - last > 1:
+                    last = time.time()
+                    try:
+                        _update(jid, progress_pct=round(min(float(m.group(1)), 100) * 0.9, 1))
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            done.set()
+
+    reader = threading.Thread(target=_reader, name="gracie-media-dl-%s" % jid, daemon=True)
+    reader.start()
+    deadline = time.time() + DOWNLOAD_TIMEOUT_SEC
+    timed_out = False
     try:
-        for line in p.stdout:
-            line = line.rstrip()
-            tail.append(line)
-            tail = tail[-15:]
-            m = re.search(r"\[download\]\s+([\d.]+)%", line)
-            if m and time.time() - last > 1:
-                last = time.time()
-                _update(jid, progress_pct=round(min(float(m.group(1)), 100) * 0.9, 1))
-        rc = p.wait(timeout=3600)
+        # Never block forever on a hung yt-dlp pipe: wait on the reader with a deadline and kill the child.
+        while not done.wait(timeout=1.0):
+            if p.poll() is not None and done.wait(timeout=2.0):
+                break
+            if time.time() > deadline:
+                timed_out = True
+                try:
+                    p.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+        try:
+            rc = p.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            try:
+                p.kill()
+                rc = p.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                rc = -9
     finally:
         with _procs_lock:
             _procs.pop(jid, None)
+        if p.poll() is None:
+            try:
+                p.kill()
+                p.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+    if timed_out:
+        raise RuntimeError("download timed out after %d minutes" % max(1, int(DOWNLOAD_TIMEOUT_SEC // 60)))
     if rc != 0:
         errs = [l for l in tail if "ERROR" in l] or tail[-2:]
         raise RuntimeError("download failed: " + " | ".join(errs)[:300])

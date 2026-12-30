@@ -492,15 +492,41 @@
     }, { passive: true });
     $("#jumpBtn").addEventListener("click", function () { stick = true; state.newWhileAway = false; autoScrollUntil = 0; s.scrollTop = s.scrollHeight; updateJump(); });
   })();
+  function safeToolArgs(name, a) {
+    if (!a || typeof a !== "object") return a;
+    if (name === "write_journal_entry") {
+      var out = {}, keep = ["action", "id", "about", "mood", "private", "closed"];
+      keep.forEach(function (k) { if (Object.prototype.hasOwnProperty.call(a, k)) out[k] = a[k]; });
+      out.text = "[journal text hidden]";
+      return out;
+    }
+    if (name === "evolve_soul_file") {
+      var so = {}, sk = ["action", "section", "index"];
+      sk.forEach(function (k) { if (Object.prototype.hasOwnProperty.call(a, k)) so[k] = a[k]; });
+      if (a.item !== undefined || a.text !== undefined || a.reason !== undefined) so.text = "[soul text hidden]";
+      return so;
+    }
+    return a;
+  }
+  function safeToolData(name, data) {
+    if (name === "write_journal_entry" && data && typeof data === "object" && data.entry && typeof data.entry === "object") {
+      var copy = {}; Object.keys(data).forEach(function (k) { copy[k] = data[k]; });
+      var ent = {}; Object.keys(data.entry).forEach(function (k) { if (k !== "body" && k !== "title") ent[k] = data.entry[k]; });
+      ent.text = "[journal text hidden]"; copy.entry = ent; return copy;
+    }
+    return data;
+  }
   function toolCard(t, running) {
     var d = document.createElement("details");
     d.className = "tool";
     var cls = running ? "run" : t.ok ? "" : "err";
-    var args = t.args && Object.keys(t.args).length ? " " + esc(JSON.stringify(t.args)) : "";
+    var safeArgs = safeToolArgs(t.name, t.args);
+    var args = safeArgs && Object.keys(safeArgs).length ? " " + esc(JSON.stringify(safeArgs)) : "";
+    var shownData = safeToolData(t.name, t.ok ? t.data : { error: t.error });
     d.innerHTML = '<summary><span class="tstate ' + cls + '"></span><span class="tname">' + esc(t.name) + "</span>" +
       '<span class="muted small tsum">' + (running ? "running…" : t.ok ? esc(t.summary && t.summary.length < 60 ? t.summary : (t.short || "live data")) : (t.blocked ? "blocked" : "failed")) + "</span>" +
       '<svg class="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></summary><pre>' +
-      (running ? "" : esc((args ? "args:" + args + "\n\n" : "") + JSON.stringify(t.ok ? t.data : { error: t.error }, null, 2))) + "</pre>";
+      (running ? "" : esc((args ? "args:" + args + "\n\n" : "") + JSON.stringify(shownData, null, 2))) + "</pre>";
     return d;
   }
   function addMessage(m) {
@@ -5021,7 +5047,7 @@
         var sfParts = [];
         if (sf.origin) sfParts.push('<div style="font-size:13.5px;line-height:1.5;padding:7px 0;border-top:1px solid rgba(255,255,255,.06)"><strong style="color:#c4b5fd">Origin</strong><div style="margin-top:3px">' + esc(sf.origin) + '</div></div>');
         if (sf.voice) sfParts.push('<div style="font-size:13px;line-height:1.45;padding:7px 0;border-top:1px solid rgba(255,255,255,.06)"><strong style="color:#c4b5fd">Voice</strong><div style="margin-top:3px">' + esc(sf.voice) + '</div></div>');
-        [["values", "Values"], ["key_traits", "Key Traits"], ["commitments", "Commitments"], ["relationships", "Relationships"], ["boundaries", "Boundaries"], ["chapters", "Chapters"], ["core_memories", "Core Memories"], ["tastes", "Tastes"], ["dreams", "Dreams"], ["quirks", "Quirks"]].forEach(function (pair) {
+        [["values", "Values"], ["style", "Style"], ["key_traits", "Key Traits"], ["commitments", "Commitments"], ["relationships", "Relationships"], ["boundaries", "Boundaries"], ["chapters", "Chapters"], ["core_memories", "Core Memories"], ["tastes", "Tastes"], ["dreams", "Dreams"], ["quirks", "Quirks"]].forEach(function (pair) {
           var arr = sf[pair[0]] || [];
           if (!arr.length) return;
           sfParts.push('<div style="font-size:13px;line-height:1.45;padding:7px 0;border-top:1px solid rgba(255,255,255,.06)"><strong style="color:#c4b5fd">' + pair[1] + '</strong><div class="muted" style="margin-top:3px">' + arr.map(function (x) { return '· ' + esc(x); }).join('<br>') + '</div></div>');
