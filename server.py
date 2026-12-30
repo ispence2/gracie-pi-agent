@@ -7074,20 +7074,21 @@ class Handler(BaseHTTPRequestHandler):
         use_gz = gzd is not None and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         if use_gz:
             data = gzd
-        versioned = "v=" in (urlparse(self.path).query or "")
         etag = '"%x-%x%s"' % (st.st_mtime_ns, st.st_size, "-gz" if use_gz else "")
         if name == "sw.js":
             cc = "no-cache"
         elif ext in (".html", ".webmanifest"):
             cc = "no-cache"
         elif ext in (".js", ".css"):
-            cc = "public, max-age=86400" if versioned else "no-cache"
+            # Always revalidate scripts and styles (ETag/304), so UI changes show up
+            # after an update without a version bump.
+            cc = "no-cache"
         else:
             cc = "public, max-age=86400"
         if (self.headers.get("If-None-Match") or "").strip() == etag:
             self.send_response(304)
             self.send_header("ETag", etag)
-            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate" if name in ("index.html", "sw.js", "manifest.webmanifest") else "private, max-age=3600")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate" if name in ("index.html", "sw.js", "manifest.webmanifest") else cc)
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")

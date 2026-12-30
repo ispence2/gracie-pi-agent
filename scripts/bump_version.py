@@ -5,10 +5,12 @@ Usage:
   python3 scripts/bump_version.py --check    # exit 1 if any copy differs
   python3 scripts/bump_version.py 6.3.0      # write the new version everywhere
 
-The PWA only fetches new JavaScript and CSS when the ?v= value changes, so all
-of these places must carry the same version: server.py, README.md, static/app.js,
-static/sw.js, and static/index.html. README.md's top release line is also the
-one source for the update text on Gracie's Loft board and in her prompt.
+The server sends JavaScript and CSS with Cache-Control: no-cache, so the browser
+revalidates them (ETag/304) on each load and UI changes show up after an update
+without a version bump. Keep the version in sync in all of these places anyway:
+server.py, README.md, static/app.js, static/sw.js, and static/index.html.
+README.md's top release line is also the one source for the update text on
+Gracie's Loft board and in her prompt.
 """
 import os
 import re
