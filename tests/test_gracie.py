@@ -5229,6 +5229,41 @@ class TestBackgroundAuditFixes(unittest.TestCase):
         self.assertIn("1 results", server.tool_summary(r2))
         self.assertIn("[1] A", server.tool_text_for_model(r2, {}))
 
+    def test_run_python_permission_gate_all_paths(self):
+        import abilities
+        self.assertIn("run_python", server.PERMS)
+        self.assertTrue(server.DEFAULT_SETTINGS.get("perm_run_python"))
+        self.assertEqual(server.AGENT_PERM.get("run_python"), "run_python")
+        fake = {"returncode": 0, "stdout": "42\n", "stderr": ""}
+        with mock.patch.object(abilities, "run_python_sandbox", return_value=fake) as sandbox:
+            off = {"perm_run_python": False}
+            for autonomous in (False, True):
+                blocked = server.run_agent_tool("run_python", {"code": "print(42)"}, off,
+                                                "run python", autonomous=autonomous)
+                self.assertFalse(blocked["ok"])
+                self.assertTrue(blocked.get("blocked"))
+                self.assertIn("run_python", blocked.get("error", ""))
+            direct = abilities.dispatch_ability("run_python", {"code": "print(42)"}, off, server.db)
+            self.assertFalse(direct["ok"])
+            self.assertTrue(direct.get("blocked"))
+            self.assertIn("run_python", direct.get("error", ""))
+            sandbox.assert_not_called()
+            good = server.run_agent_tool("run_python", {"code": "print(6 * 7)"},
+                                         {"perm_run_python": True}, "calculate 6 * 7")
+            self.assertTrue(good["ok"])
+            self.assertEqual(good["data"]["stdout"].strip(), "42")
+            # Missing key keeps the default behavior for headless/older settings.
+            d2 = abilities.dispatch_ability("run_python", {"code": "print(6 * 7)"}, {}, server.db)
+            self.assertEqual(d2["stdout"].strip(), "42")
+            self.assertEqual(sandbox.call_count, 2)
+            server.save_settings({"perm_run_python": False})
+            live = server.run_agent_tool("run_python", {"code": "print(1)"}, server.get_settings(), "python")
+            self.assertFalse(live["ok"])
+            self.assertTrue(live.get("blocked"))
+            server.save_settings({"perm_run_python": True})
+            self.assertTrue(server.run_agent_tool("run_python", {"code": "print(1)"},
+                                                 server.get_settings(), "python")["ok"])
+
     def test_local_pruning_hints_and_preroute_web_search(self):
         from types import SimpleNamespace
         tools = server.AGENT_TOOLS + [server.SAVE_SKILL_TOOL]

@@ -1292,7 +1292,7 @@
   });
 
   // ---------- settings
-  var PERM_LABEL = { pi_vitals: "Pi vitals", docker_inspect: "Docker status & logs", docker_restart: "Docker restarts", usb_and_maidbot: "USB files & Maid Bot", memory_write: "Save memories", web_access: "Web search & fetch", knowledge: "Knowledge base", routines: "Routines", skills: "Skills" };
+  var PERM_LABEL = { pi_vitals: "Pi vitals", docker_inspect: "Docker status & logs", docker_restart: "Docker restarts", usb_and_maidbot: "USB files & Maid Bot", memory_write: "Save memories", web_access: "Web search & fetch", knowledge: "Knowledge base", routines: "Routines", skills: "Skills", run_python: "Python sandbox" };
   function permLabel(k) { return PERM_LABEL[k] || String(k).replace(/_/g, " ").replace(/^./, function (c) { return c.toUpperCase(); }); }
   function rangeFill(el) { var p = (el.value - el.min) / (el.max - el.min) * 100; el.style.setProperty("--p", p + "%"); }
   function saveSettings(patch, msg) {

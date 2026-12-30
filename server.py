@@ -120,6 +120,7 @@ PERMS = {
     "knowledge": "Search and save notes in Gracie's knowledge base (study notes, learned facts, indexed USB docs)",
     "routines": "List your routines and run one on request from chat (schedules are edited in System > Routines)",
     "skills": "Save or update a skill (playbook) in chat when you teach Gracie how you want a task done",
+    "run_python": "Run sandboxed Python snippets for math, parsing, conversions, and code checks",
 }
 TOOL_PERM = {
     "get_pi_vitals": "pi_vitals", "check_services": "pi_vitals", "get_tailnet_status": "pi_vitals",
@@ -2521,7 +2522,7 @@ AGENT_PERM = {"search_media": "web_access", "download_media": "web_access", "dow
               "kb_search": "knowledge", "kb_read_doc": "knowledge", "kb_save": "knowledge", "memory_save": "memory_write",
               "routines": "routines", "save_skill": "skills", "get_work_schedule": None,
               "cli_browse": "web_access", "usb_read_file": "usb_and_maidbot", "usb_write_file": "usb_and_maidbot",
-              "run_python": None, "manage_reminders": None, "manage_lists": None,
+              "run_python": "run_python", "manage_reminders": None, "manage_lists": None,
               "docker_stats": "docker_inspect", "net_diag": "pi_vitals",
               "home_assistant": None, "jellyfin_search": None, "adguard_control": None, "system_updates": None, "jellyfin_power": "docker_restart"}
 MAX_TOOL_ROUNDS = 3
