@@ -132,6 +132,7 @@ STARTER_ITEMS = (
     ("Piezo Contact Mic", "synth", "🎙️", "Turns kitchen noise into raw synth textures", "explore", 13, 87, "crafted", "idle", "contact_mic"),
     ("Espresso Machine", "cafecito", "☕", "Brews fresh Boricua cafecito on demand", "gracie", 84, 30, "appliance", "ready", "espresso_machine"),
     ("Violet Neon Lamp", "couch", "💡", "Sets the whole apartment mood", "gracie", 73, 89, "appliance", "on", "neon_lamp"),
+    ("Neon Coquí", "couch", "🐸", "Glowing neon coquí frog from Isaac — a little Boricua light for the loft", "isaac", 70, 75, "decor", "on", "neon_cocui"),
 )
 
 # Every item has a real use type. The UI and the sim share this table.
@@ -157,7 +158,7 @@ ITEM_KIND_BY_KEY = {
     "neon_lamp": "light",
     # Catalog
     "arcade_cab": "arcade", "cyber_rug": "decor", "beanbag": "sit", "lava_lamp": "light",
-    "disco_ball": "light", "canopy_bed": "bed", "cyber_cat": "decor", "polaroid_wall": "decor",
+    "disco_ball": "light", "canopy_bed": "bed", "cyber_cat": "decor", "neon_cocui": "light", "polaroid_wall": "decor",
     "incense_burner": "light", "diagnostic_pdt": "terminal", "bookshelf": "book", "ultrawide_rig": "terminal",
     "printer_3d": "workbench", "oscilloscope": "workbench", "soldering_rig": "workbench", "desk_bonsai": "decor",
     "smart_mirror": "light", "katana_rack": "decor", "record_shelf": "music", "synth_rack": "music",
@@ -200,6 +201,7 @@ STARTER_GRID_PREF = {
     "desk_terminal": (2, 5), "espresso_machine": (25, 5), "turntable": (2, 13),
     "casio_sa2": (4, 13), "contact_mic": (6, 13), "lounge_couch": (15, 13),
     "loft_bed": (17, 14), "crt_tv": (20, 13), "neon_lamp": (22, 13),
+    "neon_cocui": (23, 14),
 }
 
 
@@ -488,6 +490,7 @@ LOFT_CATALOG = {
     "disco_ball":      {"name": "Mini Mirror Ball",     "price": 40,  "room": "couch",    "icon": "🪩", "category": "furniture", "sprite_key": "disco_ball",      "note": "Scatters tiny sparkles when the synth plays"},
     "canopy_bed":      {"name": "Velvet Canopy Daybed", "price": 110, "room": "couch",    "icon": "🛏️", "category": "furniture", "sprite_key": "canopy_bed",      "note": "Black-violet draped daybed for 3 AM dreams"},
     "cyber_cat":       {"name": "Robotic Cyber-Kitten", "price": 150, "room": "couch",    "icon": "🐈‍⬛", "category": "appliance", "sprite_key": "cyber_cat",       "note": "Purring neon-eyed mini robo-cat companion"},
+    "neon_cocui":      {"name": "Neon Coquí",           "price": 45,  "room": "couch",    "icon": "🐸", "category": "decor",     "sprite_key": "neon_cocui",      "note": "Glowing Boricua night frog, lighting the lounge in cyan neon"},
     "polaroid_wall":   {"name": "Polaroid Memory Wall", "price": 35,  "room": "couch",    "icon": "📸", "category": "furniture", "sprite_key": "polaroid_wall",   "note": "Fairy-lit snapshots of favorite moments"},
     "incense_burner":  {"name": "Sandalwood Incense",   "price": 20,  "room": "couch",    "icon": "🪔", "category": "furniture", "sprite_key": "incense_burner",  "note": "Curling warm smoke for calm midnight energy"},
     # Terminal & Maker Workbench
@@ -621,6 +624,7 @@ def init_world_db(db_fn):
             computer_app TEXT NOT NULL DEFAULT 'BlackPi2 Terminal',
             arcade_high_score INTEGER NOT NULL DEFAULT 0,
             inventory_seeded INTEGER NOT NULL DEFAULT 0,
+            neon_cocui_gifted INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
         )""")
         c.execute("""CREATE TABLE IF NOT EXISTS world_items(
@@ -719,6 +723,7 @@ def init_world_db(db_fn):
             ("furniture_seeded", "INTEGER NOT NULL DEFAULT 0"),
             ("arcade_high_score", "INTEGER NOT NULL DEFAULT 0"),
             ("inventory_seeded", "INTEGER NOT NULL DEFAULT 0"),
+            ("neon_cocui_gifted", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col not in st_cols:
                 _add_col(c, "world_state", col, ddl)
@@ -773,6 +778,30 @@ def init_world_db(db_fn):
             for _container, _kind, _name, _icon, _note, _qty in INVENTORY_SEED_ITEMS:
                 _inv_add(_container, _kind, _name, _name, _icon, _note, _qty)
             c.execute("UPDATE world_state SET inventory_seeded=1 WHERE id=1")
+        # One-time gift: a neon coquí frog from Isaac. Fresh lofts already got it in STARTER_ITEMS.
+        if not int(c.execute("SELECT neon_cocui_gifted FROM world_state WHERE id=1").fetchone()[0] or 0):
+            has_coqui = c.execute(
+                "SELECT id FROM world_items WHERE lower(sprite_key)='neon_cocui' "
+                "OR lower(name) IN ('neon coquí','neon cocui') LIMIT 1"
+            ).fetchone()
+            if has_coqui:
+                c.execute("UPDATE world_state SET neon_cocui_gifted=1 WHERE id=1")
+            else:
+                key = {"sprite_key": "neon_cocui"}
+                pref = STARTER_GRID_PREF.get("neon_cocui")
+                rm, cell = "couch", _free_cell(c, "couch", key, prefer=pref)
+                if cell is None:
+                    rm, cell = _free_cell_any_room(c, "couch", key, prefer=pref)
+                if cell is not None:
+                    px, py = _pct_for_cell(cell[0], cell[1])
+                    c.execute(
+                        "INSERT INTO world_items(name, room, icon, note, source, x, y, category, state, sprite_key, gx, gy) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("Neon Coquí", rm, "🐸", "Glowing neon coquí frog from Isaac — a little Boricua light for the loft",
+                         "isaac", px, py, "decor", "on", "neon_cocui", cell[0], cell[1]),
+                    )
+                    c.execute("INSERT INTO world_log(actor, action, detail) VALUES('isaac','gift','Isaac gave Gracie a Neon Coquí frog')")
+                    c.execute("UPDATE world_state SET neon_cocui_gifted=1 WHERE id=1")
         # Step 3: projects, shared timeline, live body state, sleep and reflex columns.
         try:
             import life as _life

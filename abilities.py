@@ -93,6 +93,19 @@ ABILITY_TIERS = {
     "self_diagnose": "read",
 }
 
+# Abilities that require a Settings -> Tool Permissions switch. This is the one
+# source of truth for ability permissions: dispatch_ability enforces it, and
+# server.AGENT_PERM reuses it for the model tool path.
+ABILITY_PERM = {
+    "cli_browse": "web_access",
+    "usb_read_file": "usb_and_maidbot",
+    "usb_write_file": "usb_and_maidbot",
+    "run_python": "run_python",
+    "docker_stats": "docker_inspect",
+    "net_diag": "pi_vitals",
+    "jellyfin_power": "docker_restart",
+}
+
 
 def _fn(name, desc, props=None, req=None):
     return {
@@ -931,9 +944,10 @@ def _safe_audit_args(name, a):
 def dispatch_ability(name, args, settings, db_fn):
     """Execute one modular ability and write its audit entry to SQLite."""
     a = args if isinstance(args, dict) else {}
-    if name == "run_python" and not as_bool((settings or {}).get("perm_run_python", True), True):
-        return {"ok": False, "blocked": True, "permission": "run_python",
-                "error": "run_python is turned off in Settings -> Tool Permissions"}
+    perm = ABILITY_PERM.get(name)
+    if perm and not as_bool((settings or {}).get("perm_" + perm, True), True):
+        return {"ok": False, "blocked": True, "permission": perm,
+                "error": "The '%s' permission is turned off in Settings -> Tool Permissions" % perm}
     try:
         if name == "cli_browse":
             res = cli_browse(a.get("url", ""), a.get("mode", "read"), a.get("max_chars", 6000))

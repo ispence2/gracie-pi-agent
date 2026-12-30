@@ -396,9 +396,53 @@ def arcade_cart():
     return c
 
 
+def neon_cocui():
+    c = Canvas(32, 32)
+    # soft cyan glow on the table/floor
+    c.ellipse(16, 27, 10, 2, T9)
+    c.hline(9, 22, 28, T8)
+    # body and glowing belly
+    c.ellipse(16, 21, 8, 6, T7)
+    c.ellipse(16, 22, 6, 4, T5)
+    c.ellipse(16, 23, 4, 2, T4)
+    # hind legs and front feet
+    c.ellipse(8, 24, 3, 2, T7)
+    c.ellipse(24, 24, 3, 2, T7)
+    c.rect(6, 26, 5, 2, T5)
+    c.rect(21, 26, 5, 2, T5)
+    # head and eye bumps
+    c.ellipse(16, 14, 8, 5, T5)
+    c.ellipse(16, 15, 6, 3, T4)
+    c.disc(10, 11, 3, T5)
+    c.disc(22, 11, 3, T5)
+    c.disc(10, 11, 2, T2)
+    c.disc(22, 11, 2, T2)
+    # bright neon eyes
+    c.rect(9, 11, 2, 2, INK1)
+    c.rect(21, 11, 2, 2, INK1)
+    c.set(9, 10, V1)
+    c.set(21, 10, V1)
+    # smile
+    c.hline(12, 20, 17, T9)
+    c.set(11, 16, T9)
+    c.set(21, 16, T9)
+    # amber neon spots
+    c.set(13, 20, A4)
+    c.set(19, 20, A4)
+    c.set(16, 22, A5)
+    # belly glow
+    c.ellipse(16, 24, 3, 1, T2)
+    # little neon sparkles
+    for gx, gy, col in ((5, 9, T4), (26, 8, V3), (4, 20, A5), (27, 21, T4), (16, 5, A2),
+                        (8, 4, T5), (24, 4, T5)):
+        c.set(gx, gy, col)
+    return c
+
+
 ITEMS_D = {
     "cyber_tarot": cyber_tarot, "midnight_candle": midnight_candle, "fairy_lights": fairy_lights,
     "rain_resonator": rain_resonator, "pi_crown": pi_crown, "glitch_collage": glitch_collage,
     "coqui_lantern": coqui_lantern, "mixtape_isaac": mixtape_isaac, "empanada_batch": empanada_batch,
     "pixel_marquee": pixel_marquee, "cafe_dominoes": cafe_dominoes, "arcade_cart": arcade_cart,
+    "neon_cocui": neon_cocui,
 }

@@ -1,7 +1,7 @@
 # Gracie's Loft: Art Overhaul Direction
 
 Date: 2026-12-29.
-Status: Shipped in v6.12.0. Art direction set by Isaac and Gracie's own answers. All 5 room cards, 80 item sprites, Gracie's 4-direction sprite sheet, and Isaac's sprite sheet are live in the full-bleed Loft tab on the tile grid.
+Status: Shipped in v6.12.0. Art direction set by Isaac and Gracie's own answers. All 5 room cards, 81 item sprites, Gracie's 4-direction sprite sheet, and Isaac's sprite sheet are live in the full-bleed Loft tab on the tile grid.
 Rules that still apply: [world-design.md](world-design.md) §10.1 and §10.7, [pixel-packs.md](pixel-packs.md), and one shared palette.
 
 ## The vibe
@@ -82,7 +82,7 @@ Photo reference: Isaac on the stairs. Final sprite: [isaac-sheet-v1.png](art/moc
 
 ## Built so far: sprite kit v1
 
-All files are original pixel art drawn in code by [scripts/build_loft_sprites.py](../scripts/build_loft_sprites.py) (v1 items, Gracie) and [scripts/build_loft_world.py](../scripts/build_loft_world.py) (rooms, other 72 items, Isaac) and use only the 35 palette colors. The build scripts fail if any pixel is off-palette.
+All files are original pixel art drawn in code by [scripts/build_loft_sprites.py](../scripts/build_loft_sprites.py) (v1 items, Gracie) and [scripts/build_loft_world.py](../scripts/build_loft_world.py) (rooms, other 73 items, Isaac) and use only the 35 palette colors. The build scripts fail if any pixel is off-palette.
 
 | File | Size | What it is |
 |---|---|---|
@@ -114,7 +114,7 @@ Renderer in `static/app.js` (v3, current):
 
 ## Built so far: world v3 (full-bleed game stage + sprite kit)
 
-All 80 item sprites and 5 room cards are done. `scripts/build_loft_sprites.py` builds Gracie + the 8 v1 items. `scripts/build_loft_world.py` builds the rooms (from `scripts/loft_rooms.py`) and the other 72 items (from `scripts/loft_items_base.py`, `loft_items_b.py`, `loft_items_c.py`, `loft_items_d.py`). Every pixel is on the 35-color palette; the build fails on off-palette pixels.
+All 81 item sprites and 5 room cards are done. `scripts/build_loft_sprites.py` builds Gracie + the 8 v1 items. `scripts/build_loft_world.py` builds the rooms (from `scripts/loft_rooms.py`) and the other 73 items (from `scripts/loft_items_base.py`, `loft_items_b.py`, `loft_items_c.py`, `loft_items_d.py`). Every pixel is on the 35-color palette; the build fails on off-palette pixels.
 
 - **New floorplan**: the old 5 floating boxes and the sky rectangle are gone. The Loft is a 36×19 tile map (1152×608 px, 32 px tiles, `ROOM_GRID` in `world_sim.py`):
   - Terminal & Workbench: 11×7 tiles, concrete wall, pegboard, rain window with San Juan skyline, violet rug.
@@ -139,7 +139,7 @@ Not built yet:
 ## Concept vs final art
 
 - The two JPG mockups are AI-made style targets. They are not game sprites and they include placeholder details (gibberish lettering, non-palette colors, a painterly pixel feel). Do not ship them as final tiles.
-- All art in `static/sprites/` (the 5 room cards, 80 item sprites, Gracie's sheet, Isaac's sheet) is final palette-locked pixel art on the 32×32 tile grid. Item sprites are 32×32 except six wide ones (64×32 or 64×64). Gracie's and Isaac's sheets use 48×48 frames with 32-pixel-tall bodies on the same scale.
+- All art in `static/sprites/` (the 5 room cards, 81 item sprites, Gracie's sheet, Isaac's sheet) is final palette-locked pixel art on the 32×32 tile grid. Item sprites are 32×32 except six wide ones (64×32 or 64×64). Gracie's and Isaac's sheets use 48×48 frames with 32-pixel-tall bodies on the same scale.
 - Record any pack that contributes pixels in `art-packs/CREDITS.md`. The v1 kit uses no pack pixels.
 
 ## Next steps

@@ -1124,7 +1124,7 @@ class TestGracieV280(unittest.TestCase):
         keys |= {v.get("sprite_key") for v in world_sim.LOFT_CATALOG.values()}
         keys |= {v.get("sprite_key") for v in world_sim.CRAFT_RECIPES.values()}
         keys.discard(None)
-        self.assertEqual(len(keys), 80)
+        self.assertEqual(len(keys), 81)
         expected = {
             "gracie_idle.png": (48, 48), "gracie_sheet.png": (192, 192),
             "isaac_idle.png": (48, 48), "isaac_sheet.png": (192, 192),
@@ -5263,6 +5263,86 @@ class TestBackgroundAuditFixes(unittest.TestCase):
             server.save_settings({"perm_run_python": True})
             self.assertTrue(server.run_agent_tool("run_python", {"code": "print(1)"},
                                                  server.get_settings(), "python")["ok"])
+
+    def test_all_permission_mapped_abilities_blocked_in_dispatch(self):
+        import abilities
+        expected = {
+            "cli_browse": "web_access",
+            "usb_read_file": "usb_and_maidbot",
+            "usb_write_file": "usb_and_maidbot",
+            "run_python": "run_python",
+            "docker_stats": "docker_inspect",
+            "net_diag": "pi_vitals",
+            "jellyfin_power": "docker_restart",
+        }
+        self.assertEqual(abilities.ABILITY_PERM, expected)
+        for name, perm in expected.items():
+            self.assertEqual(server.AGENT_PERM.get(name), perm, name)
+            off = {"perm_" + perm: False}
+            # MCP and /api/shortcut call dispatch_ability directly.
+            direct = abilities.dispatch_ability(name, {}, off, server.db)
+            self.assertFalse(direct["ok"], name)
+            self.assertTrue(direct.get("blocked"), name)
+            self.assertEqual(direct.get("permission"), perm, name)
+            self.assertIn(perm, direct.get("error", ""), name)
+            tool = server.run_agent_tool(name, {}, off, "", autonomous=True)
+            self.assertFalse(tool["ok"], name)
+            self.assertTrue(tool.get("blocked"), name)
+            self.assertIn(perm, tool.get("error", ""), name)
+        # An enabled switch, or a missing switch for old settings, still dispatches.
+        with mock.patch.object(abilities, "cli_browse", return_value={"ok": True, "text": "hi"}) as cb:
+            on = abilities.dispatch_ability("cli_browse", {"url": "https://example.com"},
+                                            {"perm_web_access": True}, server.db)
+            self.assertTrue(on["ok"])
+            missing = abilities.dispatch_ability("cli_browse", {"url": "https://example.com"}, {}, server.db)
+            self.assertTrue(missing["ok"])
+            self.assertEqual(cb.call_count, 2)
+
+    def test_neon_cocui_gift_and_migration(self):
+        import tempfile, sqlite3, world_sim
+        from contextlib import contextmanager
+        self.assertIn("neon_cocui", world_sim.LOFT_CATALOG)
+        self.assertEqual(world_sim.LOFT_CATALOG["neon_cocui"]["name"], "Neon Coquí")
+        self.assertEqual(world_sim.item_function({"sprite_key": "neon_cocui"}), "light")
+        png = os.path.join(ROOT, "static", "sprites", "neon_cocui.png")
+        self.assertTrue(os.path.isfile(png))
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "cocui.db")
+            @contextmanager
+            def _db():
+                c = sqlite3.connect(p)
+                c.row_factory = sqlite3.Row
+                try:
+                    yield c
+                    c.commit()
+                finally:
+                    c.close()
+            world_sim.init_world_db(_db)
+            snap = world_sim.get_world_snapshot(_db)
+            frogs = [it for it in snap["items"] if it.get("sprite_key") == "neon_cocui"]
+            self.assertEqual(len(frogs), 1)
+            self.assertEqual(frogs[0]["name"], "Neon Coquí")
+            self.assertEqual(frogs[0]["room"], "couch")
+            self.assertEqual(frogs[0]["source"], "isaac")
+            self.assertEqual(frogs[0]["function"], "light")
+            self.assertIn("coquí", frogs[0]["note"].lower())
+            # Older loft with no frog gets it once from the migration.
+            with _db() as c:
+                c.execute("DELETE FROM world_items WHERE sprite_key='neon_cocui'")
+                c.execute("UPDATE world_state SET neon_cocui_gifted=0 WHERE id=1")
+            world_sim.init_world_db(_db)
+            world_sim.init_world_db(_db)
+            snap2 = world_sim.get_world_snapshot(_db)
+            frogs2 = [it for it in snap2["items"] if it.get("sprite_key") == "neon_cocui"]
+            self.assertEqual(len(frogs2), 1)
+            self.assertEqual((frogs2[0]["gx"], frogs2[0]["gy"]), (23, 14))
+            # A loft that already has one is never given a duplicate.
+            with _db() as c:
+                c.execute("UPDATE world_state SET neon_cocui_gifted=0 WHERE id=1")
+            world_sim.init_world_db(_db)
+            with _db() as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM world_items WHERE sprite_key='neon_cocui'").fetchone()[0], 1)
+                self.assertEqual(c.execute("SELECT neon_cocui_gifted FROM world_state WHERE id=1").fetchone()[0], 1)
 
     def test_local_pruning_hints_and_preroute_web_search(self):
         from types import SimpleNamespace
