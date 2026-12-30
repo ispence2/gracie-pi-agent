@@ -152,15 +152,19 @@ class TestGracieFlagship(unittest.TestCase):
             self.assertEqual(r.status, 200)
             etag = r.headers.get("ETag")
             self.assertTrue(etag)
+            self.assertEqual(r.headers.get("Cache-Control"), "no-cache")
             self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")
             self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
             self.assertEqual(r.headers.get("Referrer-Policy"), "no-referrer")
+        with urllib.request.urlopen(self._url("/app.css?v=4.1.0"), timeout=5) as r:
+            self.assertEqual(r.headers.get("Cache-Control"), "no-cache")
         req304 = urllib.request.Request(self._url("/app.js?v=4.1.0"), headers={"If-None-Match": etag})
         try:
             urllib.request.urlopen(req304, timeout=5)
             self.fail("Expected HTTP 304")
         except urllib.error.HTTPError as e:
             self.assertEqual(e.code, 304)
+            self.assertEqual(e.headers.get("Cache-Control"), "no-cache")
         with urllib.request.urlopen(self._url("/sw.js"), timeout=5) as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(r.headers.get("Service-Worker-Allowed"), "/")
