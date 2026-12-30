@@ -2521,10 +2521,10 @@ AGENT_PERM = {"search_media": "web_access", "download_media": "web_access", "dow
               "web_search": "web_access", "fetch_page": "web_access",
               "kb_search": "knowledge", "kb_read_doc": "knowledge", "kb_save": "knowledge", "memory_save": "memory_write",
               "routines": "routines", "save_skill": "skills", "get_work_schedule": None,
-              "cli_browse": "web_access", "usb_read_file": "usb_and_maidbot", "usb_write_file": "usb_and_maidbot",
-              "run_python": "run_python", "manage_reminders": None, "manage_lists": None,
-              "docker_stats": "docker_inspect", "net_diag": "pi_vitals",
-              "home_assistant": None, "jellyfin_search": None, "adguard_control": None, "system_updates": None, "jellyfin_power": "docker_restart"}
+              "manage_reminders": None, "manage_lists": None,
+              "home_assistant": None, "jellyfin_search": None, "adguard_control": None, "system_updates": None}
+# Shared ability permission switches. Keep this map in abilities.py only.
+AGENT_PERM.update(abilities.ABILITY_PERM)
 MAX_TOOL_ROUNDS = 3
 AGENT_HISTORY_TURNS = 16
 TURBO_HISTORY_MESSAGES = 40

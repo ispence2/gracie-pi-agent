@@ -2,7 +2,7 @@
 """Build the v1 Loft pixel sprites: Gracie and the first 8 item sprites.
 
 Everything here is drawn in code with pixels from docs/art/loft-palette.json.
-No third-party pack pixels are used. Rooms, the other 72 items, and Isaac are
+No third-party pack pixels are used. Rooms, the other 73 items, and Isaac are
 built by scripts/build_loft_world.py. Outputs:
   static/sprites/gracie_sheet.png   4 directions x 4 frames, 48x48 frames (192x192)
   static/sprites/gracie_idle.png    first frame, 48x48
