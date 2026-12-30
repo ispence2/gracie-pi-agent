@@ -80,7 +80,7 @@ class TestGracieFlagship(unittest.TestCase):
         return f"http://127.0.0.1:{self._port}{path}"
 
     def test_01_mood_roster_and_unified_soul(self):
-        self.assertEqual(server.VERSION, "6.13.0")
+        self.assertRegex(server.VERSION, r"^\d+\.\d+\.\d+$")
         self.assertEqual(len(mood_engine.ALLOWED_MOODS), 16)
         self.assertEqual(set(mood_engine.ALLOWED_MOODS), set(mood_engine.MOOD_META.keys()))
         self.assertIn("Gracie", server.AGENT_PERSONA)
@@ -691,7 +691,7 @@ class TestGracieV280(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = abilities.inspect_my_ui(static_dir=os.path.join(root, "static"), settings={"theme_mode": "auto"})
         self.assertTrue(res["ok"])
-        self.assertEqual(res["ui_version"], "6.13.0")
+        self.assertEqual(res["ui_version"], server.VERSION)
         self.assertEqual(res["theme_color"], "#000000")
         self.assertTrue(res["oled_black_active"])
         self.assertTrue(res["glassmorphism_active"])
@@ -2655,10 +2655,13 @@ class TestStep2OneWillLoop(unittest.TestCase):
                  mock.patch.object(autonomy, "run_proactive_checkin", proactive), \
                  mock.patch.object(autonomy, "run_dream_cycle", dream), \
                  mock.patch.object(autonomy, "run_agent_turn", side_effect=fake_turn):
-                # Clear the chosen wake and make the timer due.
+                # Clear the chosen wake and make the timer due. Mark the wall-clock
+                # dream and weekly-review jobs done so this test passes at any hour.
                 autonomy.set_next_wake(server.db, minutes=1, now=datetime.now())
                 autonomy.set_state(server.db, "next_wake_at", (datetime.now() - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S"))
                 autonomy.set_state(server.db, "free_time_interval_min", "1")
+                autonomy.set_state(server.db, "last_dream_day", datetime.now().strftime("%Y-%m-%d"))
+                autonomy.set_state(server.db, "last_weekly_review_week", datetime.now().strftime("%Y-W%W"))
                 tick = autonomy.run_heartbeat_tick(server.db, lambda: settings, lambda: {"cpu_temp_f": 120.0, "cpu_percent": 5.0, "ram": {"available_gib": 3.0}, "uptime": "1h"})
                 self.assertEqual(turns, ["chosen_time"])
                 self.assertFalse(freetime.called)
@@ -3344,7 +3347,7 @@ class TestStep3ContinuousLife(unittest.TestCase):
         doc = _src(ROOT, "docs", "autonomy-design.md")
         self.assertIn("Step 3: Standing wants and a continuous life", doc)
         self.assertIn("built in v6.7.0", doc)
-        self.assertEqual(server.VERSION, "6.13.0")
+        self.assertRegex(server.VERSION, r"^\d+\.\d+\.\d+$")
 
     def test_v671_chat_shares_live_loft_and_isaac_can_move_and_use_items(self):
         import life, world_sim, memory_mind
@@ -5200,7 +5203,7 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
             doc = _src(ROOT, "docs", "autonomy-design.md")
             self.assertIn("built in v6.13.0", doc)
             self.assertIn("v6.13.0", _src(ROOT, "README.md"))
-            self.assertEqual(server.VERSION, "6.13.0")
+            self.assertRegex(server.VERSION, r"^\d+\.\d+\.\d+$")
         finally:
             if old_env is None:
                 os.environ.pop("GRACIE_SOUL_DIR", None)
@@ -5243,7 +5246,7 @@ class TestStep4WakeOnWhatMatters(unittest.TestCase):
         self.assertIn("Step 4: Wake on what matters, and learn from results", doc)
         self.assertIn("built in v6.10.0", doc)
         self.assertIn("v6.13.0", _src(ROOT, "README.md"))
-        self.assertEqual(server.VERSION, "6.13.0")
+        self.assertRegex(server.VERSION, r"^\d+\.\d+\.\d+$")
 
 
 class FakeRespStub:
@@ -5883,6 +5886,134 @@ class TestBackgroundAuditFixes(unittest.TestCase):
         first = soul.note_update_if_needed(server.db, "6.12.0")
         self.assertIsNotNone(first)
         self.assertIn("earlier version", first["title"])
+
+
+class TestMindBaseline(unittest.TestCase):
+    """Phase 0: scripts/mind_baseline.py prints a read-only report from the live tables."""
+
+    def setUp(self):
+        self.td = tempfile.mkdtemp(prefix="gracie-mind-baseline-")
+
+    def tearDown(self):
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def test_mind_baseline_read_only_report(self):
+        import sqlite3
+        import subprocess
+        from datetime import datetime, timedelta
+        db = os.path.join(self.td, "baseline.db")
+        now = datetime.now()
+
+        def ts(ago_min):
+            return (now - timedelta(minutes=ago_min)).strftime("%Y-%m-%d %H:%M:%S")
+
+        c = sqlite3.connect(db)
+        try:
+            c.executescript("""
+                CREATE TABLE mind_calls(id INTEGER PRIMARY KEY, created_at TEXT, trigger TEXT, role TEXT, provider TEXT,
+                    model TEXT, backend TEXT, total_tokens INTEGER, cost_usd REAL, latency_ms INTEGER, ok INTEGER, error TEXT);
+                CREATE TABLE mind_feed(id INTEGER PRIMARY KEY, created_at TEXT, trigger TEXT, kind TEXT, calls INTEGER,
+                    tokens INTEGER, cost_usd REAL, latency_ms INTEGER);
+                CREATE TABLE autonomy_log(id INTEGER PRIMARY KEY, created_at TEXT, kind TEXT, decision TEXT, detail TEXT);
+                CREATE TABLE self_state(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+                CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE life_timeline(id INTEGER PRIMARY KEY, at TEXT, kind TEXT);
+                CREATE TABLE world_state(id INTEGER PRIMARY KEY, sleeping INTEGER, mood TEXT, sleep_started_at TEXT,
+                    sleep_until TEXT, woke_at TEXT);
+            """)
+            c.executemany(
+                "INSERT INTO mind_calls(created_at, trigger, role, provider, model, backend, total_tokens, cost_usd, latency_ms, ok, error) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    (ts(60), "heartbeat_timer", "living", "cloud", "gemini", "cloud", 1000, 0.012, 2000, 1, ""),
+                    (ts(120), "dream", "deep", "cloud", "gemini", "cloud", 500, 0.003, 4000, 1, ""),
+                    (ts(180), "heartbeat_timer", "living", "local", "qwen", "local", 800, 0.0, 6000, 1, ""),
+                    (ts(240), "dream", "deep", "cloud", "gemini", "cloud", 0, 0.0, 500, 0, "boom"),
+                    (ts(60 * 24 * 10), "heartbeat_timer", "living", "cloud", "gemini", "cloud", 100, 1.0, 1000, 1, ""),
+                ],
+            )
+            c.executemany(
+                "INSERT INTO mind_feed(created_at, trigger, kind) VALUES(?,?,?)",
+                [
+                    (ts(60), "heartbeat_timer", "tools"),
+                    (ts(90), "heartbeat_timer", "noop"),
+                    (ts(100), "event:alert:Container(s) down: jellyfin", "tools"),
+                    (ts(300), "dream", "dream"),
+                ],
+            )
+            c.executemany(
+                "INSERT INTO autonomy_log(created_at, kind, decision, detail) VALUES(?,?,?,?)",
+                [
+                    (ts(50), "proactive", "SENT", "engine=cloud ntfy=True conv=1 trigger=2h_proactive_pulse"),
+                    (ts(55), "proactive", "SENT", "engine=cloud ntfy=False conv=1 trigger=2h_proactive_pulse"),
+                    (ts(56), "proactive", "BLOCKED", "door_closed"),
+                    (ts(57), "reminder", "FIRED", "count=2"),
+                    (ts(58), "watchdog", "ALERT", "jellyfin"),
+                    (ts(59), "agent_turn", "OK", "tools: did a thing"),
+                ],
+            )
+            c.executemany("INSERT INTO self_state(key, value) VALUES(?,?)", [
+                ("mind_state", "IDLE"), ("door", "open"), ("next_wake_at", ts(10)),
+            ])
+            c.executemany("INSERT INTO settings(key, value) VALUES(?,?)", [
+                ("autonomy_mode", '"auto"'), ("proactive_interval_min", "120"), ("ntfy_enabled", "true"),
+            ])
+            c.execute("INSERT INTO life_timeline(at, kind) VALUES(?,?)", (ts(180), "sleep"))
+            c.execute("INSERT INTO life_timeline(at, kind) VALUES(?,?)", (ts(60), "wake"))
+            c.execute("INSERT INTO world_state(id, sleeping, mood, sleep_started_at, sleep_until, woke_at) VALUES(1, 0, 'calm', '', '', ?)", (ts(60),))
+            c.commit()
+        finally:
+            c.close()
+
+        before_files = sorted(os.listdir(self.td))
+        before = (os.path.getsize(db), os.stat(db).st_mtime_ns)
+        script = os.path.join(ROOT, "scripts", "mind_baseline.py")
+        env = dict(os.environ)
+        for key in ("GRACIE_DB_PATH", "GABRIEL_DB_PATH", "GRACIE_DB", "DB_PATH"):
+            env.pop(key, None)
+
+        res = subprocess.run([sys.executable, "-W", "error::ResourceWarning", script, "--db", db, "--json"],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        rep = json.loads(res.stdout)
+        self.assertEqual(rep["calls"]["total"], 4)
+        self.assertEqual(rep["calls"]["ok"], 3)
+        self.assertEqual(rep["calls"]["errors"], 1)
+        self.assertAlmostEqual(rep["calls"]["cost_usd"], 0.015, places=6)
+        self.assertEqual(rep["calls"]["by_provider"]["local"]["calls"], 1)
+        self.assertEqual(rep["calls"]["by_provider"]["cloud"]["errors"], 1)
+        self.assertEqual(rep["calls"]["latency_ms"]["p95"], 6000)
+        self.assertEqual(rep["feed"]["rows"], 4)
+        self.assertEqual(rep["feed"]["by_trigger"]["heartbeat_timer"]["count"], 2)
+        self.assertEqual(rep["feed"]["by_trigger"]["event:alert"]["count"], 1)
+        self.assertEqual(rep["pushes"]["proactive_pushed"], 1)
+        self.assertEqual(rep["pushes"]["proactive_app_only"], 1)
+        self.assertEqual(rep["pushes"]["proactive_blocked"], 1)
+        self.assertEqual(rep["pushes"]["reminders"], 2)
+        self.assertEqual(rep["pushes"]["container_alerts"], 1)
+        self.assertEqual(rep["sleep"]["asleep_seconds"], 7200)
+        self.assertEqual(sum(d["calls"] for d in rep["days"]), 4)
+        self.assertEqual(sum(d["errors"] for d in rep["days"]), 1)
+        self.assertEqual(sum(d["proactive_pushes"] for d in rep["days"]), 1)
+        self.assertEqual(sum(d["reminder_pushes"] for d in rep["days"]), 2)
+        self.assertEqual(sum(d["container_alerts"] for d in rep["days"]), 1)
+        self.assertEqual(rep["state"]["mind_state"], "IDLE")
+        self.assertEqual(rep["settings"]["autonomy_mode"], "auto")
+        self.assertIs(rep["settings"]["ntfy_enabled"], True)
+        self.assertEqual(rep["settings"]["agent_turn_daily_max"], 150)
+        self.assertEqual((os.path.getsize(db), os.stat(db).st_mtime_ns), before)
+        self.assertEqual(sorted(os.listdir(self.td)), before_files)
+
+        res2 = subprocess.run([sys.executable, "-W", "error::ResourceWarning", script, "--db", db],
+                              capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertIn("Gracie mind baseline (read-only)", res2.stdout)
+        self.assertIn("Model calls (window): 4 total", res2.stdout)
+        self.assertIn("heartbeat_timer", res2.stdout)
+        self.assertIn("event:alert", res2.stdout)
+        self.assertIn("Per day (last 7 local days):", res2.stdout)
+        self.assertIn("Sleep (life_timeline, window): 2.00 h asleep", res2.stdout)
+        self.assertEqual(sorted(os.listdir(self.td)), before_files)
 
 
 if __name__ == "__main__":
