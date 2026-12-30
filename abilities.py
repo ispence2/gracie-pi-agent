@@ -931,6 +931,9 @@ def _safe_audit_args(name, a):
 def dispatch_ability(name, args, settings, db_fn):
     """Execute one modular ability and write its audit entry to SQLite."""
     a = args if isinstance(args, dict) else {}
+    if name == "run_python" and not as_bool((settings or {}).get("perm_run_python", True), True):
+        return {"ok": False, "blocked": True, "permission": "run_python",
+                "error": "run_python is turned off in Settings -> Tool Permissions"}
     try:
         if name == "cli_browse":
             res = cli_browse(a.get("url", ""), a.get("mode", "read"), a.get("max_chars", 6000))
